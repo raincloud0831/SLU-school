@@ -1,0 +1,206 @@
+package com.slu.campus.widget
+
+import android.app.AlarmManager
+import android.app.PendingIntent
+import android.content.Context
+import android.content.Intent
+import android.os.Build
+import com.slu.campus.data.ReminderPlanner
+import com.slu.campus.data.ReminderSettings
+import com.slu.campus.online.XqePeriodTime
+import com.slu.campus.online.XqeWeek
+import org.json.JSONArray
+import org.json.JSONObject
+import java.time.LocalDate
+import java.time.ZonedDateTime
+
+/** AlarmManager-based local reminders (no server push). Alarms are best-effort and survive reboot via BootCompletedReceiver. */
+object ReminderScheduler {
+    private const val PREFS = "slu_reminder_prefs"
+    private const val KEY_CLASS_CODES = "class_codes"
+    private const val KEY_CLASS_PLANS = "class_plans"
+    private const val KEY_LOW_BALANCE_LAST_DAY = "low_balance_last_day"
+
+    fun applyClassReminders(
+        context: Context,
+        settings: ReminderSettings,
+        week: XqeWeek?,
+        periods: Map<Int, XqePeriodTime>,
+        now: ZonedDateTime = ZonedDateTime.now(),
+    ) {
+        runCatching {
+            ReminderNotifications.ensureChannels(context)
+            val plans = if (settings.classReminderEnabled) {
+                ReminderPlanner.planClassReminders(week, periods, settings.classLeadMinutes, now)
+            } else {
+                emptyList()
+            }
+            cancelSavedClassAlarms(context)
+            val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+            val planArray = JSONArray()
+            val codeArray = JSONArray()
+            val alarmManager = context.getSystemService(AlarmManager::class.java)
+            plans.forEach { plan ->
+                val pending = classPendingIntent(context, plan.requestCode, plan)
+                if (alarmManager != null) scheduleAlarm(alarmManager, plan.triggerAtMs, pending)
+                codeArray.put(plan.requestCode)
+                planArray.put(
+                    JSONObject()
+                        .put("requestCode", plan.requestCode)
+                        .put("triggerAtMs", plan.triggerAtMs)
+                        .put("courseName", plan.courseName)
+                        .put("room", plan.room)
+                        .put("startTime", plan.startTime)
+                        .put("endTime", plan.endTime)
+                        .put("leadMinutes", plan.leadMinutes)
+                        .put("dateLabel", plan.dateLabel),
+                )
+            }
+            prefs.edit()
+                .putString(KEY_CLASS_CODES, codeArray.toString())
+                .putString(KEY_CLASS_PLANS, planArray.toString())
+                .apply()
+        }
+    }
+
+    /** Re-applies previously scheduled class plans after reboot / app update. */
+    fun restoreClassAlarms(context: Context) {
+        runCatching {
+            val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+            val array = runCatching { JSONArray(prefs.getString(KEY_CLASS_PLANS, "[]")) }.getOrDefault(JSONArray())
+            val alarmManager = context.getSystemService(AlarmManager::class.java) ?: return
+            val now = System.currentTimeMillis()
+            for (i in 0 until array.length()) {
+                val obj = array.optJSONObject(i) ?: continue
+                val triggerAt = obj.optLong("triggerAtMs", 0L)
+                if (triggerAt <= now) continue
+                val plan = com.slu.campus.data.ClassReminderPlan(
+                    requestCode = obj.optInt("requestCode", 0),
+                    triggerAtMs = triggerAt,
+                    courseName = obj.optString("courseName"),
+                    room = obj.optString("room"),
+                    startTime = obj.optString("startTime"),
+                    endTime = obj.optString("endTime"),
+                    leadMinutes = obj.optInt("leadMinutes", 10),
+                    dateLabel = obj.optString("dateLabel"),
+                )
+                scheduleAlarm(alarmManager, plan.triggerAtMs, classPendingIntent(context, plan.requestCode, plan))
+            }
+        }
+    }
+
+    fun scheduleDeviceReminder(context: Context, settings: ReminderSettings, kind: DeviceKind, endAtMs: Long, modeName: String) {
+        runCatching {
+            ReminderNotifications.ensureChannels(context)
+            val alarmManager = context.getSystemService(AlarmManager::class.java) ?: return
+            if (!settings.deviceReminderEnabled) {
+                cancelDeviceReminder(context, kind)
+                return
+            }
+            val triggerAt = maxOf(endAtMs, System.currentTimeMillis() + 1_500L)
+            val pending = devicePendingIntent(context, kind, modeName)
+            scheduleAlarm(alarmManager, triggerAt, pending)
+        }
+    }
+
+    fun cancelDeviceReminder(context: Context, kind: DeviceKind) {
+        runCatching {
+            val alarmManager = context.getSystemService(AlarmManager::class.java) ?: return
+            val intent = Intent(context, DeviceReminderReceiver::class.java).setAction(DeviceReminderReceiver.ACTION_DEVICE_REMINDER)
+            val pending = PendingIntent.getBroadcast(
+                context,
+                kind.requestCode,
+                intent,
+                PendingIntent.FLAG_NO_CREATE or PendingIntent.FLAG_IMMUTABLE,
+            ) ?: return
+            alarmManager.cancel(pending)
+            pending.cancel()
+        }
+    }
+
+    /** Once-per-day low balance notification; only called after a fresh server balance is known. */
+    fun maybeNotifyLowBalance(context: Context, walletCents: Long, thresholdYuan: Int) {
+        runCatching {
+            val thresholdCents = thresholdYuan * 100L
+            val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+            if (walletCents >= thresholdCents) {
+                prefs.edit().remove(KEY_LOW_BALANCE_LAST_DAY).apply()
+                return
+            }
+            val today = LocalDate.now().toString()
+            if (prefs.getString(KEY_LOW_BALANCE_LAST_DAY, null) == today) return
+            if (ReminderNotifications.showLowBalance(context, walletCents, thresholdYuan)) {
+                prefs.edit().putString(KEY_LOW_BALANCE_LAST_DAY, today).apply()
+            }
+        }
+    }
+
+    fun resetLowBalanceDay(context: Context) {
+        runCatching {
+            context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().remove(KEY_LOW_BALANCE_LAST_DAY).apply()
+        }
+    }
+
+    private fun scheduleAlarm(alarmManager: AlarmManager, triggerAtMs: Long, pending: PendingIntent) {
+        if (triggerAtMs <= System.currentTimeMillis()) return
+        try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && alarmManager.canScheduleExactAlarms()) {
+                alarmManager.setExactAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, triggerAtMs, pending)
+            } else {
+                alarmManager.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, triggerAtMs, pending)
+            }
+        } catch (_: SecurityException) {
+            runCatching { alarmManager.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, triggerAtMs, pending) }
+        }
+    }
+
+    private fun classPendingIntent(context: Context, requestCode: Int, plan: com.slu.campus.data.ClassReminderPlan): PendingIntent {
+        val intent = Intent(context, ClassReminderReceiver::class.java).apply {
+            action = ClassReminderReceiver.ACTION_CLASS_REMINDER
+            putExtra(ClassReminderReceiver.EXTRA_REQUEST_CODE, plan.requestCode)
+            putExtra(ClassReminderReceiver.EXTRA_COURSE, plan.courseName)
+            putExtra(ClassReminderReceiver.EXTRA_ROOM, plan.room)
+            putExtra(ClassReminderReceiver.EXTRA_START, plan.startTime)
+            putExtra(ClassReminderReceiver.EXTRA_END, plan.endTime)
+            putExtra(ClassReminderReceiver.EXTRA_LEAD, plan.leadMinutes)
+            putExtra(ClassReminderReceiver.EXTRA_DATE, plan.dateLabel)
+        }
+        return PendingIntent.getBroadcast(
+            context,
+            requestCode,
+            intent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+        )
+    }
+
+    private fun devicePendingIntent(context: Context, kind: DeviceKind, modeName: String): PendingIntent {
+        val intent = Intent(context, DeviceReminderReceiver::class.java).apply {
+            action = DeviceReminderReceiver.ACTION_DEVICE_REMINDER
+            putExtra(DeviceReminderReceiver.EXTRA_DEVICE_KIND, kind.key)
+            putExtra(DeviceReminderReceiver.EXTRA_MODE_NAME, modeName)
+        }
+        return PendingIntent.getBroadcast(
+            context,
+            kind.requestCode,
+            intent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+        )
+    }
+
+    private fun cancelSavedClassAlarms(context: Context) {
+        val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+        val codes = runCatching { JSONArray(prefs.getString(KEY_CLASS_CODES, "[]")) }.getOrDefault(JSONArray())
+        val alarmManager = context.getSystemService(AlarmManager::class.java) ?: return
+        for (i in 0 until codes.length()) {
+            val intent = Intent(context, ClassReminderReceiver::class.java).setAction(ClassReminderReceiver.ACTION_CLASS_REMINDER)
+            val pending = PendingIntent.getBroadcast(
+                context,
+                codes.optInt(i, 0),
+                intent,
+                PendingIntent.FLAG_NO_CREATE or PendingIntent.FLAG_IMMUTABLE,
+            ) ?: continue
+            alarmManager.cancel(pending)
+            pending.cancel()
+        }
+    }
+}

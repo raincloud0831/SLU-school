@@ -1,0 +1,624 @@
+package com.slu.campus.ui.screens
+
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.BrightnessAuto
+import androidx.compose.material.icons.rounded.BarChart
+import androidx.compose.material.icons.rounded.CalendarMonth
+import androidx.compose.material.icons.rounded.ChevronRight
+import androidx.compose.material.icons.rounded.CreditCard
+import androidx.compose.material.icons.rounded.Info
+import androidx.compose.material.icons.rounded.MenuBook
+import androidx.compose.material.icons.rounded.Notifications
+import androidx.compose.material.icons.rounded.Palette
+import androidx.compose.material.icons.rounded.School
+import androidx.compose.material.icons.rounded.WaterDrop
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.RadioButton
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import com.slu.campus.BuildConfig
+import com.slu.campus.data.Accent
+import com.slu.campus.data.ThemeMode
+import com.slu.campus.online.maskPhone
+import com.slu.campus.ui.CampusUiState
+import com.slu.campus.ui.CampusViewModel
+import com.slu.campus.ui.DetailRoute
+import com.slu.campus.ui.components.AccentIconBox
+import com.slu.campus.ui.components.CampusCard
+import com.slu.campus.ui.components.HeroCardContainer
+import com.slu.campus.ui.components.InfoNote
+import com.slu.campus.ui.components.PagePadding
+import com.slu.campus.ui.components.SectionHeader
+import com.slu.campus.ui.theme.heroProfileGradient
+
+@Composable
+fun ProfileScreen(
+    state: CampusUiState,
+    viewModel: CampusViewModel,
+) {
+    val colors = MaterialTheme.colorScheme
+    val qzxy = state.qzxy
+    val xqe = state.xqe
+    val ykt = state.ykt
+    var showAboutDialog by remember { mutableStateOf(false) }
+    var showLogoutQzxyDialog by remember { mutableStateOf(false) }
+    var showLogoutXqeDialog by remember { mutableStateOf(false) }
+    var showLogoutYktDialog by remember { mutableStateOf(false) }
+    val displayName = qzxy.accountName?.takeIf { it.isNotBlank() }
+        ?: qzxy.session?.name?.takeIf { it.isNotBlank() }
+        ?: xqe.session?.name?.takeIf { it.isNotBlank() }
+        ?: ykt.session?.userName?.takeIf { it.isNotBlank() }
+        ?: "同学"
+    val boundServices = listOf(qzxy.isLoggedIn, xqe.isBound, ykt.isLoggedIn).count { it }
+
+    LazyColumn(
+        modifier = Modifier.fillMaxSize(),
+        contentPadding = PaddingValues(start = PagePadding, end = PagePadding, top = 12.dp, bottom = 28.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        item {
+            Text(
+                text = "我的",
+                style = MaterialTheme.typography.headlineMedium,
+                color = colors.onBackground,
+            )
+        }
+        item {
+            ProfileHeroCard(
+                displayName = displayName,
+                subtitle = listOfNotNull(
+                    qzxy.schoolName?.takeIf { it.isNotBlank() },
+                    xqe.session?.schoolName?.takeIf { it.isNotBlank() },
+                    ykt.session?.schoolName?.takeIf { it.isNotBlank() },
+                ).distinct().joinToString(" · ").ifBlank { "尚未绑定校园服务" },
+                boundServices = boundServices,
+                deviceCount = qzxy.devices.size,
+            )
+        }
+        item {
+            SectionHeader(title = "账号与绑定", modifier = Modifier.padding(top = 4.dp))
+        }
+        item {
+            CampusCard {
+                AccountRow(
+                    icon = Icons.Rounded.WaterDrop,
+                    accent = Accent.BLUE,
+                    title = "趣智校园",
+                    subtitle = if (qzxy.isLoggedIn) {
+                        listOfNotNull(
+                            qzxy.schoolName?.takeIf { it.isNotBlank() },
+                            qzxy.session?.telephone?.let { maskPhone(it) },
+                        ).joinToString(" · ").ifBlank { "已登录" }
+                    } else {
+                        "未登录，绑定后可管理洗澡、喝水、洗衣与吹风"
+                    },
+                    actionLabel = if (qzxy.isLoggedIn) "退出" else "去登录",
+                    actionIsDestructive = qzxy.isLoggedIn,
+                    onAction = {
+                        if (qzxy.isLoggedIn) showLogoutQzxyDialog = true
+                        else viewModel.openDetail(DetailRoute.BindQzxy)
+                    },
+                )
+                HorizontalDivider(
+                    modifier = Modifier.padding(horizontal = 14.dp),
+                    color = colors.outlineVariant.copy(alpha = 0.65f),
+                )
+                AccountRow(
+                    icon = Icons.Rounded.CreditCard,
+                    accent = Accent.TEAL,
+                    title = "校园一卡通",
+                    subtitle = if (ykt.isLoggedIn) {
+                        listOfNotNull(
+                            ykt.session?.userName?.takeIf { it.isNotBlank() },
+                            ykt.session?.workNo?.takeIf { it.isNotBlank() },
+                        ).joinToString(" · ").ifBlank { "已登录" }
+                    } else {
+                        "未登录，登录后可查余额、账单与充值"
+                    },
+                    actionLabel = if (ykt.isLoggedIn) "退出" else "去登录",
+                    actionIsDestructive = ykt.isLoggedIn,
+                    onRowClick = { viewModel.openDetail(DetailRoute.Ykt) },
+                    onAction = {
+                        if (ykt.isLoggedIn) showLogoutYktDialog = true
+                        else viewModel.openDetail(DetailRoute.Ykt)
+                    },
+                )
+                HorizontalDivider(
+                    modifier = Modifier.padding(horizontal = 14.dp),
+                    color = colors.outlineVariant.copy(alpha = 0.65f),
+                )
+                AccountRow(
+                    icon = Icons.Rounded.CalendarMonth,
+                    accent = Accent.INDIGO,
+                    title = "喜鹊儿",
+                    subtitle = if (xqe.isBound) {
+                        listOfNotNull(
+                            xqe.session?.schoolName?.takeIf { it.isNotBlank() },
+                            xqe.session?.account,
+                        ).joinToString(" · ")
+                    } else {
+                        "未绑定，绑定后同步真实课表"
+                    },
+                    actionLabel = if (xqe.isBound) "解除" else "去绑定",
+                    actionIsDestructive = xqe.isBound,
+                    onAction = {
+                        if (xqe.isBound) showLogoutXqeDialog = true
+                        else viewModel.openDetail(DetailRoute.BindXiqueer)
+                    },
+                )
+            }
+        }
+        item {
+            SectionHeader(title = "偏好设置", modifier = Modifier.padding(top = 4.dp))
+        }
+        item {
+            CampusCard {
+                MenuRow(
+                    icon = Icons.Rounded.MenuBook,
+                    accent = Accent.BLUE,
+                    title = "图书馆借阅",
+                    subtitle = when {
+                        !state.library.hasSavedSession -> "连接学校 WebVPN，查看借阅、续借、到期提醒与馆藏检索"
+                        state.library.sessionChecked && !state.library.sessionValid -> "登录已失效，点击重新验证"
+                        state.library.sessionValid -> "${state.library.loans.size} 本当前借阅 · 续借、到期提醒与馆藏检索"
+                        else -> "正在同步借阅信息"
+                    },
+                    trailingText = when {
+                        !state.library.hasSavedSession -> "去登录"
+                        state.library.sessionChecked && !state.library.sessionValid -> "登录"
+                        else -> "打开"
+                    },
+                    onClick = {
+                        if (!state.library.hasSavedSession) viewModel.openDetail(DetailRoute.LibraryLogin)
+                        else viewModel.openDetail(DetailRoute.Library)
+                    },
+                )
+                HorizontalDivider(
+                    modifier = Modifier.padding(horizontal = 14.dp),
+                    color = colors.outlineVariant.copy(alpha = 0.65f),
+                )
+                MenuRow(
+                    icon = Icons.Rounded.BarChart,
+                    accent = Accent.INDIGO,
+                    title = "消费统计",
+                    subtitle = "汇总趣智生活与一卡通账单，查看趋势、分类与预算",
+                    trailingText = "看板",
+                    onClick = { viewModel.openDetail(DetailRoute.SpendingStats) },
+                )
+                HorizontalDivider(
+                    modifier = Modifier.padding(horizontal = 14.dp),
+                    color = colors.outlineVariant.copy(alpha = 0.65f),
+                )
+                MenuRow(
+                    icon = Icons.Rounded.Notifications,
+                    accent = Accent.ORANGE,
+                    title = "提醒与通知",
+                    subtitle = buildList {
+                        if (state.reminders.classReminderEnabled) add("上课提醒 ${state.reminders.classLeadMinutes} 分钟")
+                        if (state.reminders.deviceReminderEnabled) add("设备结束提醒")
+                        if (state.reminders.lowBalanceReminderEnabled) {
+                            add("一卡通低于 ¥${state.reminders.lowBalanceThresholdYuan}")
+                        }
+                    }.joinToString(" · ").ifBlank { "全部关闭" },
+                    trailingText = "设置",
+                    onClick = { viewModel.openDetail(DetailRoute.Alerts) },
+                )
+                HorizontalDivider(
+                    modifier = Modifier.padding(horizontal = 14.dp),
+                    color = colors.outlineVariant.copy(alpha = 0.65f),
+                )
+                MenuRow(
+                    icon = Icons.Rounded.Palette,
+                    accent = Accent.PURPLE,
+                    title = "外观与个性化",
+                    subtitle = "深浅模式、主题配色、背景照片、液态玻璃与课表外观",
+                    trailingText = state.appearance.palette.label,
+                    onClick = { viewModel.openDetail(DetailRoute.Personalization) },
+                )
+                HorizontalDivider(
+                    modifier = Modifier.padding(horizontal = 14.dp),
+                    color = colors.outlineVariant.copy(alpha = 0.65f),
+                )
+                MenuRow(
+                    icon = Icons.Rounded.Info,
+                    accent = Accent.TEAL,
+                    title = "关于与数据说明",
+                    subtitle = "版本信息、数据来源与安全说明",
+                    trailingText = BuildConfig.VERSION_NAME,
+                    onClick = { showAboutDialog = true },
+                )
+            }
+        }
+        item {
+            InfoNote("本应用为第三方工具，与趣智校园、喜鹊儿官方均无隶属关系。账号凭据使用系统 Keystore 加密保存在本机，仅用于向对应官方服务登录与续期；生活和课表数据直接请求对应服务，接口可能随官方更新而变化。")
+        }
+        item {
+            Column(
+                modifier = Modifier.fillMaxWidth().padding(top = 4.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+            ) {
+                Text(
+                    text = "SLU 校园通 · 生活与课表",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = colors.onSurfaceVariant,
+                )
+                Spacer(modifier = Modifier.height(4.dp))
+                Text(
+                    text = "在线版 ${BuildConfig.VERSION_NAME} · 暂不提供学分 / 成绩查询",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = colors.onSurfaceVariant.copy(alpha = 0.8f),
+                )
+            }
+        }
+    }
+
+    if (showAboutDialog) {
+        AlertDialog(
+            onDismissRequest = { showAboutDialog = false },
+            title = {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Surface(
+                        modifier = Modifier.size(36.dp),
+                        shape = RoundedCornerShape(11.dp),
+                        color = colors.primary,
+                    ) {
+                        Box(contentAlignment = Alignment.Center) {
+                            Icon(
+                                imageVector = Icons.Rounded.School,
+                                contentDescription = null,
+                                tint = colors.onPrimary,
+                                modifier = Modifier.size(20.dp),
+                            )
+                        }
+                    }
+                    Spacer(modifier = Modifier.width(10.dp))
+                    Text("SLU 校园通")
+                }
+            },
+            text = {
+                Column {
+                    Text(
+                        text = "在线版 ${BuildConfig.VERSION_NAME} · 生活、一卡通与课表",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = colors.primary,
+                    )
+                    Spacer(modifier = Modifier.height(8.dp))
+                    Text(
+                        text = "已接入趣智校园（洗澡、喝水、洗衣、吹风、蓝牙热水器、项目钱包余额、账单与充值）、智慧校园一卡通（余额查询、充值、账单统计与低余额提醒）、喜鹊儿（真实课表同步）以及上课/设备结束/低余额提醒。学分 / 成绩查询暂不在本版本范围内。",
+                        style = MaterialTheme.typography.bodyMedium,
+                    )
+                    Spacer(modifier = Modifier.height(8.dp))
+                    Text(
+                        text = "趣智校园与喜鹊儿账号凭据使用 Android Keystore 加密存储；一卡通密码不保存，仅保存学校下发的登录令牌。本应用不是官方客户端，充值由学校官方支付页面完成，到账以学校系统为准。",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = colors.onSurfaceVariant,
+                    )
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { showAboutDialog = false }) { Text("知道了") }
+            },
+        )
+    }
+    if (showLogoutQzxyDialog) {
+        AlertDialog(
+            onDismissRequest = { showLogoutQzxyDialog = false },
+            title = { Text("退出趣智校园登录？") },
+            text = { Text("退出后，本机保存的趣智校园登录凭据、余额、账单与已绑定的洗澡/喝水/洗衣/吹风设备都会被清除，需要重新登录并扫码绑定。") },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        showLogoutQzxyDialog = false
+                        viewModel.logoutQzxy()
+                    },
+                ) {
+                    Text(text = "退出", color = colors.error)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showLogoutQzxyDialog = false }) { Text("取消") }
+            },
+        )
+    }
+    if (showLogoutYktDialog) {
+        AlertDialog(
+            onDismissRequest = { showLogoutYktDialog = false },
+            title = { Text("退出一卡通登录？") },
+            text = { Text("退出后将清除本机保存的一卡通登录令牌和余额缓存，趣智校园与喜鹊儿登录不受影响。") },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        showLogoutYktDialog = false
+                        viewModel.logoutYkt()
+                    },
+                ) {
+                    Text(text = "退出", color = colors.error)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showLogoutYktDialog = false }) { Text("取消") }
+            },
+        )
+    }
+    if (showLogoutXqeDialog) {
+        AlertDialog(
+            onDismissRequest = { showLogoutXqeDialog = false },
+            title = { Text("解除喜鹊儿绑定？") },
+            text = { Text("解除后，本机保存的喜鹊儿账号凭据、学期列表与课表缓存都会被清除。") },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        showLogoutXqeDialog = false
+                        viewModel.logoutXqe()
+                    },
+                ) {
+                    Text(text = "解除绑定", color = colors.error)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showLogoutXqeDialog = false }) { Text("取消") }
+            },
+        )
+    }
+}
+
+@Composable
+private fun ProfileHeroCard(
+    displayName: String,
+    subtitle: String,
+    boundServices: Int,
+    deviceCount: Int,
+) {
+    val white = Color.White
+    HeroCardContainer(gradient = heroProfileGradient()) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Surface(
+                modifier = Modifier.size(62.dp),
+                shape = CircleShape,
+                color = white.copy(alpha = 0.18f),
+                border = BorderStroke(1.dp, white.copy(alpha = 0.28f)),
+            ) {
+                Box(contentAlignment = Alignment.Center) {
+                    Text(
+                        text = displayName.take(1),
+                        style = MaterialTheme.typography.headlineSmall.copy(fontSize = 25.sp),
+                        color = white,
+                    )
+                }
+            }
+            Spacer(modifier = Modifier.width(14.dp))
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = displayName,
+                    style = MaterialTheme.typography.headlineSmall.copy(fontSize = 22.sp),
+                    color = white,
+                )
+                Spacer(modifier = Modifier.height(3.dp))
+                Text(
+                    text = subtitle,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = white.copy(alpha = 0.86f),
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+        }
+        Spacer(modifier = Modifier.height(18.dp))
+        Surface(
+            shape = RoundedCornerShape(16.dp),
+            color = white.copy(alpha = 0.14f),
+            border = BorderStroke(1.dp, white.copy(alpha = 0.18f)),
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth().padding(vertical = 12.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                ProfileStat("已绑定服务", "$boundServices/3", Modifier.weight(1f))
+                ProfileStat("已绑定设备", deviceCount.toString(), Modifier.weight(1f))
+                ProfileStat("服务状态", if (boundServices > 0) "在线" else "待绑定", Modifier.weight(1f))
+            }
+        }
+    }
+}
+
+@Composable
+private fun ProfileStat(label: String, value: String, modifier: Modifier = Modifier) {
+    Column(modifier = modifier, horizontalAlignment = Alignment.CenterHorizontally) {
+        Text(
+            text = value,
+            style = MaterialTheme.typography.titleLarge.copy(
+                fontSize = 20.sp,
+                fontFeatureSettings = "tnum",
+            ),
+            color = Color.White,
+            fontWeight = FontWeight.Bold,
+        )
+        Spacer(modifier = Modifier.height(2.dp))
+        Text(
+            text = label,
+            style = MaterialTheme.typography.labelSmall,
+            color = Color.White.copy(alpha = 0.82f),
+        )
+    }
+}
+
+@Composable
+private fun AccountRow(
+    icon: ImageVector,
+    accent: Accent,
+    title: String,
+    subtitle: String,
+    actionLabel: String,
+    actionIsDestructive: Boolean,
+    onAction: () -> Unit,
+    onRowClick: (() -> Unit)? = null,
+) {
+    val colors = MaterialTheme.colorScheme
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .then(if (onRowClick != null) Modifier.clickable(onClick = onRowClick) else Modifier)
+            .padding(start = 14.dp, end = 6.dp, top = 12.dp, bottom = 12.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        AccentIconBox(icon = icon, accent = accent, size = 42.dp, iconSize = 21.dp)
+        Spacer(modifier = Modifier.width(12.dp))
+        Column(modifier = Modifier.weight(1f)) {
+            Text(
+                text = title,
+                style = MaterialTheme.typography.titleSmall,
+                color = colors.onSurface,
+            )
+            Spacer(modifier = Modifier.height(2.dp))
+            Text(
+                text = subtitle,
+                style = MaterialTheme.typography.bodySmall,
+                color = colors.onSurfaceVariant,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+        TextButton(onClick = onAction) {
+            Text(
+                text = actionLabel,
+                style = MaterialTheme.typography.labelMedium,
+                color = if (actionIsDestructive) colors.error else colors.primary,
+            )
+        }
+    }
+}
+
+@Composable
+private fun MenuRow(
+    icon: ImageVector,
+    accent: Accent,
+    title: String,
+    subtitle: String,
+    trailingText: String? = null,
+    onClick: () -> Unit,
+) {
+    val colors = MaterialTheme.colorScheme
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable(onClick = onClick)
+            .padding(horizontal = 14.dp, vertical = 12.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        AccentIconBox(icon = icon, accent = accent, size = 40.dp, iconSize = 20.dp)
+        Spacer(modifier = Modifier.width(12.dp))
+        Column(modifier = Modifier.weight(1f)) {
+            Text(
+                text = title,
+                style = MaterialTheme.typography.titleSmall,
+                color = colors.onSurface,
+            )
+            Spacer(modifier = Modifier.height(2.dp))
+            Text(
+                text = subtitle,
+                style = MaterialTheme.typography.bodySmall,
+                color = colors.onSurfaceVariant,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+        Spacer(modifier = Modifier.width(8.dp))
+        if (trailingText != null) {
+            Text(
+                text = trailingText,
+                style = MaterialTheme.typography.labelMedium,
+                color = colors.onSurfaceVariant,
+            )
+            Spacer(modifier = Modifier.width(4.dp))
+        }
+        Icon(
+            imageVector = Icons.Rounded.ChevronRight,
+            contentDescription = null,
+            tint = colors.onSurfaceVariant.copy(alpha = 0.6f),
+            modifier = Modifier.size(18.dp),
+        )
+    }
+}
+
+@Composable
+private fun ThemeModeDialog(
+    currentMode: ThemeMode,
+    onSelect: (ThemeMode) -> Unit,
+    onDismiss: () -> Unit,
+) {
+    val descriptions = mapOf(
+        ThemeMode.SYSTEM to "跟随手机系统的深色模式设置",
+        ThemeMode.LIGHT to "始终使用浅色界面",
+        ThemeMode.DARK to "始终使用深色界面",
+    )
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("外观模式") },
+        text = {
+            Column {
+                ThemeMode.entries.forEach { mode ->
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(12.dp))
+                            .clickable { onSelect(mode) }
+                            .padding(vertical = 8.dp, horizontal = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        RadioButton(
+                            selected = currentMode == mode,
+                            onClick = { onSelect(mode) },
+                        )
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Column {
+                            Text(text = mode.label, style = MaterialTheme.typography.titleSmall)
+                            Text(
+                                text = descriptions.getValue(mode),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = onDismiss) { Text("完成") }
+        },
+    )
+}

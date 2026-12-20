@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<network-security-config>
+    <!-- The school's one-card frontend is served over HTTP on port 8123 only. -->
+    <domain-config cleartextTrafficPermitted="true">
+        <domain includeSubdomains="false">ykt.slu.edu.cn</domain>
+    </domain-config>
+</network-security-config>

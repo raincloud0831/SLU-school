@@ -1,0 +1,21 @@
+*.iml
+.gradle/
+.kotlin/
+.research/
+.idea/
+local.properties
+build/
+captures/
+*.log
+.externalNativeBuild/
+.cxx/
+app/build/
+
+# Local Android builds and signing credentials
+/dist/
+*.apk
+*.aab
+*.jks
+*.keystore
+keystore.properties
+signing.properties
