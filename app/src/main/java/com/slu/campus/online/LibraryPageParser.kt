@@ -73,18 +73,45 @@ object LibraryPageParser {
         val doc = Jsoup.parse(html)
         val grid = findTable(doc, "GridView1") ?: return emptyList()
         val result = mutableListOf<LibraryHistoryItem>()
+        var headers: List<String> = emptyList()
         for (row in rowsOf(grid)) {
             val cells = cellTexts(row)
-            if (cells.any { it == "书名" } && cells.any { it == "馆藏号" }) continue
-            if (cells.size < 4) continue
-            val offset = cells.size - 4
-            val title = cells[offset].trim()
+            if (headers.isEmpty() && cells.any { it.contains("书名") && it.length <= 6 } && cells.any { it.contains("馆藏号") }) {
+                headers = cells
+                continue
+            }
+            if (cells.size < 3) continue
+            fun columnValue(vararg labels: String): String {
+                val index = headers.indexOfFirst { header -> labels.any { header.contains(it) } }
+                return if (index >= 0) cells.getOrNull(index).orEmpty().trim() else ""
+            }
+            val title: String
+            val callNumber: String
+            val borrowDate: String
+            val renewDate: String
+            val returnDate: String
+            if (headers.isNotEmpty()) {
+                title = columnValue("书名", "题名")
+                callNumber = columnValue("馆藏号", "条码号", "索书号")
+                borrowDate = columnValue("借阅时间", "借书时间")
+                renewDate = columnValue("续借时间", "续借日期")
+                returnDate = columnValue("归还时间", "还书时间")
+            } else {
+                if (cells.size < 4) continue
+                val offset = cells.size - 4
+                title = cells[offset].trim()
+                callNumber = cells[offset + 1].trim()
+                borrowDate = cells[offset + 2].trim()
+                renewDate = ""
+                returnDate = cells[offset + 3].trim()
+            }
             if (title.isBlank() || title == "&nbsp;") continue
             result += LibraryHistoryItem(
                 title = title,
-                callNumber = cells[offset + 1].trim(),
-                borrowDate = cells[offset + 2].trim(),
-                returnDate = cells[offset + 3].trim(),
+                callNumber = callNumber,
+                borrowDate = borrowDate,
+                returnDate = returnDate,
+                renewDate = renewDate,
             )
         }
         return result
@@ -113,6 +140,18 @@ object LibraryPageParser {
             )
         }
         return result.values.toList()
+    }
+
+    /** Reads the total page count from the AspNetPager used on the quick-search page. */
+    fun parseSearchPageCount(html: String): Int {
+        val doc = Jsoup.parse(html)
+        val pager = doc.selectFirst("[id$=AspNetPager1]") ?: return 1
+        val fragment = pager.outerHtml()
+        val postbackPages = Regex(
+            """__doPostBack\('ctl00${'$'}ContentPlaceHolder1${'$'}AspNetPager1','(\d+)'\)""",
+        ).findAll(fragment).mapNotNull { it.groupValues[1].toIntOrNull() }.toList()
+        val optionPages = pager.select("option").mapNotNull { it.attr("value").toIntOrNull() }
+        return maxOf(1, (postbackPages + optionPages).maxOrNull() ?: 1)
     }
 
     fun parseBookDetail(html: String, requestedId: String): LibraryBookDetail {

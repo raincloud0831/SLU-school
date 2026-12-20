@@ -246,8 +246,10 @@ class LibraryApi : LibraryRemote {
         return LibraryPageParser.parseAlert(resultHtml)
     }
 
-    override suspend fun history(session: LibraryWebSession): List<LibraryHistoryItem> =
-        LibraryPageParser.parseHistory(fetchHtml(session, "BorrowHistory.aspx"))
+    override suspend fun history(session: LibraryWebSession): List<LibraryHistoryItem> {
+        val html = fetchHtml(session, "BorrowHistory.aspx")
+        return LibraryPageParser.parseHistory(html)
+    }
 
     override suspend fun search(session: LibraryWebSession, query: String): List<LibraryBookResult> {
         val keyword = query.trim()
@@ -258,7 +260,31 @@ class LibraryApi : LibraryRemote {
         fields["ctl00\$ContentPlaceHolder1\$TBSerchWord"] = keyword
         fields["ctl00\$ContentPlaceHolder1\$SearchButton.x"] = "20"
         fields["ctl00\$ContentPlaceHolder1\$SearchButton.y"] = "10"
-        return LibraryPageParser.parseSearchResults(fetchHtml(session, "Search.aspx", fields))
+        var currentHtml = fetchHtml(session, "Search.aspx", fields)
+        val collected = LinkedHashMap<String, LibraryBookResult>()
+        LibraryPageParser.parseSearchResults(currentHtml).forEach { collected[it.id] = it }
+        val totalPages = LibraryPageParser.parseSearchPageCount(currentHtml).coerceAtMost(MAX_SEARCH_PAGES)
+        var fetchedPages = 1
+        for (page in 2..totalPages) {
+            val pageFields = LibraryPageParser.formFields(currentHtml)
+            pageFields["__EVENTTARGET"] = "ctl00\$ContentPlaceHolder1\$AspNetPager1"
+            pageFields["__EVENTARGUMENT"] = page.toString()
+            pageFields["ctl00\$ContentPlaceHolder1\$TBSerchWord"] = keyword
+            val pageHtml = fetchHtml(session, "Search.aspx", pageFields)
+            val pageResults = LibraryPageParser.parseSearchResults(pageHtml)
+            var added = 0
+            pageResults.forEach { book ->
+                if (book.id !in collected) {
+                    collected[book.id] = book
+                    added++
+                }
+            }
+            currentHtml = pageHtml
+            fetchedPages = page
+            if (pageResults.isEmpty() || added == 0) break
+        }
+        runCatching { Log.d("SLULibraryApi", "search pages=$fetchedPages/$totalPages results=${collected.size}") }
+        return collected.values.toList()
     }
 
     override suspend fun book(session: LibraryWebSession, id: String): LibraryBookDetail {
@@ -401,5 +427,6 @@ class LibraryApi : LibraryRemote {
 
     companion object {
         private val JSON_MEDIA_TYPE = "application/json; charset=utf-8".toMediaType()
+        private const val MAX_SEARCH_PAGES = 500
     }
 }

@@ -536,6 +536,16 @@ private fun HistorySection(
 @Composable
 private fun HistoryCard(item: LibraryHistoryItem) {
     val colors = MaterialTheme.colorScheme
+    val rightLabel = if (item.currentlyBorrowed) {
+        if (item.renewDate.isNotBlank()) "续借时间" else "状态"
+    } else {
+        "归还时间"
+    }
+    val rightValue = when {
+        item.currentlyBorrowed && item.renewDate.isNotBlank() -> item.renewDate
+        item.currentlyBorrowed -> "当前借阅中"
+        else -> item.returnDate.ifBlank { "—" }
+    }
     CampusCard(contentPadding = PaddingValues(16.dp)) {
         Text(
             text = item.title,
@@ -565,12 +575,12 @@ private fun HistoryCard(item: LibraryHistoryItem) {
                 )
             }
             Column(modifier = Modifier.weight(1f)) {
-                Text("归还时间", style = MaterialTheme.typography.labelSmall, color = colors.onSurfaceVariant)
+                Text(rightLabel, style = MaterialTheme.typography.labelSmall, color = colors.onSurfaceVariant)
                 Spacer(modifier = Modifier.height(2.dp))
                 Text(
-                    text = item.returnDate.ifBlank { "—" },
+                    text = rightValue,
                     style = MaterialTheme.typography.bodySmall.copy(fontFeatureSettings = "tnum"),
-                    color = colors.onSurface,
+                    color = if (item.currentlyBorrowed) colors.primary else colors.onSurface,
                 )
             }
         }

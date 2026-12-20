@@ -41,6 +41,9 @@ data class LibraryHistoryItem(
     val callNumber: String = "",
     val borrowDate: String = "",
     val returnDate: String = "",
+    /** For a still-borrowed copy the OPAC "归还时间" column may actually hold its latest renewal time. */
+    val renewDate: String = "",
+    val currentlyBorrowed: Boolean = false,
 )
 
 data class LibraryBookResult(

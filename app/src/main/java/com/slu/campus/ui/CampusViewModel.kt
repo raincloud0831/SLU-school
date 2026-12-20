@@ -11,6 +11,7 @@ import com.slu.campus.data.ReminderPlanner
 import com.slu.campus.data.ReminderSettings
 import com.slu.campus.domain.formatMoney
 import com.slu.campus.domain.formatCentsYuan
+import com.slu.campus.domain.normalizeLibraryHistory
 import com.slu.campus.online.LifeCategory
 import com.slu.campus.online.LibraryApi
 import com.slu.campus.online.LibraryAuthRequiredException
@@ -3543,7 +3544,14 @@ class CampusViewModel @JvmOverloads constructor(
         updateState { it.copy(library = it.library.copy(loading = it.library.loading + "history", historyError = null)) }
         viewModelScope.launch {
             try {
-                val history = libraryRemote.history(session)
+                val rawHistory = libraryRemote.history(session)
+                val knownLoans = _uiState.value.library.loans
+                val activeLoans = if (_uiState.value.library.loansLoaded) {
+                    knownLoans
+                } else {
+                    runCatching { libraryRemote.loans(session) }.getOrDefault(knownLoans)
+                }
+                val history = normalizeLibraryHistory(rawHistory, activeLoans)
                 if (!isCurrentLibrarySession(requestAccount)) return@launch
                 updateState { state ->
                     state.copy(

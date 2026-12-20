@@ -11,6 +11,9 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
@@ -57,12 +60,18 @@ fun LibrarySearchScreen(
     val colors = MaterialTheme.colorScheme
     val library = state.library
     var query by rememberSaveable { mutableStateOf(library.searchQuery) }
+    val listState = rememberLazyListState()
     val checking = library.loansLoading || (library.hasSavedSession && !library.sessionChecked)
 
     LaunchedEffect(Unit) {
         val current = viewModel.uiState.value.library
         if (current.hasSavedSession && !current.sessionChecked) {
             viewModel.loadLibraryLoans(force = true, announce = false)
+        }
+    }
+    LaunchedEffect(library.searchPerformed, library.searchResults.size) {
+        if (library.searchPerformed && library.searchResults.isNotEmpty()) {
+            listState.scrollToItem(0)
         }
     }
 
@@ -92,68 +101,76 @@ fun LibrarySearchScreen(
                 Spacer(modifier = Modifier.height(10.dp))
                 InfoNote("馆藏检索与「我的图书馆」使用同一个 WebVPN 会话；登录一次后即可检索馆藏、查看当前借阅与续借。")
             }
-            else -> Column(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .verticalScroll(rememberScrollState())
-                    .padding(horizontal = PagePadding)
-                    .padding(top = 8.dp, bottom = 28.dp),
+            else -> LazyColumn(
+                modifier = Modifier.fillMaxSize(),
+                state = listState,
+                contentPadding = PaddingValues(horizontal = PagePadding, vertical = 8.dp),
                 verticalArrangement = Arrangement.spacedBy(12.dp),
             ) {
-                Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                    OutlinedTextField(
-                        value = query,
-                        onValueChange = { query = it.take(100) },
-                        modifier = Modifier.weight(1f),
-                        singleLine = true,
-                        enabled = !library.searching,
-                        placeholder = { Text("书名 / 作者 / 关键词（如 Python）") },
-                        shape = RoundedCornerShape(16.dp),
-                        keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
-                        keyboardActions = KeyboardActions(onSearch = {
-                            if (query.isNotBlank() && !library.searching) viewModel.searchLibraryBooks(query)
-                        }),
-                    )
-                    Spacer(modifier = Modifier.width(8.dp))
-                    PrimaryActionButton(
-                        text = if (library.searching) "检索中" else "检索",
-                        onClick = { viewModel.searchLibraryBooks(query) },
-                        enabled = query.isNotBlank() && !library.searching,
-                        modifier = Modifier.width(88.dp),
-                    )
+                item {
+                    Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                        OutlinedTextField(
+                            value = query,
+                            onValueChange = { query = it.take(100) },
+                            modifier = Modifier.weight(1f),
+                            singleLine = true,
+                            enabled = !library.searching,
+                            placeholder = { Text("书名 / 作者 / 关键词（如 Python）") },
+                            shape = RoundedCornerShape(16.dp),
+                            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+                            keyboardActions = KeyboardActions(onSearch = {
+                                if (query.isNotBlank() && !library.searching) viewModel.searchLibraryBooks(query)
+                            }),
+                        )
+                        Spacer(modifier = Modifier.width(8.dp))
+                        PrimaryActionButton(
+                            text = if (library.searching) "检索中" else "检索",
+                            onClick = { viewModel.searchLibraryBooks(query) },
+                            enabled = query.isNotBlank() && !library.searching,
+                            modifier = Modifier.width(88.dp),
+                        )
+                    }
                 }
                 if (!library.searchError.isNullOrBlank()) {
-                    InfoNote("检索提示：${library.searchError}")
+                    item { InfoNote("检索提示：${library.searchError}") }
                 }
                 if (library.searching) {
-                    CampusCard(contentPadding = PaddingValues(16.dp)) {
-                        LoadingRow("正在检索馆藏…")
+                    item {
+                        CampusCard(contentPadding = PaddingValues(16.dp)) {
+                            LoadingRow("正在检索全部馆藏并把所有分页取回，请稍候…")
+                        }
                     }
                 } else if (!library.searchPerformed) {
-                    CampusCard {
-                        EmptyState(
-                            icon = Icons.Rounded.Search,
-                            title = "检索馆藏",
-                            description = "输入书名、作者或其他关键词，查询图书馆纸本馆藏与借阅状态。例如输入「高等数学」或「Python」。",
-                        )
+                    item {
+                        CampusCard {
+                            EmptyState(
+                                icon = Icons.Rounded.Search,
+                                title = "检索馆藏",
+                                description = "输入书名、作者或其他关键词，查询图书馆纸本馆藏与借阅状态。例如输入「高等数学」或「Python」。",
+                            )
+                        }
                     }
                 } else if (library.searchResults.isEmpty() && library.searchError.isNullOrBlank()) {
-                    CampusCard {
-                        EmptyState(
-                            icon = Icons.Rounded.MenuBook,
-                            title = "未找到相关图书",
-                            description = "请尝试更换或缩短书名 / 作者关键词后再检索。当前内置的是 OPAC 快速检索。",
-                        )
+                    item {
+                        CampusCard {
+                            EmptyState(
+                                icon = Icons.Rounded.MenuBook,
+                                title = "未找到相关图书",
+                                description = "请尝试更换或缩短书名 / 作者关键词后再检索。当前内置的是 OPAC 快速检索。",
+                            )
+                        }
                     }
                 } else {
-                    library.searchResults.forEach { book ->
+                    items(library.searchResults, key = { it.id }) { book ->
                         LibraryBookResultCard(
                             book = book,
                             onClick = { viewModel.openDetail(DetailRoute.LibraryBook(book.id)) },
                         )
                     }
                     if (library.searchResults.isNotEmpty()) {
-                        InfoNote("快速检索默认只显示前 ${library.searchResults.size} 条结果；如需更精确的结果，请补充作者、ISBN 或索书号等关键词。点击图书可查看馆藏地与在馆状态。")
+                        item {
+                            InfoNote("已加载全部 ${library.searchResults.size} 条结果（来自 OPAC 快速检索的全部页面）。点击图书可查看馆藏地与在馆状态。")
+                        }
                     }
                 }
             }

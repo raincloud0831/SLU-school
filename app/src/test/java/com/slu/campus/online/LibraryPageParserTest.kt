@@ -92,6 +92,45 @@ class LibraryPageParserTest {
     }
 
     @Test
+    fun parsesBorrowHistoryByHeaderColumnsIncludingRenewTime() {
+        val html = """
+            <table id="ctl00_ContentPlaceHolder1_GridView1">
+              <tr><th>书名</th><th>馆藏号</th><th>借阅时间</th><th>续借时间</th><th>归还时间</th></tr>
+              <tr><td>续借中图书</td><td>1111111</td><td>2026-12-01 09:00:00</td><td>2026-12-20 10:00:00</td><td></td></tr>
+              <tr><td>已归还图书</td><td>2222222</td><td>2026-11-01 09:00:00</td><td></td><td>2026-12-01 10:00:00</td></tr>
+            </table>
+        """.trimIndent()
+
+        val history = LibraryPageParser.parseHistory(html)
+
+        assertEquals(2, history.size)
+        assertEquals("续借中图书", history[0].title)
+        assertEquals("1111111", history[0].callNumber)
+        assertEquals("2026-12-20 10:00:00", history[0].renewDate)
+        assertEquals("", history[0].returnDate)
+        assertEquals("已归还图书", history[1].title)
+        assertEquals("", history[1].renewDate)
+        assertEquals("2026-12-01 10:00:00", history[1].returnDate)
+    }
+
+    @Test
+    fun parsesSearchPagerTotalPageCount() {
+        val html = """
+            <div id="ctl00_ContentPlaceHolder1_AspNetPager1">
+              <a disabled>前页</a><span>1</span>
+              <a href="javascript:__doPostBack('ctl00${'$'}ContentPlaceHolder1${'$'}AspNetPager1','2')">2</a>
+              <a href="javascript:__doPostBack('ctl00${'$'}ContentPlaceHolder1${'$'}AspNetPager1','3')">3</a>
+              <a href="javascript:__doPostBack('ctl00${'$'}ContentPlaceHolder1${'$'}AspNetPager1','2')">后页</a>
+              <select name="ctl00${'$'}ContentPlaceHolder1${'$'}AspNetPager1_input">
+                <option value="1">1</option><option value="2">2</option><option value="3">3</option>
+              </select>
+            </div>
+        """.trimIndent()
+        assertEquals(3, LibraryPageParser.parseSearchPageCount(html))
+        assertEquals(1, LibraryPageParser.parseSearchPageCount("<div>no pager</div>"))
+    }
+
+    @Test
     fun parsesQuickSearchResultsWithEnglishLabelSuffixes() {
         val html = """
             <table id="ctl00_ContentPlaceHolder1_GridView1">

@@ -13,6 +13,7 @@ import com.slu.campus.online.LifeCategory
 import com.slu.campus.online.LibraryAuthRequiredException
 import com.slu.campus.online.LibraryFirstLoginChallenge
 import com.slu.campus.online.LibraryFirstLoginRequiredException
+import com.slu.campus.online.LibraryHistoryItem
 import com.slu.campus.online.LibraryLoginException
 import com.slu.campus.online.LibraryLoan
 import com.slu.campus.online.OnlineException
@@ -1720,6 +1721,34 @@ class CampusViewModelTest {
         assertEquals("0121593034", state.selectedBook?.id)
         assertEquals("第三书库", state.selectedBook?.holdings?.single()?.location)
         assertEquals(1, state.selectedBook?.availableCount)
+    }
+
+    @Test
+    fun `library history normalizes renewal time of currently borrowed book`() {
+        loginLibrary()
+        library.historyValue = listOf(
+            LibraryHistoryItem(
+                title = "测试图书甲",
+                callNumber = "O13 679",
+                borrowDate = "2026-12-14 10:12:03",
+                returnDate = "2026-12-20 23:11:59",
+            ),
+            LibraryHistoryItem(
+                title = "已归还图书",
+                callNumber = "H1",
+                borrowDate = "2025-09-01",
+                returnDate = "2025-10-01",
+            ),
+        )
+
+        viewModel.loadLibraryHistory()
+
+        val history = viewModel.uiState.value.library.history
+        assertTrue(history[0].currentlyBorrowed)
+        assertEquals("2026-12-20 23:11:59", history[0].renewDate)
+        assertEquals("", history[0].returnDate)
+        assertFalse(history[1].currentlyBorrowed)
+        assertEquals("2025-10-01", history[1].returnDate)
     }
 
     @Test
