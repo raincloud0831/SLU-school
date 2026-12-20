@@ -1,0 +1,307 @@
+package com.slu.campus.online
+
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.delay
+
+data class StopWaterOutcome(
+    val closedConfirmed: Boolean,
+    val consume: QzxyConsumeResult? = null,
+)
+
+data class WasherSnapshot(
+    val ownStatus: WasherStatus,
+    val lastOrder: WasherLastOrder? = null,
+) {
+    val ownRunning: Boolean get() = ownStatus.isRunning
+    val othersRunning: Boolean get() = !ownStatus.looksActive && lastOrder?.isRunning == true
+}
+
+data class HairdryerSnapshot(
+    val order: HairdryerOrder? = null,
+    val completedConsume: QzxyConsumeResult? = null,
+    val message: String? = null,
+)
+
+data class HairdryerStartOutcome(
+    val orderNo: String,
+    val status: QzxyDownRateResult? = null,
+    val confirmed: Boolean,
+)
+
+sealed interface WasherStartOutcome {
+    data class Started(
+        val orderKey: String,
+        val status: WasherStatus?,
+        val confirmed: Boolean,
+    ) : WasherStartOutcome
+
+    data class OccupiedByOthers(val message: String) : WasherStartOutcome
+}
+
+/**
+ * Multi-step Quzhi flows with explicit confirmation. The vendor's write APIs
+ * (open/close valve, start washer) are asynchronous; these helpers poll the
+ * matching read endpoints instead of assuming "HTTP 200 = success".
+ */
+object QzxyController {
+
+    suspend fun startWaterAndConfirm(
+        remote: QzxyRemote,
+        session: QzxySession,
+        snCode: String,
+        attempts: Int = 6,
+        delayMs: Long = 800,
+    ): QzxyDownRateResult {
+        remote.startWater(session, snCode)
+        repeat(attempts) { index ->
+            if (index > 0 && delayMs > 0) delay(delayMs)
+            val result = remote.queryDownRateResult(session, snCode)
+            if (result?.orderNo != null) return result
+        }
+        // Fallback: some schools do not expose downRateResult, but queryUsing already knows the order.
+        val using = remote.queryUsing(session, snCode)
+        if (using?.orderNo != null && using.isOwner == true) {
+            return QzxyDownRateResult(
+                orderNo = using.orderNo,
+                state = using.state,
+                preDeductMoneyRaw = using.preDeductMoneyRaw,
+                deviceSnCode = using.snCode,
+            )
+        }
+        throw OnlineException("开阀结果尚未确认，请刷新设备状态后再决定是否重试，避免重复下单")
+    }
+
+    suspend fun stopAndSettle(
+        remote: QzxyRemote,
+        session: QzxySession,
+        snCode: String,
+        orderNo: String,
+        verifyAttempts: Int = 9,
+        settleAttempts: Int = 6,
+        delayMs: Long = 1000,
+    ): StopWaterOutcome {
+        try {
+            remote.closeOrder(session, snCode, orderNo)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: OnlineException) {
+            if (e.sessionExpired) throw e
+        } catch (_: Throwable) {
+            // Best-effort close; verifyAttempts below checks whether the valve actually closed.
+        }
+
+        var closed = false
+        for (index in 0 until verifyAttempts) {
+            if (index > 0 && delayMs > 0) delay(delayMs)
+            try {
+                val using = remote.queryUsing(session, snCode)
+                if (using == null || using.orderNo == null || using.orderNo != orderNo) {
+                    closed = true
+                    break
+                }
+            } catch (e: OnlineException) {
+                if (e.sessionExpired) throw e
+                // Network/read failure: keep the current order and retry on the next round.
+            }
+        }
+        if (!closed) return StopWaterOutcome(closedConfirmed = false)
+
+        var lastResult: QzxyConsumeResult? = null
+        for (index in 0 until settleAttempts) {
+            if (index > 0 && delayMs > 0) delay(delayMs)
+            try {
+                val result = remote.consumeResult(session, snCode, orderNo)
+                if (result != null) {
+                    lastResult = result
+                    if (result.amountYuan > 0.0) break
+                }
+            } catch (e: OnlineException) {
+                if (e.sessionExpired) throw e
+            }
+        }
+        return StopWaterOutcome(closedConfirmed = true, consume = lastResult)
+    }
+
+    suspend fun refreshWasher(
+        remote: QzxyRemote,
+        session: QzxySession,
+        device: QzxyDeviceInfo,
+    ): WasherSnapshot {
+        val status = remote.washerStatus(session, device)
+        val lastOrder = if (status.looksActive) {
+            null
+        } else {
+            try {
+                remote.lastOrderByMac(session, device)
+            } catch (e: OnlineException) {
+                if (e.sessionExpired) throw e
+                null
+            }
+        }
+        return WasherSnapshot(ownStatus = status, lastOrder = lastOrder)
+    }
+
+    suspend fun startWasherAndConfirm(
+        remote: QzxyRemote,
+        session: QzxySession,
+        device: QzxyDeviceInfo,
+        mode: WasherMode,
+        attempts: Int = 5,
+        delayMs: Long = 800,
+    ): WasherStartOutcome {
+        val response = remote.startWasher(session, device, mode.modeId)
+        if (response.occupied && response.data?.isOwner == false) {
+            return WasherStartOutcome.OccupiedByOthers(response.message ?: "该设备正在被他人使用")
+        }
+        var latest: WasherStatus? = null
+        repeat(attempts) { index ->
+            if (index > 0 && delayMs > 0) delay(delayMs)
+            try {
+                val status = remote.washerStatus(session, device)
+                latest = status
+                if (status.looksActive) {
+                    return WasherStartOutcome.Started(
+                        orderKey = response.data?.orderKey?.takeIf { it.isNotBlank() } ?: status.orderKey,
+                        status = status,
+                        confirmed = true,
+                    )
+                }
+            } catch (e: OnlineException) {
+                if (e.sessionExpired) throw e
+            }
+        }
+        if (response.occupied) {
+            throw OnlineException("设备显示被占用，但未获取到订单状态，请稍后刷新")
+        }
+        return WasherStartOutcome.Started(
+            orderKey = response.data?.orderKey.orEmpty(),
+            status = latest,
+            confirmed = latest?.looksActive == true,
+        )
+    }
+
+    /**
+     * Hairdryer start uses the same /downRate/modeOrder endpoint but no order number is
+     * returned by the write call; downRateResult is polled to confirm it and obtain orderNo.
+     */
+    suspend fun startHairdryerAndConfirm(
+        remote: QzxyRemote,
+        session: QzxySession,
+        device: QzxyDeviceInfo,
+        mode: WasherMode,
+        attempts: Int = 6,
+        delayMs: Long = 800,
+    ): HairdryerStartOutcome {
+        val response = remote.startWasher(session, device, mode.modeId)
+        if (response.occupied && response.data?.isOwner == false) {
+            throw OnlineException(response.message ?: "该吹风机正在被他人使用")
+        }
+        var latest: QzxyDownRateResult? = null
+        repeat(attempts) { index ->
+            if (index > 0 && delayMs > 0) delay(delayMs)
+            try {
+                val result = remote.queryDownRateResult(session, device.snCode)
+                latest = result
+                if (result?.orderNo != null) {
+                    return HairdryerStartOutcome(
+                        orderNo = result.orderNo,
+                        status = result,
+                        confirmed = true,
+                    )
+                }
+            } catch (e: OnlineException) {
+                if (e.sessionExpired) throw e
+                // "网络通讯慢" / transient read failures: retry briefly, never re-submit the order.
+            }
+        }
+        return HairdryerStartOutcome(
+            orderNo = response.data?.orderKey.orEmpty().ifBlank { latest?.orderNo.orEmpty() },
+            status = latest,
+            confirmed = false,
+        )
+    }
+
+    /**
+     * Hairdryer does not reliably expose query/rateOrder/using; use downRateResult + consumeResult.
+     * A non-null consumeResult for the order means it has been settled and is no longer active.
+     */
+    suspend fun refreshHairdryer(
+        remote: QzxyRemote,
+        session: QzxySession,
+        device: QzxyDeviceInfo,
+        existing: HairdryerOrder? = null,
+        nowMs: Long = System.currentTimeMillis(),
+    ): HairdryerSnapshot {
+        var down: QzxyDownRateResult? = null
+        try {
+            down = remote.queryDownRateResult(session, device.snCode)
+        } catch (e: OnlineException) {
+            if (e.sessionExpired) throw e
+        }
+        var using: QzxyUsingOrder? = null
+        if (down?.orderNo == null) {
+            try {
+                using = remote.queryUsing(session, device.snCode)
+            } catch (e: OnlineException) {
+                if (e.sessionExpired) throw e
+            }
+        }
+        val orderNo = down?.orderNo?.takeIf { it.isNotBlank() } ?: using?.orderNo?.takeIf { it.isNotBlank() }
+        if (orderNo == null) return HairdryerSnapshot()
+        val consume = try {
+            remote.consumeResult(session, device.snCode, orderNo)
+        } catch (e: OnlineException) {
+            if (e.sessionExpired) throw e
+            null
+        }
+        if (consume != null) {
+            return HairdryerSnapshot(order = null, completedConsume = consume)
+        }
+        val kept = existing?.takeIf { it.orderNo == orderNo }
+        val order = kept?.copy(confirmed = true) ?: HairdryerOrder(
+            orderNo = orderNo,
+            modeName = down?.modeName?.takeIf { it.isNotBlank() }
+                ?: existing?.modeName?.takeIf { it.isNotBlank() }
+                ?: "吹风机套餐",
+            startedAtMs = null,
+            refreshedAtMs = nowMs,
+            confirmed = true,
+        )
+        return HairdryerSnapshot(order = order)
+    }
+
+    /**
+     * Sends closeOrder and polls consumeResult as the stop/settlement confirmation. The
+     * shower-oriented query/rateOrder/using may stay null for hairdryers and is not used here.
+     */
+    suspend fun stopHairdryerAndConfirm(
+        remote: QzxyRemote,
+        session: QzxySession,
+        device: QzxyDeviceInfo,
+        orderNo: String,
+        settleAttempts: Int = 8,
+        delayMs: Long = 1000,
+    ): StopWaterOutcome {
+        if (orderNo.isNotBlank()) {
+            try {
+                remote.closeOrder(session, device.snCode, orderNo)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: OnlineException) {
+                if (e.sessionExpired) throw e
+            } catch (_: Throwable) {
+                // Best-effort close; consumeResult polling confirms stop and settlement.
+            }
+        }
+        for (index in 0 until settleAttempts) {
+            if (index > 0 && delayMs > 0) delay(delayMs)
+            try {
+                val result = remote.consumeResult(session, device.snCode, orderNo)
+                if (result != null) return StopWaterOutcome(closedConfirmed = true, consume = result)
+            } catch (e: OnlineException) {
+                if (e.sessionExpired) throw e
+            }
+        }
+        return StopWaterOutcome(closedConfirmed = false)
+    }
+}

@@ -1,0 +1,479 @@
+package com.slu.campus.online
+
+import android.content.Context
+import com.slu.campus.data.AppearanceConfig
+import com.slu.campus.data.ThemeMode
+import com.slu.campus.data.ReminderPlanner
+import com.slu.campus.data.ReminderSettings
+import com.slu.campus.online.ble.BleStoredSession
+import org.json.JSONArray
+import org.json.JSONObject
+
+data class StoredOnlineState(
+    val qzxySession: QzxySession? = null,
+    val qzxyPassword: String? = null,
+    val qzxyAccountName: String? = null,
+    val qzxyStudentNumber: String? = null,
+    val qzxySchoolName: String? = null,
+    /** Legacy active-project fields, kept for migration and compatibility. */
+    val devices: List<QzxyDeviceInfo> = emptyList(),
+    val selectedDevices: Map<LifeCategory, String> = emptyMap(),
+    val bleSessions: Map<String, BleStoredSession> = emptyMap(),
+    val qzxyProjects: List<QzxyProject> = emptyList(),
+    /** Devices / selections / active BLE sessions isolated by projectId. */
+    val projectDevices: Map<String, List<QzxyDeviceInfo>> = emptyMap(),
+    val projectSelectedDevices: Map<String, Map<LifeCategory, String>> = emptyMap(),
+    val projectBleSessions: Map<String, Map<String, BleStoredSession>> = emptyMap(),
+    val xqeSession: XqeSession? = null,
+    val xqePassword: String? = null,
+    /** 校园一卡通（ykt.slu.edu.cn）会话令牌与账号展示信息；一卡通密码从不保存。 */
+    val yktSession: YktSession? = null,
+    val yktLastAccount: String? = null,
+    /** 图书馆 WebVPN 账号与两个密码，只在 Keystore 加密的在线状态中保存。 */
+    val libraryAccount: String? = null,
+    val libraryWebVpnPassword: String? = null,
+    val libraryOpacPassword: String? = null,
+)
+
+class OnlineStore(context: Context) {
+
+    private val prefs = context.getSharedPreferences("slu_online_prefs", Context.MODE_PRIVATE)
+    private val vault = CredentialVault(context)
+
+    fun loadThemeMode(): ThemeMode = runCatching {
+        ThemeMode.valueOf(prefs.getString(KEY_THEME_MODE, ThemeMode.SYSTEM.name) ?: ThemeMode.SYSTEM.name)
+    }.getOrDefault(ThemeMode.SYSTEM)
+
+    fun saveThemeMode(mode: ThemeMode) {
+        prefs.edit().putString(KEY_THEME_MODE, mode.name).apply()
+    }
+
+    fun loadReminderSettings(): ReminderSettings = ReminderPlanner.normalize(
+        ReminderSettings(
+            classReminderEnabled = prefs.getBoolean(KEY_REMINDER_CLASS_ENABLED, false),
+            classLeadMinutes = prefs.getInt(KEY_REMINDER_CLASS_LEAD, 10),
+            deviceReminderEnabled = prefs.getBoolean(KEY_REMINDER_DEVICE_ENABLED, true),
+            lowBalanceReminderEnabled = prefs.getBoolean(KEY_REMINDER_LOW_BALANCE_ENABLED, false),
+            lowBalanceThresholdYuan = prefs.getInt(KEY_REMINDER_LOW_BALANCE_THRESHOLD, 20),
+        ),
+    )
+
+    fun saveReminderSettings(settings: ReminderSettings) {
+        val normalized = ReminderPlanner.normalize(settings)
+        prefs.edit()
+            .putBoolean(KEY_REMINDER_CLASS_ENABLED, normalized.classReminderEnabled)
+            .putInt(KEY_REMINDER_CLASS_LEAD, normalized.classLeadMinutes)
+            .putBoolean(KEY_REMINDER_DEVICE_ENABLED, normalized.deviceReminderEnabled)
+            .putBoolean(KEY_REMINDER_LOW_BALANCE_ENABLED, normalized.lowBalanceReminderEnabled)
+            .putInt(KEY_REMINDER_LOW_BALANCE_THRESHOLD, normalized.lowBalanceThresholdYuan)
+            .apply()
+    }
+
+    fun loadDeviceAliases(): Map<String, String> = runCatching {
+        val raw = prefs.getString(KEY_DEVICE_ALIASES, null) ?: return emptyMap()
+        val obj = JSONObject(raw)
+        buildMap {
+            obj.keys().forEach { key ->
+                val mac = QzxyDeviceInfo.normalizeMac(key)
+                val alias = obj.optString(key).trim()
+                if (mac.isNotBlank() && alias.isNotBlank()) put(mac, alias.take(MAX_DEVICE_ALIAS_LENGTH))
+            }
+        }
+    }.getOrDefault(emptyMap())
+
+    fun saveDeviceAliases(aliases: Map<String, String>) {
+        val normalized = aliases.entries.mapNotNull { (key, value) ->
+            val mac = QzxyDeviceInfo.normalizeMac(key)
+            val alias = value.trim().take(MAX_DEVICE_ALIAS_LENGTH)
+            if (mac.isBlank() || alias.isBlank()) null else mac to alias
+        }.toMap()
+        val editor = prefs.edit()
+        if (normalized.isEmpty()) {
+            editor.remove(KEY_DEVICE_ALIASES)
+        } else {
+            editor.putString(
+                KEY_DEVICE_ALIASES,
+                JSONObject().apply { normalized.forEach { (mac, alias) -> put(mac, alias) } }.toString(),
+            )
+        }
+        editor.apply()
+    }
+
+    fun loadPinnedDeviceMacs(): Set<String> = runCatching {
+        val raw = prefs.getString(KEY_PINNED_DEVICES, null) ?: return emptySet()
+        val array = JSONArray(raw)
+        buildSet {
+            for (index in 0 until array.length()) {
+                val mac = QzxyDeviceInfo.normalizeMac(array.optString(index))
+                if (mac.isNotBlank()) add(mac)
+            }
+        }
+    }.getOrDefault(emptySet())
+
+    fun savePinnedDeviceMacs(macs: Set<String>) {
+        val normalized = macs.map(QzxyDeviceInfo::normalizeMac).filter { it.isNotBlank() }.distinct()
+        val editor = prefs.edit()
+        if (normalized.isEmpty()) {
+            editor.remove(KEY_PINNED_DEVICES)
+        } else {
+            editor.putString(KEY_PINNED_DEVICES, JSONArray(normalized).toString())
+        }
+        editor.apply()
+    }
+
+    /** Local monthly spending budget in whole yuan; null means not configured. */
+    fun loadMonthlyBudgetYuan(): Int? =
+        prefs.getInt(KEY_MONTHLY_BUDGET_YUAN, 0).takeIf { it > 0 }
+
+    fun saveMonthlyBudgetYuan(yuan: Int?) {
+        val normalized = yuan?.takeIf { it > 0 }
+        val editor = prefs.edit()
+        if (normalized == null) editor.remove(KEY_MONTHLY_BUDGET_YUAN)
+        else editor.putInt(KEY_MONTHLY_BUDGET_YUAN, normalized)
+        editor.apply()
+    }
+
+    /** UI-only appearance configuration, stored as plain JSON in slu_online_prefs (never in the vault). */
+    fun loadAppearance(): AppearanceConfig = runCatching {
+        AppearanceConfig.fromJson(prefs.getString(KEY_APPEARANCE_CONFIG, null))
+    }.getOrDefault(AppearanceConfig())
+
+    fun saveAppearance(config: AppearanceConfig) {
+        prefs.edit()
+            .putString(KEY_APPEARANCE_CONFIG, config.normalized().toJsonString())
+            .apply()
+    }
+
+    /** Non-secret metadata for replaying the WebVPN-proxied OPAC session from a dedicated WebView. */
+    fun loadLibraryPrefix(): String? =
+        prefs.getString(KEY_LIBRARY_PREFIX, null)?.trim()?.takeIf { it.isNotEmpty() }
+
+    fun loadLibraryUserAgent(): String? =
+        prefs.getString(KEY_LIBRARY_USER_AGENT, null)?.takeIf { it.isNotBlank() }
+
+    fun saveLibrarySession(prefix: String, userAgent: String) {
+        prefs.edit()
+            .putString(KEY_LIBRARY_PREFIX, prefix)
+            .putString(KEY_LIBRARY_USER_AGENT, userAgent)
+            .apply()
+    }
+
+    fun clearLibrarySession() {
+        prefs.edit()
+            .remove(KEY_LIBRARY_PREFIX)
+            .remove(KEY_LIBRARY_USER_AGENT)
+            .apply()
+    }
+
+    fun loadOnlineState(): StoredOnlineState {
+        val raw = vault.load() ?: return StoredOnlineState()
+        return runCatching { decodeState(JSONObject(raw)) }.getOrDefault(StoredOnlineState())
+    }
+
+    fun saveOnlineState(state: StoredOnlineState) {
+        vault.save(encodeState(state).toString())
+    }
+
+    private fun encodeState(state: StoredOnlineState): JSONObject {
+        val root = JSONObject()
+        state.qzxySession?.let { session ->
+            root.put(
+                "qzxySession",
+                JSONObject()
+                    .put("loginCode", session.loginCode)
+                    .put("userId", session.userId)
+                    .put("accountId", session.accountId)
+                    .put("projectId", session.projectId)
+                    .put("telephone", session.telephone)
+                    .put("name", session.name)
+                    .put("schoolName", session.schoolName),
+            )
+        }
+        state.qzxyPassword?.let { root.put("qzxyPassword", it) }
+        state.qzxyAccountName?.let { root.put("qzxyAccountName", it) }
+        state.qzxyStudentNumber?.let { root.put("qzxyStudentNumber", it) }
+        state.qzxySchoolName?.let { root.put("qzxySchoolName", it) }
+        root.put("devices", encodeDevices(state.devices))
+        root.put("selectedDevices", encodeSelectedDevices(state.selectedDevices))
+        root.put("bleSessions", encodeBleSessions(state.bleSessions))
+        root.put(
+            "qzxyProjects",
+            JSONArray().apply {
+                state.qzxyProjects.forEach { project ->
+                    put(
+                        JSONObject()
+                            .put("projectId", project.projectId)
+                            .put("projectName", project.projectName)
+                            .put("description", project.description)
+                            .putNullable("groupId", project.groupId),
+                    )
+                }
+            },
+        )
+        root.put(
+            "projectDevices",
+            JSONObject().apply {
+                state.projectDevices.forEach { (projectId, devices) ->
+                    put(projectId, encodeDevices(devices))
+                }
+            },
+        )
+        root.put(
+            "projectSelectedDevices",
+            JSONObject().apply {
+                state.projectSelectedDevices.forEach { (projectId, selected) ->
+                    put(projectId, encodeSelectedDevices(selected))
+                }
+            },
+        )
+        root.put(
+            "projectBleSessions",
+            JSONObject().apply {
+                state.projectBleSessions.forEach { (projectId, sessions) ->
+                    put(projectId, encodeBleSessions(sessions))
+                }
+            },
+        )
+        state.xqeSession?.let { session ->
+            root.put(
+                "xqeSession",
+                JSONObject()
+                    .put("schoolCode", session.schoolCode)
+                    .put("schoolName", session.schoolName)
+                    .put("account", session.account)
+                    .put("userId", session.userId)
+                    .put("userType", session.userType)
+                    .put("uuid", session.uuid)
+                    .put("token", session.token)
+                    .put("name", session.name)
+                    .put("cacheMd5", session.cacheMd5),
+            )
+        }
+        state.xqePassword?.let { root.put("xqePassword", it) }
+        state.yktSession?.let { session ->
+            root.put(
+                "yktSession",
+                JSONObject()
+                    .put("token", session.token)
+                    .put("workNo", session.workNo)
+                    .put("userName", session.userName)
+                    .put("schoolNo", session.schoolNo)
+                    .put("schoolName", session.schoolName)
+                    .put("custCode", session.custCode),
+            )
+        }
+        state.yktLastAccount?.let { root.put("yktLastAccount", it) }
+        state.libraryAccount?.let { root.put("libraryAccount", it) }
+        state.libraryWebVpnPassword?.let { root.put("libraryWebVpnPassword", it) }
+        state.libraryOpacPassword?.let { root.put("libraryOpacPassword", it) }
+        return root
+    }
+
+    private fun decodeState(root: JSONObject): StoredOnlineState {
+        val qzxySession = root.optJSONObject("qzxySession")?.let { obj ->
+            QzxySession(
+                loginCode = obj.string("loginCode"),
+                userId = obj.string("userId"),
+                accountId = obj.string("accountId"),
+                projectId = obj.string("projectId"),
+                telephone = obj.string("telephone"),
+                name = obj.string("name"),
+                schoolName = obj.string("schoolName"),
+            )
+        }?.takeIf { it.loginCode.isNotBlank() }
+
+        val devices = decodeDevices(root.optJSONArray("devices"))
+        val selected = decodeSelectedDevices(root.optJSONObject("selectedDevices"))
+        val bleSessions = decodeBleSessions(root.optJSONObject("bleSessions"))
+
+        val qzxyProjects = parseQzxyProjects(root.optJSONArray("qzxyProjects"))
+
+        val projectDevices = buildMap {
+            root.optJSONObject("projectDevices")?.let { obj ->
+                obj.keys().forEach { projectId ->
+                    put(projectId, decodeDevices(obj.optJSONArray(projectId)))
+                }
+            }
+        }
+        val projectSelectedDevices = buildMap {
+            root.optJSONObject("projectSelectedDevices")?.let { obj ->
+                obj.keys().forEach { projectId ->
+                    put(projectId, decodeSelectedDevices(obj.optJSONObject(projectId)))
+                }
+            }
+        }
+        val projectBleSessions = buildMap {
+            root.optJSONObject("projectBleSessions")?.let { obj ->
+                obj.keys().forEach { projectId ->
+                    put(projectId, decodeBleSessions(obj.optJSONObject(projectId)))
+                }
+            }
+        }
+
+        val xqeSession = root.optJSONObject("xqeSession")?.let { obj ->
+            XqeSession(
+                schoolCode = obj.string("schoolCode"),
+                schoolName = obj.string("schoolName"),
+                account = obj.string("account"),
+                userId = obj.string("userId"),
+                userType = obj.string("userType", "STU"),
+                uuid = obj.string("uuid"),
+                token = obj.string("token"),
+                name = obj.string("name"),
+                cacheMd5 = obj.string("cacheMd5"),
+            )
+        }?.takeIf { it.token.isNotBlank() && it.userId.isNotBlank() }
+
+        val yktSession = root.optJSONObject("yktSession")?.let { obj ->
+            YktSession(
+                token = obj.string("token"),
+                workNo = obj.string("workNo"),
+                userName = obj.string("userName"),
+                schoolNo = obj.string("schoolNo", YktDefaults.SCHOOL_NO),
+                schoolName = obj.string("schoolName", YktDefaults.SCHOOL_NAME),
+                custCode = obj.string("custCode"),
+            )
+        }?.takeIf { it.token.isNotBlank() }
+
+        return StoredOnlineState(
+            qzxySession = qzxySession,
+            qzxyPassword = root.stringOrNull("qzxyPassword"),
+            qzxyAccountName = root.stringOrNull("qzxyAccountName"),
+            qzxyStudentNumber = root.stringOrNull("qzxyStudentNumber"),
+            qzxySchoolName = root.stringOrNull("qzxySchoolName"),
+            devices = devices,
+            selectedDevices = selected,
+            bleSessions = bleSessions,
+            qzxyProjects = qzxyProjects,
+            projectDevices = projectDevices,
+            projectSelectedDevices = projectSelectedDevices,
+            projectBleSessions = projectBleSessions,
+            xqeSession = xqeSession,
+            xqePassword = root.stringOrNull("xqePassword"),
+            yktSession = yktSession,
+            yktLastAccount = root.stringOrNull("yktLastAccount"),
+            libraryAccount = root.stringOrNull("libraryAccount"),
+            libraryWebVpnPassword = root.stringOrNull("libraryWebVpnPassword"),
+            libraryOpacPassword = root.stringOrNull("libraryOpacPassword"),
+        )
+    }
+
+    private fun encodeDevices(devices: List<QzxyDeviceInfo>): JSONArray = JSONArray().apply {
+        devices.forEach { device ->
+            put(
+                JSONObject()
+                    .put("macAddress", device.macAddress)
+                    .put("snCode", device.snCode)
+                    .put("deviceId", device.deviceId)
+                    .put("deviceName", device.deviceName)
+                    .putNullable("bigTypeId", device.bigTypeId)
+                    .putNullable("bigTypeName", device.bigTypeName)
+                    .putNullable("smallTypeId", device.smallTypeId)
+                    .putNullable("smallTypeName", device.smallTypeName)
+                    .put("withholdMoney", device.withholdMoney)
+                    .put("onlineStatusId", device.onlineStatusId)
+                    .putNullable("projectId", device.projectId)
+                    .putNullable("isBle", device.isBle)
+                    .putNullable("devTypeStatus", device.devTypeStatus)
+                    .putNullable("communicationTypeId", device.communicationTypeId)
+                    .putNullable("realMac", device.realMac)
+                    .putNullable("blePreference", device.blePreference),
+            )
+        }
+    }
+
+    private fun decodeDevices(array: JSONArray?): List<QzxyDeviceInfo> =
+        array?.objects().orEmpty().mapNotNull { obj ->
+            val mac = obj.stringOrNull("macAddress") ?: return@mapNotNull null
+            val snCode = obj.stringOrNull("snCode") ?: return@mapNotNull null
+            QzxyDeviceInfo(
+                macAddress = mac,
+                snCode = snCode,
+                deviceId = obj.long("deviceId"),
+                deviceName = obj.string("deviceName"),
+                bigTypeId = obj.intOrNull("bigTypeId"),
+                bigTypeName = obj.stringOrNull("bigTypeName"),
+                smallTypeId = obj.intOrNull("smallTypeId"),
+                smallTypeName = obj.stringOrNull("smallTypeName"),
+                withholdMoney = obj.double("withholdMoney"),
+                onlineStatusId = obj.int("onlineStatusId", 1),
+                projectId = obj.stringOrNull("projectId"),
+                isBle = obj.boolOrNull("isBle"),
+                devTypeStatus = obj.intOrNull("devTypeStatus"),
+                communicationTypeId = obj.intOrNull("communicationTypeId"),
+                realMac = obj.stringOrNull("realMac"),
+                blePreference = obj.boolOrNull("blePreference"),
+            )
+        }
+
+    private fun encodeSelectedDevices(selected: Map<LifeCategory, String>): JSONObject =
+        JSONObject().apply {
+            selected.forEach { (category, mac) -> put(category.name, mac) }
+        }
+
+    private fun decodeSelectedDevices(obj: JSONObject?): Map<LifeCategory, String> = buildMap {
+        obj?.let { selected ->
+            LifeCategory.entries.forEach { category ->
+                selected.stringOrNull(category.name)?.let { put(category, it) }
+            }
+        }
+    }
+
+    private fun encodeBleSessions(sessions: Map<String, BleStoredSession>): JSONObject =
+        JSONObject().apply {
+            sessions.forEach { (snCode, session) ->
+                put(
+                    snCode,
+                    JSONObject()
+                        .put("snCode", session.snCode)
+                        .put("mac", session.mac)
+                        .put("protocolType", session.protocolType)
+                        .put("randomNumber", session.randomNumber)
+                        .put("consumeDate", session.consumeDate)
+                        .put("orderNo", session.orderNo)
+                        .put("startedAtMs", session.startedAtMs),
+                )
+            }
+        }
+
+    private fun decodeBleSessions(obj: JSONObject?): Map<String, BleStoredSession> = buildMap {
+        obj?.let { sessions ->
+            sessions.keys().forEach { key ->
+                val row = sessions.optJSONObject(key) ?: return@forEach
+                val snCode = row.stringOrNull("snCode") ?: return@forEach
+                val mac = row.stringOrNull("mac") ?: return@forEach
+                put(
+                    key,
+                    BleStoredSession(
+                        snCode = snCode,
+                        mac = mac,
+                        protocolType = row.string("protocolType"),
+                        randomNumber = row.string("randomNumber"),
+                        consumeDate = row.string("consumeDate"),
+                        orderNo = row.string("orderNo"),
+                        startedAtMs = row.long("startedAtMs"),
+                    ),
+                )
+            }
+        }
+    }
+
+    private fun JSONObject.putNullable(key: String, value: Any?): JSONObject =
+        put(key, value ?: JSONObject.NULL)
+
+    private companion object {
+        const val KEY_THEME_MODE = "theme_mode"
+        const val KEY_REMINDER_CLASS_ENABLED = "reminder_class_enabled"
+        const val KEY_REMINDER_CLASS_LEAD = "reminder_class_lead_minutes"
+        const val KEY_REMINDER_DEVICE_ENABLED = "reminder_device_enabled"
+        const val KEY_REMINDER_LOW_BALANCE_ENABLED = "reminder_low_balance_enabled"
+        const val KEY_REMINDER_LOW_BALANCE_THRESHOLD = "reminder_low_balance_threshold_yuan"
+        const val KEY_DEVICE_ALIASES = "device_aliases_json"
+        const val KEY_PINNED_DEVICES = "pinned_devices_json"
+        const val KEY_MONTHLY_BUDGET_YUAN = "monthly_budget_yuan"
+        const val KEY_APPEARANCE_CONFIG = "appearance_config_json"
+        const val KEY_LIBRARY_PREFIX = "library_webvpn_prefix"
+        const val KEY_LIBRARY_USER_AGENT = "library_webview_user_agent"
+        const val MAX_DEVICE_ALIAS_LENGTH = 18
+    }
+}
