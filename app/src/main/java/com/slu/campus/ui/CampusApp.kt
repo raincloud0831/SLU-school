@@ -50,7 +50,6 @@ import com.slu.campus.ui.screens.LifeScreen
 import com.slu.campus.ui.screens.ProfileScreen
 import com.slu.campus.ui.screens.TimetableScreen
 import com.slu.campus.ui.theme.SLUCampusTheme
-import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
 
@@ -109,10 +108,6 @@ private fun CampusAppShell(
             viewModel.messages.collect { message ->
                 snackbarHostState.showSnackbar(message)
             }
-        }
-        LaunchedEffect(viewModel) {
-            delay(2500L)
-            viewModel.checkForAppUpdate(manual = false)
         }
         LaunchedEffect(pendingNavTarget) {
             if (!pendingNavTarget.isNullOrBlank()) {

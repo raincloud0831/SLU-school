@@ -1026,52 +1026,57 @@ private fun SecondClassroomHeroDashboard(sc: SecondClassroomUiState) {
             }
         }
 
-        Spacer(modifier = Modifier.height(16.dp))
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            verticalAlignment = Alignment.Bottom,
-        ) {
-            Column(modifier = Modifier.weight(1f)) {
+        Spacer(modifier = Modifier.height(14.dp))
+        Column(modifier = Modifier.fillMaxWidth()) {
+            Text(
+                text = "二课总成绩",
+                style = MaterialTheme.typography.labelMedium,
+                color = Color.White.copy(alpha = 0.82f),
+            )
+            Spacer(modifier = Modifier.height(2.dp))
+            Row(verticalAlignment = Alignment.Bottom) {
                 Text(
-                    text = "二课总成绩",
-                    style = MaterialTheme.typography.labelMedium,
-                    color = Color.White.copy(alpha = 0.82f),
+                    text = totalValue?.let(::formatSecondClassroomTotalScore) ?: "—",
+                    style = MaterialTheme.typography.displaySmall.copy(
+                        fontSize = 34.sp,
+                        lineHeight = 38.sp,
+                        fontWeight = FontWeight.Bold,
+                        fontFeatureSettings = "tnum",
+                    ),
+                    color = Color.White,
+                    maxLines = 1,
+                    softWrap = false,
                 )
-                Spacer(modifier = Modifier.height(2.dp))
-                Row(verticalAlignment = Alignment.Bottom) {
+                if (totalValue != null) {
+                    Spacer(modifier = Modifier.width(6.dp))
                     Text(
-                        text = totalValue?.let(::formatSecondClassroomTotalScore) ?: "—",
-                        style = MaterialTheme.typography.displaySmall.copy(
-                            fontSize = 34.sp,
-                            lineHeight = 38.sp,
-                            fontWeight = FontWeight.Bold,
-                            fontFeatureSettings = "tnum",
-                        ),
-                        color = Color.White,
+                        text = unit,
+                        style = MaterialTheme.typography.labelLarge,
+                        color = Color.White.copy(alpha = 0.88f),
+                        maxLines = 1,
+                        softWrap = false,
+                        modifier = Modifier.padding(bottom = 5.dp),
                     )
-                    if (totalValue != null) {
-                        Spacer(modifier = Modifier.width(6.dp))
-                        Text(
-                            text = unit,
-                            style = MaterialTheme.typography.labelLarge,
-                            color = Color.White.copy(alpha = 0.88f),
-                            modifier = Modifier.padding(bottom = 5.dp),
-                        )
-                    }
                 }
             }
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Spacer(modifier = Modifier.height(12.dp))
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
                 sc.creditSummary?.score?.takeIf { it.isNotBlank() }?.let { cScore ->
-                    HeroCompactStat(label = "诚信分", value = cScore)
+                    HeroCompactStat(label = "诚信分", value = cScore, modifier = Modifier.weight(1f))
                 }
                 HeroCompactStat(
                     label = "排名",
                     value = sc.selfRank?.rank?.let { "#$it" } ?: "—",
+                    modifier = Modifier.weight(1f),
                 )
                 if (tagsWithReq.isNotEmpty()) {
                     HeroCompactStat(
                         label = "维度达标",
                         value = "$metCount/${tagsWithReq.size}",
+                        modifier = Modifier.weight(1f),
                     )
                 }
             }
@@ -1124,16 +1129,21 @@ private fun SecondClassroomHeroDashboard(sc: SecondClassroomUiState) {
 }
 
 @Composable
-private fun HeroCompactStat(label: String, value: String) {
+private fun HeroCompactStat(
+    label: String,
+    value: String,
+    modifier: Modifier = Modifier,
+) {
     Surface(
+        modifier = modifier,
         shape = RoundedCornerShape(14.dp),
         color = Color.White.copy(alpha = 0.16f),
     ) {
         Column(
-            modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
+            modifier = Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 7.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
         ) {
-            Text(label, style = MaterialTheme.typography.labelSmall, color = Color.White.copy(alpha = 0.8f))
+            Text(label, style = MaterialTheme.typography.labelSmall, color = Color.White.copy(alpha = 0.8f), maxLines = 1)
             Spacer(modifier = Modifier.height(1.dp))
             Text(
                 text = value,
@@ -1142,6 +1152,7 @@ private fun HeroCompactStat(label: String, value: String) {
                     fontFeatureSettings = "tnum",
                 ),
                 color = Color.White,
+                maxLines = 1,
             )
         }
     }

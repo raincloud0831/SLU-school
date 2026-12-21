@@ -65,6 +65,7 @@ import com.slu.campus.widget.ReminderScheduler
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharedFlow
@@ -151,6 +152,10 @@ class CampusViewModel @JvmOverloads constructor(
             }
             if (state.secondClassroom.isLoggedIn) {
                 loadSecondClassroomHome(force = false)
+            }
+            viewModelScope.launch {
+                delay(2500L)
+                checkForAppUpdate(manual = false)
             }
         }
     }

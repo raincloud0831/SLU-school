@@ -13,44 +13,68 @@
 <table>
   <tr>
     <td align="center" width="25%">
-      <img src="docs/screenshots/05-home-bound.png" width="200" alt="首页概览" /><br />
-      <sub><b>首页概览</b></sub>
+      <img src="docs/screenshots/43-home-v12.png" width="200" alt="首页概览" /><br />
+      <sub><b>首页概览（时间·学校·班级）</b></sub>
     </td>
+    <td align="center" width="25%">
+      <img src="docs/screenshots/04-timetable.png" width="200" alt="全周课程表" /><br />
+      <sub><b>全周课程表与 4 段工具栏</b></sub>
+    </td>
+    <td align="center" width="25%">
+      <img src="docs/screenshots/39-timetable-freerooms.png" width="200" alt="实时空教室矩阵" /><br />
+      <sub><b>实时空教室矩阵</b></sub>
+    </td>
+    <td align="center" width="25%">
+      <img src="docs/screenshots/40-timetable-teacher.png" width="200" alt="全校教师课表" /><br />
+      <sub><b>全校教师课表</b></sub>
+    </td>
+  </tr>
+  <tr>
+    <td align="center" width="25%">
+      <img src="docs/screenshots/37-second-classroom.png" width="200" alt="第二课堂总览" /><br />
+      <sub><b>第二课堂总览</b></sub>
+    </td>
+    <td align="center" width="25%">
+      <img src="docs/screenshots/38-second-classroom-evaluate.png" width="200" alt="综测在线申报" /><br />
+      <sub><b>综测申报（必填红星）</b></sub>
+    </td>
+    <td align="center" width="25%">
+      <img src="docs/screenshots/41-academic-grades.png" width="200" alt="学业与考务成绩" /><br />
+      <sub><b>学业与考务（成绩/四六级）</b></sub>
+    </td>
+    <td align="center" width="25%">
+      <img src="docs/screenshots/42-app-update-dialog.png" width="200" alt="在线更新" /><br />
+      <sub><b>在线更新（蒲公英/GitHub）</b></sub>
+    </td>
+  </tr>
+  <tr>
     <td align="center" width="25%">
       <img src="docs/screenshots/06-life-hub.png" width="200" alt="校园生活与双钱包" /><br />
       <sub><b>校园生活与双钱包</b></sub>
     </td>
     <td align="center" width="25%">
-      <img src="docs/screenshots/04-timetable.png" width="200" alt="全周课程表" /><br />
-      <sub><b>全周课程表</b></sub>
-    </td>
-    <td align="center" width="25%">
       <img src="docs/screenshots/19-ykt-center.png" width="200" alt="校园一卡通" /><br />
       <sub><b>校园一卡通</b></sub>
     </td>
-  </tr>
-  <tr>
     <td align="center" width="25%">
       <img src="docs/screenshots/30-library-loans.png" width="200" alt="图书馆借阅与续借" /><br />
-      <sub><b>图书馆借阅与续借</b></sub>
+      <sub><b>图书馆借阅与目标</b></sub>
     </td>
-    <td align="center" width="25%">
-      <img src="docs/screenshots/32-library-search.png" width="200" alt="馆藏分页检索" /><br />
-      <sub><b>馆藏分页检索</b></sub>
-    </td>
-    <td align="center" width="25%">
-      <img src="docs/screenshots/21-alerts.png" width="200" alt="提醒与通知中心" /><br />
-      <sub><b>提醒与通知中心</b></sub>
-    </td>
-    <td align="center" width="25%">
-      <img src="docs/screenshots/22-spending-stats.png" width="200" alt="消费统计看板" /><br />
-      <sub><b>消费统计看板</b></sub>
-    </td>
-  </tr>
-  <tr>
     <td align="center" width="25%">
       <img src="docs/screenshots/23-personalization-glass.png" width="200" alt="个性化与液态玻璃" /><br />
       <sub><b>个性化与液态玻璃</b></sub>
+    </td>
+  </tr>
+</table>
+
+<details>
+<summary>展开查看更多页面截图（设备控制、消费统计、液态玻璃、图书馆检索与我的页）</summary>
+<br />
+<table>
+  <tr>
+    <td align="center" width="25%">
+      <img src="docs/screenshots/22-spending-stats.png" width="200" alt="消费统计看板" /><br />
+      <sub><b>消费统计看板</b></sub>
     </td>
     <td align="center" width="25%">
       <img src="docs/screenshots/24-home-glass-light.png" width="200" alt="液态玻璃首页" /><br />
@@ -61,16 +85,10 @@
       <sub><b>深色液态玻璃课表</b></sub>
     </td>
     <td align="center" width="25%">
-      <img src="docs/screenshots/28-timetable-agenda-dark.png" width="200" alt="课表日列表" /><br />
-      <sub><b>课表日列表</b></sub>
+      <img src="docs/screenshots/12-profile.png" width="200" alt="我的与多账号绑定" /><br />
+      <sub><b>我的与多账号绑定</b></sub>
     </td>
   </tr>
-</table>
-
-<details>
-<summary>展开查看更多页面截图（设备控制、充值、图书馆登录与首次改密）</summary>
-<br />
-<table>
   <tr>
     <td align="center" width="25%">
       <img src="docs/screenshots/07-shower-control.png" width="200" alt="洗澡控制" /><br />
@@ -91,8 +109,12 @@
   </tr>
   <tr>
     <td align="center" width="25%">
-      <img src="docs/screenshots/18-ykt-login.png" width="200" alt="一卡通登录" /><br />
-      <sub><b>一卡通登录</b></sub>
+      <img src="docs/screenshots/21-alerts.png" width="200" alt="提醒与通知中心" /><br />
+      <sub><b>提醒与通知中心</b></sub>
+    </td>
+    <td align="center" width="25%">
+      <img src="docs/screenshots/32-library-search.png" width="200" alt="馆藏分页检索" /><br />
+      <sub><b>馆藏分页检索</b></sub>
     </td>
     <td align="center" width="25%">
       <img src="docs/screenshots/33-library-book-detail.png" width="200" alt="图书详情与馆藏" /><br />
@@ -102,13 +124,9 @@
       <img src="docs/screenshots/35-library-login.png" width="200" alt="图书馆原生登录" /><br />
       <sub><b>图书馆原生登录</b></sub>
     </td>
-    <td align="center" width="25%">
-      <img src="docs/screenshots/36-library-first-login.png" width="200" alt="首次登录改密" /><br />
-      <sub><b>首次登录改密</b></sub>
-    </td>
   </tr>
 </table>
-<p>全部 38 张测试截图位于 <a href="docs/screenshots">docs/screenshots</a>。</p>
+<p>全部 45 张测试截图位于 <a href="docs/screenshots">docs/screenshots</a>。</p>
 </details>
 
 ---
@@ -160,7 +178,7 @@ sh ./gradlew :app:assembleDebug :app:testDebugUnitTest
 
 - Debug APK：`app/build/outputs/apk/debug/app-debug.apk`
 - Release APK：`app/build/outputs/apk/release/app-release.apk`（非 debuggable、复用 debug 签名，可直接覆盖安装）
-- 测试覆盖：239 项单元测试（协议、领域控制器、分楼栋作息与自定义时间、借阅目标与续借合并、第二课堂、教务/空教室/教师课表、在线更新故障切换、离线缓存、提醒调度、小组件格式化与 Robolectric UI 截图测试）全部通过。
+- 测试覆盖：240 项单元测试（协议、领域控制器、分楼栋作息与自定义时间、借阅目标与续借合并、第二课堂、教务/空教室/教师课表、在线更新故障切换、离线缓存、提醒调度、小组件格式化与 Robolectric UI 截图测试）全部通过。
 
 ---
 
