@@ -33,6 +33,9 @@ data class StoredOnlineState(
     val libraryAccount: String? = null,
     val libraryWebVpnPassword: String? = null,
     val libraryOpacPassword: String? = null,
+    /** 安徽三联学院第二课堂（win.9xueqi.com）令牌与展示信息；仅存加密存储，不存明文密码。 */
+    val secondClassroomSession: SecondClassroomSession? = null,
+    val secondClassroomLastAccount: String? = null,
 )
 
 class OnlineStore(context: Context) {
@@ -292,6 +295,24 @@ class OnlineStore(context: Context) {
         else editor.putString(KEY_COURSE_CUSTOM_TIMES_SCOPED, root.toString())
         editor.apply()
     }
+    fun loadIgnoredUpdateVersion(): String =
+        prefs.getString(KEY_IGNORED_UPDATE_VERSION, "").orEmpty().trim()
+
+    fun saveIgnoredUpdateVersion(versionName: String) {
+        val clean = versionName.trim()
+        prefs.edit().apply {
+            if (clean.isBlank()) remove(KEY_IGNORED_UPDATE_VERSION)
+            else putString(KEY_IGNORED_UPDATE_VERSION, clean)
+        }.apply()
+    }
+
+    fun loadLastAutoUpdateCheckMs(): Long =
+        prefs.getLong(KEY_LAST_AUTO_UPDATE_CHECK_MS, 0L)
+
+    fun saveLastAutoUpdateCheckMs(timestampMs: Long) {
+        prefs.edit().putLong(KEY_LAST_AUTO_UPDATE_CHECK_MS, timestampMs).apply()
+    }
+
     fun loadLibraryMonthlyGoal(): Int =
         com.slu.campus.domain.normalizeLibraryMonthlyGoal(
             prefs.getInt(KEY_LIBRARY_MONTHLY_GOAL, com.slu.campus.domain.DEFAULT_LIBRARY_MONTHLY_GOAL),
@@ -439,7 +460,9 @@ class OnlineStore(context: Context) {
                     .put("uuid", session.uuid)
                     .put("token", session.token)
                     .put("name", session.name)
-                    .put("cacheMd5", session.cacheMd5),
+                    .put("cacheMd5", session.cacheMd5)
+                    .put("serviceUrl", session.serviceUrl)
+                    .put("className", session.className),
             )
         }
         state.xqePassword?.let { root.put("xqePassword", it) }
@@ -459,6 +482,26 @@ class OnlineStore(context: Context) {
         state.libraryAccount?.let { root.put("libraryAccount", it) }
         state.libraryWebVpnPassword?.let { root.put("libraryWebVpnPassword", it) }
         state.libraryOpacPassword?.let { root.put("libraryOpacPassword", it) }
+        state.secondClassroomSession?.let { sc ->
+            root.put(
+                "secondClassroomSession",
+                JSONObject()
+                    .put("token", sc.token)
+                    .put("account", sc.account)
+                    .put("schoolId", sc.schoolId)
+                    .put("schoolName", sc.schoolName)
+                    .put("schoolShortName", sc.schoolShortName)
+                    .put("userId", sc.userId)
+                    .put("userName", sc.userName)
+                    .put("studentNo", sc.studentNo)
+                    .put("collegeName", sc.collegeName)
+                    .put("majorName", sc.majorName)
+                    .put("className", sc.className)
+                    .put("gradeName", sc.gradeName)
+                    .putNullable("hasMobile", sc.hasMobile),
+            )
+        }
+        state.secondClassroomLastAccount?.let { root.put("secondClassroomLastAccount", it) }
         return root
     }
 
@@ -514,6 +557,8 @@ class OnlineStore(context: Context) {
                 token = obj.string("token"),
                 name = obj.string("name"),
                 cacheMd5 = obj.string("cacheMd5"),
+                serviceUrl = obj.string("serviceUrl"),
+                className = obj.string("className"),
             )
         }?.takeIf { it.token.isNotBlank() && it.userId.isNotBlank() }
 
@@ -525,6 +570,24 @@ class OnlineStore(context: Context) {
                 schoolNo = obj.string("schoolNo", YktDefaults.SCHOOL_NO),
                 schoolName = obj.string("schoolName", YktDefaults.SCHOOL_NAME),
                 custCode = obj.string("custCode"),
+            )
+        }?.takeIf { it.token.isNotBlank() }
+
+        val secondClassroomSession = root.optJSONObject("secondClassroomSession")?.let { obj ->
+            SecondClassroomSession(
+                token = obj.string("token"),
+                account = obj.string("account"),
+                schoolId = obj.string("schoolId", SecondClassroomDefaults.SCHOOL_ID),
+                schoolName = obj.string("schoolName", SecondClassroomDefaults.SCHOOL_NAME),
+                schoolShortName = obj.string("schoolShortName"),
+                userId = obj.string("userId"),
+                userName = obj.string("userName"),
+                studentNo = obj.string("studentNo"),
+                collegeName = obj.string("collegeName"),
+                majorName = obj.string("majorName"),
+                className = obj.string("className"),
+                gradeName = obj.string("gradeName"),
+                hasMobile = obj.boolOrNull("hasMobile"),
             )
         }?.takeIf { it.token.isNotBlank() }
 
@@ -548,6 +611,8 @@ class OnlineStore(context: Context) {
             libraryAccount = root.stringOrNull("libraryAccount"),
             libraryWebVpnPassword = root.stringOrNull("libraryWebVpnPassword"),
             libraryOpacPassword = root.stringOrNull("libraryOpacPassword"),
+            secondClassroomSession = secondClassroomSession,
+            secondClassroomLastAccount = root.stringOrNull("secondClassroomLastAccount"),
         )
     }
 
@@ -676,6 +741,8 @@ class OnlineStore(context: Context) {
         const val KEY_LIBRARY_MONTHLY_GOAL = "library_monthly_goal"
         const val KEY_LIBRARY_GOAL_INCLUDE_UNRETURNED = "library_goal_include_unreturned"
         const val KEY_LIBRARY_SEARCH_HISTORY = "library_search_history_json"
+        const val KEY_IGNORED_UPDATE_VERSION = "app_update_ignored_version"
+        const val KEY_LAST_AUTO_UPDATE_CHECK_MS = "app_update_last_auto_check_ms"
         const val MAX_DEVICE_ALIAS_LENGTH = 18
         const val MAX_CUSTOM_ROOM_LENGTH = 36
         const val MAX_SEARCH_HISTORY = 10

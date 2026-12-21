@@ -103,6 +103,44 @@ object XiqueerCrypto {
         "appsjxh" to "MI 8",
     )
 
+    /**
+     * H5 signature for `wap/jwApi.jsp` (REPORT §9.4):
+     * - Plain text contains ONLY `user` and `usertype` (no uuid/md5/xqerxm).
+     * - Encoding key for `encodeParam` is school code `xxdm` (`userId.substringBefore('_')`), NOT `ENC_KEY`.
+     */
+    fun jwApiSign(
+        userId: String,
+        userType: String = "STU",
+        schoolCode: String? = null,
+    ): String {
+        val xxdm = schoolCode?.trim()?.takeIf { it.isNotEmpty() }
+            ?: userId.substringBefore('_').trim()
+        val plain = "user=$userId&usertype=$userType"
+        return "param=${encodeParam(plain, xxdm)}&param2=${encodeParam2(plain)}&xxdm=$xxdm"
+    }
+
+    /** Builds the exact form body map required by `POST {serviceUrl}wap/jwApi.jsp`. */
+    fun jwApiForm(
+        userId: String,
+        userType: String,
+        type: String,
+        step: String,
+        extra: Map<String, String> = emptyMap(),
+        timestampSeconds: Long = System.currentTimeMillis() / 1000L,
+        schoolCode: String? = null,
+    ): Map<String, String> = linkedMapOf<String, String>().apply {
+        put("head[us]", userId)
+        put("head[version]", "1.0.0")
+        put("head[ct]", "3")
+        put("head[time]", timestampSeconds.toString())
+        put("head[sign]", "")
+        put("sign", jwApiSign(userId = userId, userType = userType, schoolCode = schoolCode))
+        put("action", "jw_apply")
+        put("type", type)
+        put("step", step)
+        extra.forEach { (k, v) -> put(k, v) }
+    }
+
     private fun percentDecode(text: String): String {
         val out = StringBuilder(text.length)
         var i = 0

@@ -11,6 +11,7 @@ import androidx.compose.foundation.ScrollState
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -33,7 +34,8 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.Assignment
+import androidx.compose.material.icons.automirrored.rounded.Assignment
+import androidx.compose.material.icons.automirrored.rounded.MenuBook
 import androidx.compose.material.icons.rounded.CalendarMonth
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.ChevronLeft
@@ -42,7 +44,6 @@ import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.ExpandMore
 import androidx.compose.material.icons.rounded.Info
 import androidx.compose.material.icons.rounded.LocationOn
-import androidx.compose.material.icons.rounded.MenuBook
 import androidx.compose.material.icons.rounded.Palette
 import androidx.compose.material.icons.rounded.Person
 import androidx.compose.material.icons.rounded.Refresh
@@ -92,6 +93,7 @@ import com.slu.campus.domain.SluBellSchedule
 import com.slu.campus.online.DEFAULT_XQE_PERIODS
 import com.slu.campus.online.XqeCourse
 import com.slu.campus.online.XqePeriodTime
+import com.slu.campus.online.XqeTeacherRef
 import com.slu.campus.online.XqeTerm
 import com.slu.campus.online.XqeWeek
 import com.slu.campus.online.dateForXqeWeekday
@@ -268,6 +270,7 @@ fun TimetableScreen(
     var conflictCourses by remember { mutableStateOf<List<XqeCourse>>(emptyList()) }
     var showWeekPicker by remember { mutableStateOf(false) }
     var showTermPicker by remember { mutableStateOf(false) }
+    var timetablePanel by remember { mutableIntStateOf(0) } // 0 = 我的课表, 1 = 空教室, 2 = 教师课表, 3 = 校历
     val selectedCourse = remember(visibleWeek, selectedCourseId) {
         visibleWeek?.allCourses?.firstOrNull { it.id == selectedCourseId }
     }
@@ -314,6 +317,25 @@ fun TimetableScreen(
                     overflow = TextOverflow.Ellipsis,
                 )
             }
+            val academicInteraction = remember { MutableInteractionSource() }
+            Surface(
+                onClick = { viewModel.openDetail(DetailRoute.XqeAcademic()) },
+                modifier = Modifier.size(40.dp).pressScale(academicInteraction, pressedScale = 0.94f),
+                shape = CircleShape,
+                color = controlSurface,
+                border = BorderStroke(1.dp, controlBorder),
+                interactionSource = academicInteraction,
+            ) {
+                Box(contentAlignment = Alignment.Center) {
+                    Icon(
+                        imageVector = Icons.AutoMirrored.Rounded.MenuBook,
+                        contentDescription = "学业与考务",
+                        tint = colors.primary,
+                        modifier = Modifier.size(20.dp),
+                    )
+                }
+            }
+            Spacer(modifier = Modifier.width(8.dp))
             val paletteInteraction = remember { MutableInteractionSource() }
             Surface(
                 onClick = { showAppearanceSheet = true },
@@ -333,29 +355,120 @@ fun TimetableScreen(
                 }
             }
             Spacer(modifier = Modifier.width(8.dp))
+            val panelLoading = when (timetablePanel) {
+                1 -> xqe.academic.freeClassroomsLoading
+                2 -> xqe.academic.teacherWeekLoading || xqe.academic.teacherSearchLoading
+                3 -> xqe.academic.calendarLoading
+                else -> loading
+            }
             val refreshInteraction = remember { MutableInteractionSource() }
             Surface(
-                onClick = { if (!loading) viewModel.refreshXqeTimetable(true) },
-                enabled = !loading,
-                modifier = Modifier.size(40.dp).pressScale(refreshInteraction, enabled = !loading, pressedScale = 0.94f),
+                onClick = {
+                    when (timetablePanel) {
+                        1 -> viewModel.loadXqeFreeClassrooms(force = true)
+                        2 -> {
+                            val t = xqe.academic.selectedTeacher
+                            if (t != null) {
+                                viewModel.openXqeTeacherTimetable(t, force = true)
+                            } else if (xqe.academic.teacherSearchQuery.isNotBlank()) {
+                                viewModel.searchXqeTeachersAndCourses(xqe.academic.teacherSearchQuery, page = 1)
+                            }
+                        }
+                        3 -> viewModel.loadXqeSchoolCalendar(force = true)
+                        else -> if (!loading) viewModel.refreshXqeTimetable(true)
+                    }
+                },
+                enabled = !panelLoading,
+                modifier = Modifier.size(40.dp).pressScale(refreshInteraction, enabled = !panelLoading, pressedScale = 0.94f),
                 shape = CircleShape,
                 color = controlSurface,
                 border = BorderStroke(1.dp, controlBorder),
                 interactionSource = refreshInteraction,
             ) {
                 Box(contentAlignment = Alignment.Center) {
-                    if (loading) {
+                    if (panelLoading) {
                         CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp)
                     } else {
                         Icon(
                             imageVector = Icons.Rounded.Refresh,
-                            contentDescription = "刷新课表",
+                            contentDescription = "刷新",
                             tint = colors.onSurface,
                             modifier = Modifier.size(20.dp),
                         )
                     }
                 }
             }
+        }
+
+        // Integrated 4-panel segmented switcher: 我的课表 · 空教室 · 教师课表 · 校历
+        // (学业与考务入口位于顶栏右上角书本图标，避免 5 颗胶囊在窄屏右侧裁切)
+        Surface(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 16.dp)
+                .padding(top = 8.dp),
+            shape = RoundedCornerShape(16.dp),
+            color = controlSurface,
+            border = BorderStroke(1.dp, controlBorder),
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth().padding(4.dp),
+                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                listOf("我的课表", "空教室", "教师课表", "校历").forEachIndexed { idx, label ->
+                    val selected = timetablePanel == idx
+                    Surface(
+                        onClick = { timetablePanel = idx },
+                        modifier = Modifier.weight(1f),
+                        shape = RoundedCornerShape(12.dp),
+                        color = if (selected) colors.primary else Color.Transparent,
+                    ) {
+                        Text(
+                            text = label,
+                            style = MaterialTheme.typography.labelMedium.copy(
+                                fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                            ),
+                            color = if (selected) colors.onPrimary else colors.onSurfaceVariant,
+                            textAlign = androidx.compose.ui.text.style.TextAlign.Center,
+                            maxLines = 1,
+                            modifier = Modifier.padding(vertical = 7.dp, horizontal = 4.dp),
+                        )
+                    }
+                }
+            }
+        }
+
+        if (timetablePanel == 1) {
+            Spacer(modifier = Modifier.height(6.dp))
+            TimetableFreeRoomsView(
+                state = state,
+                viewModel = viewModel,
+                hasBackground = hasBackground,
+            )
+            return@Column
+        }
+        if (timetablePanel == 2) {
+            Spacer(modifier = Modifier.height(6.dp))
+            TimetableTeacherView(
+                state = state,
+                viewModel = viewModel,
+                hasBackground = hasBackground,
+                timetableStyle = timetableStyle,
+            )
+            return@Column
+        }
+        if (timetablePanel == 3) {
+            Spacer(modifier = Modifier.height(6.dp))
+            TimetableCalendarView(
+                state = state,
+                viewModel = viewModel,
+                onJumpToWeek = { weekNo ->
+                    viewModel.selectXqeWeek(weekNo)
+                    timetablePanel = 0
+                },
+            )
+            return@Column
         }
 
         // Term picker + return-to-current-week + week stepper
@@ -901,6 +1014,21 @@ fun TimetableScreen(
             customTime = customTime,
             onSaveCustomSchedule = { room, start, end ->
                 viewModel.setCourseCustomSchedule(selectedCourse, room, start, end)
+            },
+            onViewTeacherTimetable = selectedCourse.teacher.trim().takeIf { it.isNotBlank() }?.let { teacherName ->
+                {
+                    val code = selectedCourse.teacherCode.trim()
+                    selectedCourseId = null
+                    timetablePanel = 2
+                    if (code.isNotBlank()) {
+                        viewModel.openXqeTeacherTimetable(
+                            XqeTeacherRef(code = code, name = teacherName, sampleCourses = listOf(selectedCourse.name)),
+                        )
+                    } else {
+                        viewModel.clearSelectedXqeTeacher()
+                        viewModel.searchXqeTeachersAndCourses(teacherName, page = 1)
+                    }
+                }
             },
             onDismiss = { selectedCourseId = null },
         )
@@ -1712,6 +1840,7 @@ private fun XqeCourseSheet(
     hasCustomRoom: Boolean,
     customTime: CourseTimeOverride?,
     onSaveCustomSchedule: (room: String, startTime: String, endTime: String) -> Boolean,
+    onViewTeacherTimetable: (() -> Unit)? = null,
     onDismiss: () -> Unit,
 ) {
     val colors = MaterialTheme.colorScheme
@@ -1828,8 +1957,8 @@ private fun XqeCourseSheet(
                     },
                 )
                 DetailLabeledRow(Icons.Rounded.CalendarMonth, "节次", "${course.sectionLabel} · ${course.timeRange}")
-                DetailLabeledRow(Icons.Rounded.Assignment, "周次", course.weeksText.ifBlank { "以课表为准" })
-                DetailLabeledRow(Icons.Rounded.MenuBook, "教学班", course.teachingClass.ifBlank { "—" })
+                DetailLabeledRow(Icons.AutoMirrored.Rounded.Assignment, "周次", course.weeksText.ifBlank { "以课表为准" })
+                DetailLabeledRow(Icons.AutoMirrored.Rounded.MenuBook, "教学班", course.teachingClass.ifBlank { "—" })
                 DetailLabeledRow(Icons.Rounded.Info, "课程代码", course.courseCode.ifBlank { "—" })
             }
             Spacer(modifier = Modifier.height(12.dp))
@@ -1875,6 +2004,48 @@ private fun XqeCourseSheet(
                         tint = colors.primary,
                         modifier = Modifier.size(18.dp),
                     )
+                }
+            }
+            if (onViewTeacherTimetable != null && course.teacher.isNotBlank()) {
+                Spacer(modifier = Modifier.height(10.dp))
+                Surface(
+                    onClick = onViewTeacherTimetable,
+                    shape = RoundedCornerShape(14.dp),
+                    color = colors.secondaryContainer.copy(alpha = 0.65f),
+                    border = BorderStroke(1.dp, colors.secondary.copy(alpha = 0.30f)),
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 11.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Person,
+                            contentDescription = null,
+                            tint = colors.secondary,
+                            modifier = Modifier.size(18.dp),
+                        )
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "查看 ${course.teacher} 老师的课表",
+                                style = MaterialTheme.typography.titleSmall,
+                                color = colors.onSecondaryContainer,
+                                fontWeight = FontWeight.SemiBold,
+                            )
+                            Text(
+                                text = if (course.teacherCode.isNotBlank()) "直达该教师完整周课表（工号 ${course.teacherCode}）" else "在全校排课中检索该教师课表",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = colors.onSurfaceVariant,
+                            )
+                        }
+                        Icon(
+                            imageVector = Icons.Rounded.ChevronRight,
+                            contentDescription = null,
+                            tint = colors.secondary,
+                            modifier = Modifier.size(18.dp),
+                        )
+                    }
                 }
             }
             Spacer(modifier = Modifier.height(12.dp))

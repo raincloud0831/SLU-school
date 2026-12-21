@@ -4,12 +4,19 @@ import android.app.Application
 import android.content.Context
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import com.slu.campus.BuildConfig
 import com.slu.campus.data.AppearanceConfig
 import com.slu.campus.data.MainTab
 import com.slu.campus.data.ReminderPlanner
 import com.slu.campus.data.ReminderSettings
 import com.slu.campus.data.ThemeMode
 import com.slu.campus.domain.SluBellSchedule
+import com.slu.campus.online.AppInstallLaunchResult
+import com.slu.campus.online.AppUpdateApi
+import com.slu.campus.online.AppUpdateInstaller
+import com.slu.campus.online.AppUpdateRemote
+import com.slu.campus.online.EvaluateApplyPayload
+import com.slu.campus.online.EvaluateAttachment
 import com.slu.campus.online.LibraryApi
 import com.slu.campus.online.LibraryLoan
 import com.slu.campus.online.LibraryRemote
@@ -21,12 +28,20 @@ import com.slu.campus.online.QzxyDeviceInfo
 import com.slu.campus.online.QzxyProject
 import com.slu.campus.online.QzxyRechargeChannel
 import com.slu.campus.online.QzxyRemote
+import com.slu.campus.online.SecondClassroomApi
+import com.slu.campus.online.SecondClassroomDefaults
+import com.slu.campus.online.SecondClassroomRemote
 import com.slu.campus.online.StoredOnlineState
 import com.slu.campus.online.WasherMode
 import com.slu.campus.online.XiqueerApi
+import com.slu.campus.online.XiqueerJwApi
 import com.slu.campus.online.XqeCourse
+import com.slu.campus.online.XqeExamRound
+import com.slu.campus.online.XqeGradeFlag
+import com.slu.campus.online.XqeJwRemote
 import com.slu.campus.online.XqeRemote
 import com.slu.campus.online.XqeSchool
+import com.slu.campus.online.XqeTeacherRef
 import com.slu.campus.online.XqeTerm
 import com.slu.campus.online.XqeWeek
 import com.slu.campus.online.YktApi
@@ -39,6 +54,7 @@ import com.slu.campus.online.weekOfTerm
 import com.slu.campus.ui.controllers.CampusFeatureHost
 import com.slu.campus.ui.controllers.LibraryFeatureController
 import com.slu.campus.ui.controllers.QzxyFeatureController
+import com.slu.campus.ui.controllers.SecondClassroomFeatureController
 import com.slu.campus.ui.controllers.XqeFeatureController
 import com.slu.campus.ui.controllers.YktFeatureController
 import com.slu.campus.widget.CampusWidgets
@@ -46,7 +62,9 @@ import com.slu.campus.widget.DeviceKind
 import com.slu.campus.widget.LibraryReminderScheduler
 import com.slu.campus.widget.ReminderNotifications
 import com.slu.campus.widget.ReminderScheduler
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharedFlow
@@ -71,11 +89,17 @@ class CampusViewModel @JvmOverloads constructor(
     bleClient: BleClient? = null,
     yktRemote: YktRemote = YktApi(),
     libraryRemote: LibraryRemote = LibraryApi(),
+    // Production app enables live user-confirmed submissions; unit tests always inject fakes or default-blocked SecondClassroomApi().
+    secondClassroomRemote: SecondClassroomRemote = SecondClassroomApi(allowLiveWriteSubmit = true),
+    xqeJwRemote: XqeJwRemote = XiqueerJwApi(),
+    private val appUpdateRemote: AppUpdateRemote = AppUpdateApi(),
 ) : AndroidViewModel(application) {
 
     private val bleTransport: BleClient by lazy { bleClient ?: AndroidBleClient(application) }
     private val appContext: Context get() = getApplication<Application>().applicationContext
     private val offlineCache: OfflineCacheStore = OfflineCacheStore(application)
+    private var updateCheckJob: Job? = null
+    private var updateDownloadJob: Job? = null
 
     private val _uiState = MutableStateFlow(CampusUiState())
     val uiState: StateFlow<CampusUiState> = _uiState.asStateFlow()
@@ -105,8 +129,9 @@ class CampusViewModel @JvmOverloads constructor(
 
     private val qzxyController = QzxyFeatureController(featureHost, qzxyRemote) { bleTransport }
     private val yktController = YktFeatureController(featureHost, yktRemote)
-    private val xqeController = XqeFeatureController(featureHost, xqeRemote)
+    private val xqeController = XqeFeatureController(featureHost, xqeRemote, xqeJwRemote)
     private val libraryController = LibraryFeatureController(featureHost, libraryRemote)
+    private val secondClassroomController = SecondClassroomFeatureController(featureHost, secondClassroomRemote)
 
     init {
         _uiState.value = buildInitialState()
@@ -123,6 +148,9 @@ class CampusViewModel @JvmOverloads constructor(
             }
             if (state.ykt.isLoggedIn) {
                 refreshYktBalance(announce = false)
+            }
+            if (state.secondClassroom.isLoggedIn) {
+                loadSecondClassroomHome(force = false)
             }
         }
     }
@@ -297,6 +325,15 @@ class CampusViewModel @JvmOverloads constructor(
                 goalIncludeUnreturned = store.loadLibraryGoalIncludeUnreturned(),
                 searchHistory = store.loadLibrarySearchHistory(),
             ),
+            secondClassroom = SecondClassroomUiState(
+                session = persisted.secondClassroomSession,
+                lastAccount = persisted.secondClassroomLastAccount
+                    ?: persisted.secondClassroomSession?.account.orEmpty(),
+            ),
+            appUpdate = AppUpdateUiState(
+                ignoredVersion = store.loadIgnoredUpdateVersion(),
+                lastCheckedAtMs = store.loadLastAutoUpdateCheckMs().takeIf { it > 0L },
+            ),
         )
     }
 
@@ -333,6 +370,10 @@ class CampusViewModel @JvmOverloads constructor(
                 libraryAccount = state.library.account.takeIf { state.library.hasStoredCredentials && it.isNotBlank() },
                 libraryWebVpnPassword = libraryController.webVpnPassword.takeIf { state.library.hasStoredCredentials },
                 libraryOpacPassword = libraryController.opacPassword.takeIf { state.library.hasStoredCredentials },
+                secondClassroomSession = state.secondClassroom.session,
+                secondClassroomLastAccount = state.secondClassroom.lastAccount
+                    .ifBlank { state.secondClassroom.session?.account.orEmpty() }
+                    .takeIf { it.isNotBlank() },
             ),
         )
     }
@@ -434,8 +475,10 @@ class CampusViewModel @JvmOverloads constructor(
 
     fun refreshHome() {
         val state = _uiState.value
-        if (!state.qzxy.isLoggedIn && !state.xqe.isBound && !state.ykt.isLoggedIn && !state.library.hasSavedSession) {
-            emitMessage("请先绑定趣智校园、喜鹊儿、校园一卡通或图书馆")
+        if (!state.qzxy.isLoggedIn && !state.xqe.isBound && !state.ykt.isLoggedIn &&
+            !state.library.hasSavedSession && !state.secondClassroom.isLoggedIn
+        ) {
+            emitMessage("请先绑定趣智校园、喜鹊儿、校园一卡通、图书馆或第二课堂")
             return
         }
         if (state.qzxy.isLoggedIn) refreshQzxy()
@@ -444,6 +487,9 @@ class CampusViewModel @JvmOverloads constructor(
         if (state.library.hasSavedSession) {
             loadLibraryLoans(force = true, announce = false)
             if (state.library.sessionValid) loadLibraryHistory(force = true, announce = false)
+        }
+        if (state.secondClassroom.isLoggedIn) {
+            loadSecondClassroomHome(force = true, announce = false)
         }
     }
 
@@ -808,6 +854,435 @@ class CampusViewModel @JvmOverloads constructor(
         return ok
     }
     fun logoutXqe() = xqeController.logout()
+    fun loadXqeTrainingPlan(force: Boolean = false) = xqeController.loadTrainingPlan(force)
+    fun loadXqeGrades(
+        termCode: String? = null,
+        flag: XqeGradeFlag = _uiState.value.xqe.academic.gradeFlag,
+        force: Boolean = false,
+    ) = xqeController.loadGrades(termCode, flag, force)
+    fun loadXqeExams(force: Boolean = false) = xqeController.loadExams(force)
+    fun selectXqeExamRound(round: XqeExamRound) = xqeController.selectExamRound(round)
+    fun loadXqeSchoolCalendar(force: Boolean = false) = xqeController.loadSchoolCalendar(force)
+    fun loadXqeFreeClassrooms(
+        date: String? = null,
+        buildingCode: String? = null,
+        force: Boolean = false,
+    ) = xqeController.loadFreeClassrooms(date, buildingCode, force)
+    fun selectXqeFreeRoomDate(date: String) = xqeController.selectFreeRoomDate(date)
+    fun selectXqeFreeRoomBuilding(buildingCode: String) = xqeController.selectFreeRoomBuilding(buildingCode)
+    fun searchXqeTeachersAndCourses(query: String, page: Int = 1) =
+        xqeController.searchTeachersAndCourses(query, page)
+    fun openXqeTeacherTimetable(
+        teacher: XqeTeacherRef,
+        termCode: String? = null,
+        week: Int? = null,
+        force: Boolean = false,
+    ) = xqeController.openTeacherTimetable(teacher, termCode, week, force)
+    fun selectXqeTeacherWeek(week: Int) = xqeController.selectTeacherWeek(week)
+    fun selectXqeTeacherTerm(termCode: String) = xqeController.selectTeacherTerm(termCode)
+    fun clearSelectedXqeTeacher() = xqeController.clearSelectedTeacher()
+
+    // ---------------------------------------------------------------------
+    // Delegated domain operations: Second Classroom (win.9xueqi.com)
+    // ---------------------------------------------------------------------
+
+    fun clearSecondClassroomAuthError() = secondClassroomController.clearAuthError()
+    fun loadSecondClassroomLoginBanner() = secondClassroomController.loadLoginBanner()
+    fun submitSecondClassroomLogin(
+        accountInput: String,
+        password: String,
+        schoolId: String = SecondClassroomDefaults.SCHOOL_ID,
+    ) = secondClassroomController.submitLogin(accountInput, password, schoolId)
+    fun logoutSecondClassroom() = secondClassroomController.logout()
+    fun loadSecondClassroomHome(force: Boolean = false, announce: Boolean = false) =
+        secondClassroomController.loadHome(force, announce)
+    fun loadSecondClassroomAchievement(force: Boolean = false) = secondClassroomController.loadAchievement(force)
+    fun loadSecondClassroomMyActivities(force: Boolean = false) = secondClassroomController.loadMyActivities(force)
+    fun loadSecondClassroomRewards(force: Boolean = false) = secondClassroomController.loadRewardsPenalties(force)
+    fun loadSecondClassroomExaminations(force: Boolean = false) = secondClassroomController.loadExaminations(force)
+    fun loadSecondClassroomSiteApplies(force: Boolean = false) = secondClassroomController.loadSiteApplies(force)
+    fun loadSecondClassroomOrganizations(force: Boolean = false) = secondClassroomController.loadOrganizations(force)
+    fun loadSecondClassroomCredit(
+        force: Boolean = false,
+        recordType: Int = _uiState.value.secondClassroom.extra.creditRecordType,
+    ) = secondClassroomController.loadCredit(force, recordType)
+    fun loadSecondClassroomEvaluate(
+        search: String = _uiState.value.secondClassroom.evaluateSearch,
+        force: Boolean = false,
+    ) = secondClassroomController.loadEvaluateOverview(search, force)
+    fun loadSecondClassroomEvaluateDetail(projectId: Long, force: Boolean = false) =
+        secondClassroomController.loadEvaluateProjectDetail(projectId, force)
+    fun loadSecondClassroomEvaluateApplyDetail(applyId: Long, force: Boolean = false) =
+        secondClassroomController.loadEvaluateApplyDetail(applyId, force)
+    fun loadSecondClassroomActivityPlaza(
+        search: String = _uiState.value.secondClassroom.extra.plazaSearch,
+        classifyId: Long = _uiState.value.secondClassroom.extra.plazaClassifyId,
+        force: Boolean = false,
+    ) = secondClassroomController.loadActivityPlaza(search, classifyId, force)
+    fun loadSecondClassroomActivityDetail(activityId: Long, force: Boolean = false) =
+        secondClassroomController.loadActivityDetail(activityId, force)
+    fun loadSecondClassroomAssign(
+        classifyId: String = _uiState.value.secondClassroom.extra.assignSelectedClassifyId,
+        yearId: String = _uiState.value.secondClassroom.extra.assignSelectedYearId,
+        force: Boolean = false,
+    ) = secondClassroomController.loadAssignCredits(classifyId, yearId, force)
+    fun loadSecondClassroomDeclare(
+        search: String = _uiState.value.secondClassroom.extra.declareSearch,
+        classifyId: Long = _uiState.value.secondClassroom.extra.declareClassifyId,
+        force: Boolean = false,
+    ) = secondClassroomController.loadDeclareOverview(search, classifyId, force)
+    fun loadSecondClassroomDeclareDetail(projectId: Long) =
+        secondClassroomController.loadDeclareProjectDetail(projectId)
+    fun clearSecondClassroomDeclareDetail() = secondClassroomController.clearSelectedDeclareDetail()
+    fun loadSecondClassroomOrgPlaza(
+        search: String = _uiState.value.secondClassroom.extra.orgSearch,
+        nature: Int = _uiState.value.secondClassroom.extra.orgSelectedNature,
+        force: Boolean = false,
+    ) = secondClassroomController.loadOrgPlaza(search, nature, force)
+    fun loadSecondClassroomOrgDetail(orgId: Long, force: Boolean = false) =
+        secondClassroomController.loadOrgDetail(orgId, force)
+    fun loadSecondClassroomFaq(
+        type: Int = _uiState.value.secondClassroom.extra.faqSelectedType,
+        search: String = _uiState.value.secondClassroom.extra.faqSearch,
+        force: Boolean = false,
+    ) = secondClassroomController.loadFaq(type, search, force)
+    fun loadSecondClassroomHub(section: SecondClassroomHubSection, force: Boolean = false) =
+        secondClassroomController.loadHubSection(section, force)
+    fun searchSecondClassroomRelateActivities(keyword: String) =
+        secondClassroomController.searchEvaluateRelateActivities(keyword)
+    fun validateSecondClassroomEvaluateDraft(
+        projectId: Long,
+        optionId: Long?,
+        startDate: LocalDate?,
+        endDate: LocalDate?,
+        report: String,
+        joinNumber: Int,
+        relateActivityId: Long?,
+        relateActivityName: String,
+        attachments: List<EvaluateAttachment>,
+    ): Pair<String?, EvaluateApplyPayload?> = secondClassroomController.validateEvaluateDraftLocally(
+        projectId = projectId,
+        optionId = optionId,
+        startDate = startDate,
+        endDate = endDate,
+        report = report,
+        joinNumber = joinNumber,
+        relateActivityId = relateActivityId,
+        relateActivityName = relateActivityName,
+        attachments = attachments,
+    )
+    fun previewSecondClassroomMutation(
+        actionLabel: String,
+        endpointPath: String,
+        payload: Map<String, Any?>,
+    ): com.slu.campus.online.SecondClassroomMutationPreview =
+        secondClassroomController.previewMutationLocally(actionLabel, endpointPath, payload)
+
+    fun submitSecondClassroomEvaluateApply(
+        projectId: Long,
+        optionId: Long?,
+        startDate: LocalDate?,
+        endDate: LocalDate?,
+        report: String,
+        joinNumber: Int,
+        relateActivityId: Long?,
+        relateActivityName: String,
+        draftAttachments: List<com.slu.campus.online.SecondClassroomDraftAttachment>,
+        onResult: (error: String?, newApplyId: Long?) -> Unit = { _, _ -> },
+    ) = secondClassroomController.submitEvaluateApply(
+        projectId = projectId,
+        optionId = optionId,
+        startDate = startDate,
+        endDate = endDate,
+        report = report,
+        joinNumber = joinNumber,
+        relateActivityId = relateActivityId,
+        relateActivityName = relateActivityName,
+        draftAttachments = draftAttachments,
+        onResult = onResult,
+    )
+
+    fun updateSecondClassroomEvaluateApply(
+        applyId: Long,
+        projectId: Long,
+        optionId: Long,
+        startDate: LocalDate?,
+        endDate: LocalDate?,
+        report: String,
+        joinNumber: Int,
+        relateActivityId: Long?,
+        relateActivityName: String,
+        draftAttachments: List<com.slu.campus.online.SecondClassroomDraftAttachment>,
+        onResult: (error: String?) -> Unit = {},
+    ) = secondClassroomController.updateEvaluateApply(
+        applyId = applyId,
+        projectId = projectId,
+        optionId = optionId,
+        startDate = startDate,
+        endDate = endDate,
+        report = report,
+        joinNumber = joinNumber,
+        relateActivityId = relateActivityId,
+        relateActivityName = relateActivityName,
+        draftAttachments = draftAttachments,
+        onResult = onResult,
+    )
+
+    fun repealSecondClassroomEvaluateApply(applyId: Long, onSuccess: () -> Unit = {}) =
+        secondClassroomController.repealEvaluateApply(applyId, onSuccess)
+
+    fun deleteSecondClassroomEvaluateApply(applyId: Long, onSuccess: () -> Unit = {}) =
+        secondClassroomController.deleteEvaluateApply(applyId, onSuccess)
+
+    fun submitSecondClassroomDeclareApply(
+        projectId: Long,
+        optionId: Long?,
+        startDate: LocalDate?,
+        endDate: LocalDate?,
+        report: String,
+        draftAttachments: List<com.slu.campus.online.SecondClassroomDraftAttachment>,
+        onResult: (error: String?) -> Unit = {},
+    ) = secondClassroomController.submitDeclareApply(
+        projectId = projectId,
+        optionId = optionId,
+        startDate = startDate,
+        endDate = endDate,
+        report = report,
+        draftAttachments = draftAttachments,
+        onResult = onResult,
+    )
+
+    fun repealSecondClassroomDeclareApply(applyId: Long) =
+        secondClassroomController.repealDeclareApply(applyId)
+
+    fun deleteSecondClassroomDeclareApply(applyId: Long) =
+        secondClassroomController.deleteDeclareApply(applyId)
+
+    fun enrollSecondClassroomActivity(activityId: Long) =
+        secondClassroomController.enrollActivity(activityId)
+
+    fun cancelSecondClassroomActivityEnroll(activityId: Long, reason: String) =
+        secondClassroomController.cancelActivityEnroll(activityId, reason)
+
+    fun applyJoinSecondClassroomOrg(orgId: Long, reason: String) =
+        secondClassroomController.applyJoinOrganization(orgId, reason)
+
+    fun applyQuitSecondClassroomOrg(orgId: Long, reason: String) =
+        secondClassroomController.applyQuitOrganization(orgId, reason)
+
+    fun markSecondClassroomNoticesRead() =
+        secondClassroomController.markAllNoticesRead()
+
+    // ---------------------------------------------------------------------
+    // Online app update (PGYER primary -> GitHub Releases automatic fallback)
+    // ---------------------------------------------------------------------
+
+    fun checkForAppUpdate(manual: Boolean = false) {
+        val current = _uiState.value.appUpdate
+        if (current.checking) return
+        val now = System.currentTimeMillis()
+        if (!manual) {
+            val lastMs = store.loadLastAutoUpdateCheckMs()
+            if (lastMs > 0L && now - lastMs < AUTO_UPDATE_CHECK_INTERVAL_MS) return
+        }
+        updateCheckJob?.cancel()
+        _uiState.update {
+            it.copy(
+                appUpdate = it.appUpdate.copy(
+                    checking = true,
+                    error = null,
+                ),
+            )
+        }
+        updateCheckJob = viewModelScope.launch {
+            try {
+                val info = appUpdateRemote.check(
+                    currentVersionName = BuildConfig.VERSION_NAME,
+                    currentVersionCode = BuildConfig.VERSION_CODE,
+                )
+                val checkedAt = System.currentTimeMillis()
+                store.saveLastAutoUpdateCheckMs(checkedAt)
+                val ignored = _uiState.value.appUpdate.ignoredVersion
+                val shouldShowDialog = info.hasUpdate && (manual || info.latestVersionName != ignored)
+                _uiState.update {
+                    it.copy(
+                        appUpdate = it.appUpdate.copy(
+                            checking = false,
+                            info = info,
+                            error = null,
+                            dialogVisible = shouldShowDialog,
+                            downloadError = null,
+                            downloadedApkPath = null,
+                            lastCheckedAtMs = checkedAt,
+                        ),
+                    )
+                }
+                if (manual && !info.hasUpdate) {
+                    val sourceNote = if (info.fallbackUsed) {
+                        "蒲公英暂不可用，已通过 GitHub 备用源确认"
+                    } else {
+                        "来源：${info.source.label}"
+                    }
+                    emitMessage("当前已是最新版本 v${BuildConfig.VERSION_NAME}（$sourceNote）")
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Throwable) {
+                val msg = e.message?.takeIf { it.isNotBlank() } ?: "检查更新失败，请稍后重试"
+                _uiState.update {
+                    it.copy(
+                        appUpdate = it.appUpdate.copy(
+                            checking = false,
+                            error = msg,
+                        ),
+                    )
+                }
+                if (manual) emitMessage(msg)
+            }
+        }
+    }
+
+    fun dismissUpdateDialog() {
+        if (_uiState.value.appUpdate.downloading) return
+        _uiState.update { it.copy(appUpdate = it.appUpdate.copy(dialogVisible = false)) }
+    }
+
+    fun ignoreCurrentUpdateVersion() {
+        val ver = _uiState.value.appUpdate.info?.latestVersionName?.trim().orEmpty()
+        if (ver.isNotBlank()) store.saveIgnoredUpdateVersion(ver)
+        _uiState.update {
+            it.copy(
+                appUpdate = it.appUpdate.copy(
+                    ignoredVersion = ver,
+                    dialogVisible = false,
+                ),
+            )
+        }
+        if (ver.isNotBlank()) emitMessage("已忽略 v$ver 的自动提醒，仍可在设置中手动检查")
+    }
+
+    fun openUpdateExternalUrl(url: String) {
+        if (!AppUpdateInstaller.openExternalUrl(appContext, url)) {
+            emitMessage("无法打开下载链接，请检查浏览器设置")
+        }
+    }
+
+    fun downloadAndInstallUpdate() {
+        val update = _uiState.value.appUpdate
+        val info = update.info ?: return
+        if (update.downloading) return
+
+        val existingPath = update.downloadedApkPath
+        if (!existingPath.isNullOrBlank()) {
+            val existingFile = java.io.File(existingPath)
+            if (existingFile.exists() && existingFile.length() >= 100_000L) {
+                launchUpdateInstaller(existingFile)
+                return
+            }
+        }
+
+        val apkUrl = info.directApkUrl
+        if (apkUrl.isNullOrBlank()) {
+            openUpdateExternalUrl(info.downloadPageUrl)
+            return
+        }
+
+        val destFile = AppUpdateInstaller.updateCacheFile(appContext, info.latestVersionName)
+        updateDownloadJob?.cancel()
+        _uiState.update {
+            it.copy(
+                appUpdate = it.appUpdate.copy(
+                    downloading = true,
+                    downloadProgress = null,
+                    downloadedBytes = 0L,
+                    totalBytes = info.fileSizeBytes ?: -1L,
+                    downloadError = null,
+                ),
+            )
+        }
+        updateDownloadJob = viewModelScope.launch {
+            try {
+                appUpdateRemote.downloadApk(apkUrl, destFile) { downloaded, total ->
+                    val ratio = if (total > 0L) (downloaded.toFloat() / total.toFloat()).coerceIn(0f, 1f) else null
+                    _uiState.update {
+                        it.copy(
+                            appUpdate = it.appUpdate.copy(
+                                downloading = true,
+                                downloadProgress = ratio,
+                                downloadedBytes = downloaded,
+                                totalBytes = if (total > 0L) total else it.appUpdate.totalBytes,
+                            ),
+                        )
+                    }
+                }
+                _uiState.update {
+                    it.copy(
+                        appUpdate = it.appUpdate.copy(
+                            downloading = false,
+                            downloadProgress = 1f,
+                            downloadedApkPath = destFile.absolutePath,
+                            downloadError = null,
+                        ),
+                    )
+                }
+                launchUpdateInstaller(destFile)
+            } catch (e: CancellationException) {
+                _uiState.update {
+                    it.copy(
+                        appUpdate = it.appUpdate.copy(
+                            downloading = false,
+                            downloadProgress = null,
+                        ),
+                    )
+                }
+                throw e
+            } catch (e: Throwable) {
+                val msg = e.message?.takeIf { it.isNotBlank() } ?: "安装包下载失败，请改用浏览器下载"
+                _uiState.update {
+                    it.copy(
+                        appUpdate = it.appUpdate.copy(
+                            downloading = false,
+                            downloadProgress = null,
+                            downloadError = msg,
+                        ),
+                    )
+                }
+                emitMessage(msg)
+            }
+        }
+    }
+
+    fun cancelUpdateDownload() {
+        updateDownloadJob?.cancel()
+        updateDownloadJob = null
+        _uiState.update {
+            it.copy(
+                appUpdate = it.appUpdate.copy(
+                    downloading = false,
+                    downloadProgress = null,
+                ),
+            )
+        }
+    }
+
+    private fun launchUpdateInstaller(apkFile: java.io.File) {
+        when (val result = AppUpdateInstaller.launchApkInstall(appContext, apkFile)) {
+            AppInstallLaunchResult.LaunchedInstaller -> {
+                emitMessage("已调起系统安装器")
+            }
+            AppInstallLaunchResult.NeedsInstallPermission -> {
+                emitMessage("请先允许「安装未知应用」权限，返回后点击「立即安装」")
+            }
+            is AppInstallLaunchResult.Failed -> {
+                _uiState.update { it.copy(appUpdate = it.appUpdate.copy(downloadError = result.message)) }
+                emitMessage(result.message)
+            }
+        }
+    }
+
+    private companion object {
+        const val AUTO_UPDATE_CHECK_INTERVAL_MS = 6L * 60L * 60L * 1000L
+    }
 }
 
 /** Convenience used by the timetable UI. */

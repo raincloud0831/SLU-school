@@ -29,6 +29,7 @@ import androidx.compose.material.icons.rounded.Info
 import androidx.compose.material.icons.rounded.Notifications
 import androidx.compose.material.icons.rounded.Palette
 import androidx.compose.material.icons.rounded.School
+import androidx.compose.material.icons.rounded.SystemUpdate
 import androidx.compose.material.icons.rounded.WaterDrop
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.HorizontalDivider
@@ -77,19 +78,22 @@ fun ProfileScreen(
     val xqe = state.xqe
     val ykt = state.ykt
     val library = state.library
+    val secondClassroom = state.secondClassroom
     val libraryBound = library.hasSavedSession || (library.sessionValid && library.account.isNotBlank())
     var showAboutDialog by remember { mutableStateOf(false) }
     var showLogoutQzxyDialog by remember { mutableStateOf(false) }
     var showLogoutXqeDialog by remember { mutableStateOf(false) }
     var showLogoutYktDialog by remember { mutableStateOf(false) }
     var showLogoutLibraryDialog by remember { mutableStateOf(false) }
+    var showLogoutSecondClassroomDialog by remember { mutableStateOf(false) }
     var showLibraryGoalDialog by remember { mutableStateOf(false) }
     val displayName = qzxy.accountName?.takeIf { it.isNotBlank() }
         ?: qzxy.session?.name?.takeIf { it.isNotBlank() }
         ?: xqe.session?.name?.takeIf { it.isNotBlank() }
+        ?: secondClassroom.session?.userName?.takeIf { it.isNotBlank() }
         ?: ykt.session?.userName?.takeIf { it.isNotBlank() }
         ?: "同学"
-    val boundServices = listOf(qzxy.isLoggedIn, xqe.isBound, ykt.isLoggedIn, libraryBound).count { it }
+    val boundServices = listOf(qzxy.isLoggedIn, xqe.isBound, ykt.isLoggedIn, libraryBound, secondClassroom.isLoggedIn).count { it }
 
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
@@ -221,6 +225,38 @@ fun ProfileScreen(
                         else viewModel.openDetail(DetailRoute.LibraryLogin)
                     },
                 )
+                HorizontalDivider(
+                    modifier = Modifier.padding(horizontal = 14.dp),
+                    color = colors.outlineVariant.copy(alpha = 0.65f),
+                )
+                AccountRow(
+                    icon = Icons.Rounded.School,
+                    accent = Accent.ORANGE,
+                    title = "第二课堂",
+                    subtitle = if (secondClassroom.isLoggedIn) {
+                        listOfNotNull(
+                            secondClassroom.session?.userName?.takeIf { it.isNotBlank() },
+                            secondClassroom.session?.account?.takeIf { it.isNotBlank() },
+                            secondClassroom.achievement?.totalValue?.let {
+                                "${com.slu.campus.online.formatSecondClassroomTotalScore(it)} ${secondClassroom.scoreUnit}"
+                            },
+                        ).joinToString(" · ").ifBlank { "已登录" }
+                    } else if (secondClassroom.sessionExpired) {
+                        "令牌已失效，请重新登录"
+                    } else {
+                        "未登录，查看二课学时、活动与综合测评"
+                    },
+                    actionLabel = if (secondClassroom.isLoggedIn) "退出" else "去登录",
+                    actionIsDestructive = secondClassroom.isLoggedIn,
+                    onRowClick = {
+                        if (secondClassroom.isLoggedIn) viewModel.openDetail(DetailRoute.SecondClassroom)
+                        else viewModel.openDetail(DetailRoute.SecondClassroomLogin)
+                    },
+                    onAction = {
+                        if (secondClassroom.isLoggedIn) showLogoutSecondClassroomDialog = true
+                        else viewModel.openDetail(DetailRoute.SecondClassroomLogin)
+                    },
+                )
             }
         }
         item {
@@ -287,11 +323,35 @@ fun ProfileScreen(
                     color = colors.outlineVariant.copy(alpha = 0.65f),
                 )
                 MenuRow(
+                    icon = Icons.Rounded.SystemUpdate,
+                    accent = Accent.GREEN,
+                    title = "在线更新",
+                    subtitle = when {
+                        state.appUpdate.checking -> "正在检查更新（优先蒲公英，失败自动切换 GitHub）…"
+                        state.appUpdate.info?.hasUpdate == true ->
+                            "发现新版本 v${state.appUpdate.info.latestVersionName}（${state.appUpdate.info.source.label}）"
+                        state.appUpdate.info != null ->
+                            "已是最新 v${BuildConfig.VERSION_NAME}（来源：${state.appUpdate.info.source.label}）"
+                        !state.appUpdate.error.isNullOrBlank() -> "上次检查失败，点击重试"
+                        else -> "优先蒲公英更新源，连接失败自动切换 GitHub 源"
+                    },
+                    trailingText = when {
+                        state.appUpdate.checking -> "检查中"
+                        state.appUpdate.info?.hasUpdate == true -> "v${state.appUpdate.info.latestVersionName}"
+                        else -> "检查更新"
+                    },
+                    onClick = { viewModel.checkForAppUpdate(manual = true) },
+                )
+                HorizontalDivider(
+                    modifier = Modifier.padding(horizontal = 14.dp),
+                    color = colors.outlineVariant.copy(alpha = 0.65f),
+                )
+                MenuRow(
                     icon = Icons.Rounded.Info,
                     accent = Accent.TEAL,
                     title = "关于与数据说明",
                     subtitle = "版本信息、数据来源与安全说明",
-                    trailingText = BuildConfig.VERSION_NAME,
+                    trailingText = "v${BuildConfig.VERSION_NAME}",
                     onClick = { showAboutDialog = true },
                 )
             }
@@ -311,7 +371,7 @@ fun ProfileScreen(
                 )
                 Spacer(modifier = Modifier.height(4.dp))
                 Text(
-                    text = "在线版 ${BuildConfig.VERSION_NAME} · 暂不提供学分 / 成绩查询",
+                    text = "在线版 ${BuildConfig.VERSION_NAME} · 课表、生活、图书馆、教务只读与第二课堂",
                     style = MaterialTheme.typography.labelSmall,
                     color = colors.onSurfaceVariant.copy(alpha = 0.8f),
                 )
@@ -351,7 +411,7 @@ fun ProfileScreen(
                     )
                     Spacer(modifier = Modifier.height(8.dp))
                     Text(
-                        text = "已接入趣智校园（洗澡、喝水、洗衣、吹风、蓝牙热水器、项目钱包余额、账单与充值）、智慧校园一卡通（余额查询、充值、账单统计与低余额提醒）、喜鹊儿（真实课表同步）以及上课/设备结束/低余额提醒。学分 / 成绩查询暂不在本版本范围内。",
+                        text = "已接入趣智校园（洗澡、喝水、洗衣、吹风、蓝牙热水器、项目钱包余额、账单与充值）、智慧校园一卡通（余额查询、充值、账单统计与低余额提醒）、喜鹊儿（课表同步、实时空教室、全校教师课表及培养方案/成绩/考试/校历查询）、图书馆以及第二课堂（成绩统计、活动/组织/公告、综合测评与奖项在线申报管理），并支持蒲公英优先、GitHub 备用自动在线更新。",
                         style = MaterialTheme.typography.bodyMedium,
                     )
                     Spacer(modifier = Modifier.height(8.dp))
@@ -458,6 +518,26 @@ fun ProfileScreen(
             },
             dismissButton = {
                 TextButton(onClick = { showLogoutLibraryDialog = false }) { Text("取消") }
+            },
+        )
+    }
+    if (showLogoutSecondClassroomDialog) {
+        AlertDialog(
+            onDismissRequest = { showLogoutSecondClassroomDialog = false },
+            title = { Text("退出第二课堂登录？") },
+            text = { Text("将清除本机加密保存的第二课堂登录令牌，不影响喜鹊儿、趣智校园、一卡通或图书馆账号。") },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        showLogoutSecondClassroomDialog = false
+                        viewModel.logoutSecondClassroom()
+                    },
+                ) {
+                    Text(text = "退出登录", color = colors.error)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showLogoutSecondClassroomDialog = false }) { Text("取消") }
             },
         )
     }

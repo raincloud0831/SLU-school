@@ -4,15 +4,21 @@ import com.slu.campus.data.MainTab
 import com.slu.campus.domain.CourseTimeOverride
 import com.slu.campus.domain.SluBellSchedule
 import com.slu.campus.online.OnlineException
+import com.slu.campus.online.XiqueerJwApi
 import com.slu.campus.online.XqeCourse
+import com.slu.campus.online.XqeExamRound
+import com.slu.campus.online.XqeGradeFlag
+import com.slu.campus.online.XqeJwRemote
 import com.slu.campus.online.XqePeriodTime
 import com.slu.campus.online.XqeRemote
 import com.slu.campus.online.XqeSchool
 import com.slu.campus.online.XqeSession
+import com.slu.campus.online.XqeTeacherRef
 import com.slu.campus.online.XqeTerm
 import com.slu.campus.online.XqeWeek
 import com.slu.campus.online.userMessage
 import com.slu.campus.online.weekOfTerm
+import com.slu.campus.ui.XqeAcademicUiState
 import com.slu.campus.ui.XqeUiState
 import com.slu.campus.widget.CampusWidgets
 import kotlinx.coroutines.CancellationException
@@ -32,6 +38,7 @@ import java.time.LocalDate
 internal class XqeFeatureController(
     private val host: CampusFeatureHost,
     private val xqeRemote: XqeRemote,
+    private val xqeJwRemote: XqeJwRemote = XiqueerJwApi(),
 ) {
     var xqePassword: String? = null
     private var authGeneration: Long = 0L
@@ -39,6 +46,12 @@ internal class XqeFeatureController(
     private var nextWeekPrefetchKey: String? = null
     private var rawCurrentWeek: XqeWeek? = null
     private var rawNextWeek: XqeWeek? = null
+    private var freeRoomsJob: Job? = null
+    private var freeRoomsRequestSeq: Long = 0L
+    private var teacherSearchJob: Job? = null
+    private var teacherSearchSeq: Long = 0L
+    private var teacherWeekJob: Job? = null
+    private var teacherWeekSeq: Long = 0L
     private val inFlightJobs = mutableSetOf<Job>()
 
     private fun launchTracked(block: suspend () -> Unit): Job {
@@ -180,7 +193,10 @@ internal class XqeFeatureController(
             try {
                 val rawSession = xqeRemote.login(school.code, account, password)
                 if (authGeneration != bindGen) return@launchTracked
-                val session = if (rawSession.schoolName.isBlank()) rawSession.copy(schoolName = school.name) else rawSession
+                val session = rawSession.copy(
+                    schoolName = rawSession.schoolName.ifBlank { school.name },
+                    serviceUrl = rawSession.serviceUrl.ifBlank { school.serviceUrl },
+                )
                 val (terms, periods) = coroutineScope {
                     val termsDeferred = async { xqeRemote.terms(session) }
                     val periodsDeferred = async { xqeRemote.periodTimes(session) }
@@ -295,6 +311,12 @@ internal class XqeFeatureController(
         nextWeekPrefetchKey = null
         rawCurrentWeek = null
         rawNextWeek = null
+        freeRoomsJob = null
+        freeRoomsRequestSeq++
+        teacherSearchJob = null
+        teacherSearchSeq++
+        teacherWeekJob = null
+        teacherWeekSeq++
         host.updateXqe {
             it.copy(
                 session = null,
@@ -314,6 +336,7 @@ internal class XqeFeatureController(
                 bindError = null,
                 courseCustomRooms = emptyMap(),
                 courseCustomTimes = emptyMap(),
+                academic = XqeAcademicUiState(),
             )
         }
         host.offlineCache.clearXqeTimetable()
@@ -777,6 +800,12 @@ internal class XqeFeatureController(
         nextWeekPrefetchKey = null
         rawCurrentWeek = null
         rawNextWeek = null
+        freeRoomsJob = null
+        freeRoomsRequestSeq++
+        teacherSearchJob = null
+        teacherSearchSeq++
+        teacherWeekJob = null
+        teacherWeekSeq++
         host.updateXqe { state ->
             XqeUiState(
                 schools = state.schools,
@@ -792,6 +821,708 @@ internal class XqeFeatureController(
         host.persistOnline()
         host.emitMessage("已解除喜鹊儿绑定")
     }
+
+    // -------------------------------------------------------------------------
+    // M2: Read-only Academic Queries (pyfa / getStucj / djkscj / oriKsap / xlcx / zxsj / kxjs)
+    // -------------------------------------------------------------------------
+
+    private fun updateAcademic(transform: (XqeAcademicUiState) -> XqeAcademicUiState) {
+        host.updateXqe { it.copy(academic = transform(it.academic)) }
+    }
+
+    fun loadTrainingPlan(force: Boolean = false) {
+        val xqe = host.state.xqe
+        val session = xqe.session ?: return
+        if (xqe.academic.trainingPlanLoading) return
+        if (xqe.academic.trainingPlanLoaded && !force) return
+        val gen = authGeneration
+        updateAcademic { it.copy(loading = it.loading + "pyfa", trainingPlanError = null) }
+        launchTracked {
+            try {
+                val plan = withRelogin(gen) { activeSession -> xqeJwRemote.trainingPlan(activeSession) }
+                if (!isSameAuth(gen, session)) return@launchTracked
+                updateAcademic {
+                    it.copy(
+                        loading = it.loading - "pyfa",
+                        trainingPlan = plan,
+                        trainingPlanLoaded = true,
+                        trainingPlanError = null,
+                    )
+                }
+            } catch (e: Throwable) {
+                if (e is CancellationException) throw e
+                if (!isSameAuth(gen, session)) return@launchTracked
+                if (host.isSessionExpired(e)) {
+                    expireSession()
+                    host.emitMessage("喜鹊儿登录已过期，请重新绑定")
+                } else {
+                    updateAcademic {
+                        it.copy(
+                            loading = it.loading - "pyfa",
+                            trainingPlanLoaded = true,
+                            trainingPlanError = e.userMessage("培养方案加载失败"),
+                        )
+                    }
+                }
+            } finally {
+                if (authGeneration == gen) updateAcademic { it.copy(loading = it.loading - "pyfa") }
+            }
+        }
+    }
+
+    fun loadGrades(
+        termCode: String? = null,
+        flag: XqeGradeFlag = host.state.xqe.academic.gradeFlag,
+        force: Boolean = false,
+    ) {
+        val xqe = host.state.xqe
+        val session = xqe.session ?: return
+        if (xqe.academic.gradesLoading) return
+        val requestedTerm = termCode?.takeIf { it.isNotBlank() } ?: xqe.academic.selectedGradeTermCode
+        if (!force && xqe.academic.gradesLoaded && requestedTerm == xqe.academic.selectedGradeTermCode &&
+            flag == xqe.academic.gradeFlag
+        ) {
+            return
+        }
+        val gen = authGeneration
+        updateAcademic {
+            it.copy(
+                loading = it.loading + "grades",
+                gradeFlag = flag,
+                selectedGradeTermCode = requestedTerm ?: it.selectedGradeTermCode,
+                gradesError = null,
+                levelExamsError = null,
+            )
+        }
+        launchTracked {
+            try {
+                val result = withRelogin(gen) { activeSession ->
+                    val availableTerms = if (xqe.academic.gradeTerms.isNotEmpty() && !force) {
+                        xqe.academic.gradeTerms
+                    } else {
+                        xqeRemote.gradeTerms(activeSession)
+                    }
+                    val targetTerm = requestedTerm?.takeIf { code -> availableTerms.isEmpty() || availableTerms.any { it.code == code } }
+                        ?: availableTerms.firstOrNull { it.isCurrent }?.code
+                        ?: availableTerms.firstOrNull()?.code
+                        ?: xqe.selectedTerm?.code
+                        ?: ""
+                    val (summary, levelExams, levelError) = coroutineScope {
+                        val gradesDeferred = async {
+                            if (targetTerm.isBlank()) null else xqeRemote.grades(activeSession, targetTerm, flag)
+                        }
+                        val levelDeferred = async {
+                            runCatching { xqeJwRemote.levelExams(activeSession) }
+                        }
+                        val levelRes = levelDeferred.await()
+                        Triple(
+                            gradesDeferred.await(),
+                            levelRes.getOrNull(),
+                            levelRes.exceptionOrNull()?.let { err ->
+                                if (err is CancellationException) throw err
+                                err.userMessage("等级考试成绩查询失败")
+                            },
+                        )
+                    }
+                    XqeGradeLoadResult(availableTerms, targetTerm.takeIf { it.isNotBlank() }, summary, levelExams, levelError)
+                }
+                if (!isSameAuth(gen, session)) return@launchTracked
+                updateAcademic {
+                    it.copy(
+                        loading = it.loading - "grades",
+                        gradeTerms = result.terms,
+                        selectedGradeTermCode = result.selectedTermCode,
+                        gradeFlag = flag,
+                        gradeSummary = result.summary,
+                        gradesLoaded = true,
+                        gradesError = null,
+                        levelExams = result.levelExams ?: it.levelExams,
+                        levelExamsLoaded = true,
+                        levelExamsError = result.levelError,
+                    )
+                }
+            } catch (e: Throwable) {
+                if (e is CancellationException) throw e
+                if (!isSameAuth(gen, session)) return@launchTracked
+                if (host.isSessionExpired(e)) {
+                    expireSession()
+                    host.emitMessage("喜鹊儿登录已过期，请重新绑定")
+                } else {
+                    updateAcademic {
+                        it.copy(
+                            loading = it.loading - "grades",
+                            gradesLoaded = true,
+                            gradesError = e.userMessage("学业成绩查询失败"),
+                        )
+                    }
+                }
+            } finally {
+                if (authGeneration == gen) updateAcademic { it.copy(loading = it.loading - "grades") }
+            }
+        }
+    }
+
+    fun loadExams(force: Boolean = false) {
+        val xqe = host.state.xqe
+        val session = xqe.session ?: return
+        if (xqe.academic.examsLoading) return
+        if (xqe.academic.examsLoaded && !force) return
+        val reqTerm = xqe.terms.firstOrNull { it.isCurrent }?.code
+            ?: xqe.selectedTerm?.code
+            ?: ""
+        val gen = authGeneration
+        updateAcademic { it.copy(loading = it.loading + "exams", examsError = null) }
+        launchTracked {
+            try {
+                val (rounds, chosenRound, examItems) = withRelogin(gen) { activeSession ->
+                    val roundList = xqeRemote.examRounds(activeSession, reqTerm)
+                    val first = roundList.firstOrNull()
+                    // IMPORTANT (REPORT §9.5): always pass `first.termCode` (`dm` returned by oriKsap/list),
+                    // NOT the requested term, because the server's list response may return a different term.
+                    val items = if (first != null) {
+                        xqeRemote.examDetail(activeSession, first.termCode, first.roundCode)
+                    } else {
+                        emptyList()
+                    }
+                    Triple(roundList, first, items)
+                }
+                if (!isSameAuth(gen, session)) return@launchTracked
+                updateAcademic {
+                    it.copy(
+                        loading = it.loading - "exams",
+                        examRounds = rounds,
+                        selectedExamRound = chosenRound,
+                        exams = examItems,
+                        examsLoaded = true,
+                        examsError = null,
+                    )
+                }
+            } catch (e: Throwable) {
+                if (e is CancellationException) throw e
+                if (!isSameAuth(gen, session)) return@launchTracked
+                if (host.isSessionExpired(e)) {
+                    expireSession()
+                    host.emitMessage("喜鹊儿登录已过期，请重新绑定")
+                } else {
+                    updateAcademic {
+                        it.copy(
+                            loading = it.loading - "exams",
+                            examsLoaded = true,
+                            examsError = e.userMessage("考试安排查询失败"),
+                        )
+                    }
+                }
+            } finally {
+                if (authGeneration == gen) updateAcademic { it.copy(loading = it.loading - "exams") }
+            }
+        }
+    }
+
+    fun selectExamRound(round: XqeExamRound) {
+        val xqe = host.state.xqe
+        val session = xqe.session ?: return
+        if (xqe.academic.examsLoading) return
+        val gen = authGeneration
+        updateAcademic { it.copy(loading = it.loading + "exams", selectedExamRound = round, examsError = null) }
+        launchTracked {
+            try {
+                val items = withRelogin(gen) { activeSession ->
+                    xqeRemote.examDetail(activeSession, round.termCode, round.roundCode)
+                }
+                if (!isSameAuth(gen, session)) return@launchTracked
+                updateAcademic {
+                    it.copy(
+                        loading = it.loading - "exams",
+                        selectedExamRound = round,
+                        exams = items,
+                        examsLoaded = true,
+                        examsError = null,
+                    )
+                }
+            } catch (e: Throwable) {
+                if (e is CancellationException) throw e
+                if (!isSameAuth(gen, session)) return@launchTracked
+                if (host.isSessionExpired(e)) {
+                    expireSession()
+                    host.emitMessage("喜鹊儿登录已过期，请重新绑定")
+                } else {
+                    updateAcademic {
+                        it.copy(loading = it.loading - "exams", examsError = e.userMessage("考试轮次明细查询失败"))
+                    }
+                }
+            } finally {
+                if (authGeneration == gen) updateAcademic { it.copy(loading = it.loading - "exams") }
+            }
+        }
+    }
+
+    fun loadSchoolCalendar(force: Boolean = false) {
+        val xqe = host.state.xqe
+        val session = xqe.session ?: return
+        if (xqe.academic.calendarLoading) return
+        if (xqe.academic.calendarLoaded && !force) return
+        val termCode = xqe.terms.firstOrNull { it.isCurrent }?.code
+            ?: xqe.selectedTerm?.code
+            ?: ""
+        if (termCode.isBlank()) {
+            updateAcademic { it.copy(calendarLoaded = true, calendarError = "请先刷新课表以获取当前学期编号") }
+            return
+        }
+        val gen = authGeneration
+        updateAcademic { it.copy(loading = it.loading + "calendar", calendarError = null) }
+        launchTracked {
+            try {
+                val (cal, bells) = withRelogin(gen) { activeSession ->
+                    coroutineScope {
+                        val calDeferred = async { xqeJwRemote.schoolCalendar(activeSession, termCode) }
+                        val bellDeferred = async { runCatching { xqeJwRemote.bellSchedule(activeSession) }.getOrNull() }
+                        calDeferred.await() to bellDeferred.await()
+                    }
+                }
+                if (!isSameAuth(gen, session)) return@launchTracked
+                updateAcademic {
+                    it.copy(
+                        loading = it.loading - "calendar",
+                        calendar = cal,
+                        calendarLoaded = true,
+                        calendarError = null,
+                        jwBellPeriods = bells ?: it.jwBellPeriods,
+                        jwBellLoaded = bells != null || it.jwBellLoaded,
+                    )
+                }
+            } catch (e: Throwable) {
+                if (e is CancellationException) throw e
+                if (!isSameAuth(gen, session)) return@launchTracked
+                if (host.isSessionExpired(e)) {
+                    expireSession()
+                    host.emitMessage("喜鹊儿登录已过期，请重新绑定")
+                } else {
+                    updateAcademic {
+                        it.copy(
+                            loading = it.loading - "calendar",
+                            calendarLoaded = true,
+                            calendarError = e.userMessage("校历加载失败"),
+                        )
+                    }
+                }
+            } finally {
+                if (authGeneration == gen) updateAcademic { it.copy(loading = it.loading - "calendar") }
+            }
+        }
+    }
+
+    fun loadFreeClassrooms(
+        date: String? = null,
+        buildingCode: String? = null,
+        force: Boolean = false,
+    ) {
+        val xqe = host.state.xqe
+        val session = xqe.session ?: return
+        val academic = xqe.academic
+        val targetDate = date?.trim()?.takeIf { it.isNotBlank() }
+            ?: academic.selectedFreeRoomDate.ifBlank { LocalDate.now().toString() }
+        val requestedBuilding = buildingCode?.trim()?.takeIf { it.isNotBlank() }
+            ?: academic.selectedFreeRoomBuildingCode
+
+        // Serve from in-memory cache immediately when switching back to a previously queried (date, building).
+        if (!force && academic.freeRoomBuildingsLoaded && academic.freeRoomBuildings.isNotEmpty() && requestedBuilding != null) {
+            val cacheKey = "$targetDate|$requestedBuilding"
+            val cached = academic.freeRoomMatrixCache[cacheKey]
+            if (cached != null) {
+                freeRoomsJob?.cancel()
+                freeRoomsJob = null
+                freeRoomsRequestSeq++
+                updateAcademic {
+                    it.copy(
+                        loading = it.loading - "kxjs",
+                        selectedFreeRoomDate = targetDate,
+                        selectedFreeRoomBuildingCode = requestedBuilding,
+                        buildingFreeRooms = cached,
+                        freeClassroomsLoaded = true,
+                        freeClassroomsError = null,
+                    )
+                }
+                return
+            }
+        }
+
+        // Avoid redundant initial load when data for the same (date, building) is already present.
+        if (!force && academic.freeClassroomsLoaded &&
+            academic.freeClassroomsError == null &&
+            academic.selectedFreeRoomDate == targetDate &&
+            (requestedBuilding == null || requestedBuilding == academic.selectedFreeRoomBuildingCode) &&
+            (academic.buildingFreeRooms != null || academic.freeClassrooms.isNotEmpty())
+        ) {
+            return
+        }
+
+        val gen = authGeneration
+        val seq = ++freeRoomsRequestSeq
+        freeRoomsJob?.cancel()
+        updateAcademic {
+            it.copy(
+                loading = it.loading + "kxjs",
+                selectedFreeRoomDate = targetDate,
+                selectedFreeRoomBuildingCode = requestedBuilding ?: it.selectedFreeRoomBuildingCode,
+                freeClassroomsError = null,
+            )
+        }
+        freeRoomsJob = launchTracked {
+            try {
+                val result = withRelogin(gen) { activeSession ->
+                    val currentAcademic = host.state.xqe.academic
+                    val buildings = if (!force && currentAcademic.freeRoomBuildingsLoaded && currentAcademic.freeRoomBuildings.isNotEmpty()) {
+                        currentAcademic.freeRoomBuildings
+                    } else {
+                        runCatching { xqeRemote.freeRoomBuildings(activeSession) }
+                            .onFailure { if (it is CancellationException) throw it }
+                            .getOrElse { err ->
+                                if (host.isSessionExpired(err)) throw err
+                                currentAcademic.freeRoomBuildings
+                            }
+                    }
+                    if (buildings.isNotEmpty()) {
+                        val chosenCode = requestedBuilding?.takeIf { code -> buildings.any { it.code == code } }
+                            ?: buildings.firstOrNull { it.code == "A01" }?.code
+                            ?: buildings.first().code
+                        val matrix = xqeRemote.buildingFreeRooms(activeSession, targetDate, chosenCode)
+                        XqeFreeRoomsLoadResult(
+                            buildings = buildings,
+                            buildingCode = chosenCode,
+                            matrix = matrix,
+                            fallbackRooms = null,
+                        )
+                    } else {
+                        // Fallback to jwApi snapshot when oriKxjs building list is unavailable.
+                        val snapshot = xqeJwRemote.freeClassrooms(activeSession)
+                        XqeFreeRoomsLoadResult(
+                            buildings = emptyList(),
+                            buildingCode = null,
+                            matrix = null,
+                            fallbackRooms = snapshot,
+                        )
+                    }
+                }
+                if (!isSameAuth(gen, session) || freeRoomsRequestSeq != seq) return@launchTracked
+                updateAcademic { state ->
+                    val nextCache = if (result.matrix != null && result.buildingCode != null) {
+                        val base = if (force) emptyMap() else state.freeRoomMatrixCache
+                        base + ("$targetDate|${result.buildingCode}" to result.matrix)
+                    } else {
+                        state.freeRoomMatrixCache
+                    }
+                    state.copy(
+                        loading = state.loading - "kxjs",
+                        freeRoomBuildings = if (result.buildings.isNotEmpty()) result.buildings else state.freeRoomBuildings,
+                        freeRoomBuildingsLoaded = result.buildings.isNotEmpty() || state.freeRoomBuildingsLoaded,
+                        selectedFreeRoomDate = targetDate,
+                        selectedFreeRoomBuildingCode = result.buildingCode ?: state.selectedFreeRoomBuildingCode,
+                        buildingFreeRooms = result.matrix ?: state.buildingFreeRooms,
+                        freeRoomMatrixCache = nextCache,
+                        freeClassrooms = result.fallbackRooms ?: state.freeClassrooms,
+                        freeClassroomsLoaded = true,
+                        freeClassroomsError = null,
+                    )
+                }
+            } catch (e: Throwable) {
+                if (e is CancellationException) throw e
+                if (!isSameAuth(gen, session) || freeRoomsRequestSeq != seq) return@launchTracked
+                if (host.isSessionExpired(e)) {
+                    expireSession()
+                    host.emitMessage("喜鹊儿登录已过期，请重新绑定")
+                } else {
+                    updateAcademic {
+                        it.copy(
+                            loading = it.loading - "kxjs",
+                            freeClassroomsLoaded = true,
+                            freeClassroomsError = e.userMessage("空闲教室查询失败"),
+                        )
+                    }
+                }
+            } finally {
+                if (authGeneration == gen && freeRoomsRequestSeq == seq) {
+                    updateAcademic { it.copy(loading = it.loading - "kxjs") }
+                }
+            }
+        }
+    }
+
+    fun selectFreeRoomDate(date: String) {
+        val clean = date.trim()
+        if (clean.isBlank()) return
+        loadFreeClassrooms(
+            date = clean,
+            buildingCode = host.state.xqe.academic.selectedFreeRoomBuildingCode,
+            force = false,
+        )
+    }
+
+    fun selectFreeRoomBuilding(buildingCode: String) {
+        val clean = buildingCode.trim()
+        if (clean.isBlank()) return
+        loadFreeClassrooms(
+            date = host.state.xqe.academic.selectedFreeRoomDate,
+            buildingCode = clean,
+            force = false,
+        )
+    }
+
+    // -------------------------------------------------------------------------
+    // Teacher Timetable & Whole-School Course Search (oriCk/kc + getKb usertype=TEA)
+    // -------------------------------------------------------------------------
+
+    fun searchTeachersAndCourses(query: String, page: Int = 1) {
+        val xqe = host.state.xqe
+        val session = xqe.session ?: return
+        val trimmed = query.trim()
+        if (trimmed.isEmpty()) {
+            teacherSearchJob?.cancel()
+            teacherSearchJob = null
+            teacherSearchSeq++
+            updateAcademic {
+                it.copy(
+                    loading = it.loading - "teacher_search",
+                    teacherSearchQuery = "",
+                    teacherSearchResults = emptyList(),
+                    teacherSearchPage = 1,
+                    teacherSearchHasMore = false,
+                    teacherSearchLoaded = false,
+                    teacherSearchError = null,
+                )
+            }
+            return
+        }
+        val targetPage = page.coerceAtLeast(1)
+        val termCode = xqe.academic.teacherTermCode?.takeIf { it.isNotBlank() }
+            ?: xqe.terms.firstOrNull { it.isCurrent }?.code
+            ?: xqe.selectedTerm?.code
+            ?: ""
+        if (termCode.isBlank()) {
+            updateAcademic { it.copy(teacherSearchError = "请先刷新课表以获取当前学期") }
+            return
+        }
+        val gen = authGeneration
+        val seq = ++teacherSearchSeq
+        teacherSearchJob?.cancel()
+        updateAcademic {
+            it.copy(
+                loading = it.loading + "teacher_search",
+                teacherSearchQuery = trimmed,
+                teacherSearchError = null,
+                teacherSearchResults = if (targetPage == 1) emptyList() else it.teacherSearchResults,
+            )
+        }
+        teacherSearchJob = launchTracked {
+            try {
+                val items = withRelogin(gen) { activeSession ->
+                    xqeRemote.searchCoursesAndTeachers(activeSession, termCode, trimmed, targetPage)
+                }
+                if (!isSameAuth(gen, session) || teacherSearchSeq != seq) return@launchTracked
+                updateAcademic { state ->
+                    val merged = if (targetPage == 1) {
+                        items
+                    } else {
+                        val seen = state.teacherSearchResults.mapTo(HashSet()) {
+                            "${it.teacherCode}|${it.courseCode}|${it.teachingClassCode}|${it.scheduleText}|${it.location}"
+                        }
+                        state.teacherSearchResults + items.filter {
+                            seen.add("${it.teacherCode}|${it.courseCode}|${it.teachingClassCode}|${it.scheduleText}|${it.location}")
+                        }
+                    }
+                    state.copy(
+                        loading = state.loading - "teacher_search",
+                        teacherSearchQuery = trimmed,
+                        teacherSearchResults = merged,
+                        teacherSearchPage = targetPage,
+                        teacherSearchHasMore = items.size >= 10,
+                        teacherSearchLoaded = true,
+                        teacherSearchError = null,
+                    )
+                }
+            } catch (e: Throwable) {
+                if (e is CancellationException) throw e
+                if (!isSameAuth(gen, session) || teacherSearchSeq != seq) return@launchTracked
+                if (host.isSessionExpired(e)) {
+                    expireSession()
+                    host.emitMessage("喜鹊儿登录已过期，请重新绑定")
+                } else {
+                    updateAcademic {
+                        it.copy(
+                            loading = it.loading - "teacher_search",
+                            teacherSearchLoaded = true,
+                            teacherSearchError = e.userMessage("搜索教师或课程失败"),
+                        )
+                    }
+                }
+            } finally {
+                if (authGeneration == gen && teacherSearchSeq == seq) {
+                    updateAcademic { it.copy(loading = it.loading - "teacher_search") }
+                }
+            }
+        }
+    }
+
+    fun openTeacherTimetable(
+        teacher: XqeTeacherRef,
+        termCode: String? = null,
+        week: Int? = null,
+        force: Boolean = false,
+    ) {
+        val xqe = host.state.xqe
+        val session = xqe.session ?: return
+        val cleanCode = teacher.code.trim()
+        if (cleanCode.isBlank()) {
+            // Fallback: if teacherCode wasn't present (e.g. old offline cache), run a search by teacher name.
+            if (teacher.name.isNotBlank()) searchTeachersAndCourses(teacher.name, page = 1)
+            return
+        }
+        val academic = xqe.academic
+        val targetTerm = termCode?.trim()?.takeIf { it.isNotBlank() }
+            ?: academic.teacherTermCode?.takeIf { it.isNotBlank() }
+            ?: xqe.terms.firstOrNull { it.isCurrent }?.code
+            ?: xqe.selectedTerm?.code
+            ?: ""
+        if (targetTerm.isBlank()) {
+            updateAcademic { it.copy(teacherWeekError = "请先刷新课表以获取当前学期") }
+            return
+        }
+        val sameTeacherAndTerm = academic.selectedTeacher?.code == cleanCode && academic.teacherTermCode == targetTerm
+        val targetWeek = (week ?: if (sameTeacherAndTerm) academic.teacherWeekNumber else xqe.currentWeek)
+            .coerceIn(1, academic.teacherMaxWeek.coerceAtLeast(20))
+        val cacheKey = "$cleanCode|$targetTerm|$targetWeek"
+        if (!force) {
+            val cached = academic.teacherWeekCache[cacheKey]
+            if (cached != null) {
+                teacherWeekJob?.cancel()
+                teacherWeekJob = null
+                teacherWeekSeq++
+                updateAcademic {
+                    it.copy(
+                        loading = it.loading - "teacher_week",
+                        selectedTeacher = teacher.copy(code = cleanCode),
+                        teacherTermCode = targetTerm,
+                        teacherWeekNumber = targetWeek,
+                        teacherMaxWeek = cached.maxWeek.coerceAtLeast(1),
+                        teacherWeek = cached,
+                        teacherWeekError = null,
+                    )
+                }
+                return
+            }
+        }
+
+        val gen = authGeneration
+        val seq = ++teacherWeekSeq
+        teacherWeekJob?.cancel()
+        updateAcademic {
+            it.copy(
+                loading = it.loading + "teacher_week",
+                selectedTeacher = teacher.copy(code = cleanCode),
+                teacherTermCode = targetTerm,
+                teacherWeekNumber = targetWeek,
+                teacherWeek = if (sameTeacherAndTerm && it.teacherWeekNumber == targetWeek) it.teacherWeek else null,
+                teacherWeekError = null,
+            )
+        }
+        teacherWeekJob = launchTracked {
+            try {
+                val periods = xqe.periodTimes
+                val rawWeek = withRelogin(gen) { activeSession ->
+                    xqeRemote.teacherWeekTimetable(activeSession, cleanCode, targetTerm, targetWeek, periods)
+                }
+                if (!isSameAuth(gen, session) || teacherWeekSeq != seq) return@launchTracked
+                val resolved = SluBellSchedule.applyToWeek(
+                    week = rawWeek,
+                    customRooms = emptyMap(),
+                    fallbackPeriods = periods,
+                    customTimes = emptyMap(),
+                )
+                updateAcademic { state ->
+                    val baseCache = if (force) state.teacherWeekCache - cacheKey else state.teacherWeekCache
+                    state.copy(
+                        loading = state.loading - "teacher_week",
+                        selectedTeacher = teacher.copy(code = cleanCode),
+                        teacherTermCode = targetTerm,
+                        teacherWeekNumber = targetWeek,
+                        teacherMaxWeek = resolved.maxWeek.coerceAtLeast(1),
+                        teacherWeek = resolved,
+                        teacherWeekCache = baseCache + (cacheKey to resolved),
+                        teacherWeekError = null,
+                    )
+                }
+            } catch (e: Throwable) {
+                if (e is CancellationException) throw e
+                if (!isSameAuth(gen, session) || teacherWeekSeq != seq) return@launchTracked
+                if (host.isSessionExpired(e)) {
+                    expireSession()
+                    host.emitMessage("喜鹊儿登录已过期，请重新绑定")
+                } else {
+                    updateAcademic {
+                        it.copy(
+                            loading = it.loading - "teacher_week",
+                            teacherWeekError = e.userMessage("教师课表加载失败"),
+                        )
+                    }
+                }
+            } finally {
+                if (authGeneration == gen && teacherWeekSeq == seq) {
+                    updateAcademic { it.copy(loading = it.loading - "teacher_week") }
+                }
+            }
+        }
+    }
+
+    fun selectTeacherWeek(week: Int) {
+        val teacher = host.state.xqe.academic.selectedTeacher ?: return
+        val maxW = host.state.xqe.academic.teacherMaxWeek.coerceAtLeast(1)
+        openTeacherTimetable(teacher = teacher, week = week.coerceIn(1, maxW), force = false)
+    }
+
+    fun selectTeacherTerm(termCode: String) {
+        val clean = termCode.trim()
+        if (clean.isBlank()) return
+        val academic = host.state.xqe.academic
+        val teacher = academic.selectedTeacher
+        if (teacher != null) {
+            val isCurrent = host.state.xqe.terms.firstOrNull { it.code == clean }?.isCurrent == true
+            val targetWeek = if (isCurrent) host.state.xqe.currentWeek else 1
+            openTeacherTimetable(teacher = teacher, termCode = clean, week = targetWeek, force = false)
+        } else {
+            updateAcademic { it.copy(teacherTermCode = clean) }
+            if (academic.teacherSearchQuery.isNotBlank()) {
+                searchTeachersAndCourses(academic.teacherSearchQuery, page = 1)
+            }
+        }
+    }
+
+    fun clearSelectedTeacher() {
+        teacherWeekJob?.cancel()
+        teacherWeekJob = null
+        teacherWeekSeq++
+        updateAcademic {
+            it.copy(
+                loading = it.loading - "teacher_week",
+                selectedTeacher = null,
+                teacherWeek = null,
+                teacherWeekError = null,
+            )
+        }
+    }
+
+    private data class XqeFreeRoomsLoadResult(
+        val buildings: List<com.slu.campus.online.XqeClassroomBuilding>,
+        val buildingCode: String?,
+        val matrix: com.slu.campus.online.XqeBuildingFreeRoomsResult?,
+        val fallbackRooms: List<com.slu.campus.online.XqeFreeClassroom>?,
+    )
+
+    private data class XqeGradeLoadResult(
+        val terms: List<XqeTerm>,
+        val selectedTermCode: String?,
+        val summary: com.slu.campus.online.XqeGradeSummary?,
+        val levelExams: List<com.slu.campus.online.XqeLevelExamItem>?,
+        val levelError: String?,
+    )
 
     private data class XqeRefreshResult(
         val terms: List<XqeTerm>,

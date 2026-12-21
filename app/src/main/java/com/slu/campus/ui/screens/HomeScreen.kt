@@ -20,12 +20,14 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.MenuBook
 import androidx.compose.material.icons.rounded.AccountBalanceWallet
 import androidx.compose.material.icons.rounded.CalendarMonth
 import androidx.compose.material.icons.rounded.ChevronRight
 import androidx.compose.material.icons.rounded.LocalShipping
 import androidx.compose.material.icons.rounded.LocationOn
 import androidx.compose.material.icons.rounded.QrCodeScanner
+import androidx.compose.material.icons.rounded.School
 import androidx.compose.material.icons.rounded.ShoppingCart
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
@@ -80,6 +82,7 @@ import com.slu.campus.ui.components.YktSummaryCard
 import com.slu.campus.ui.components.pressScale
 import com.slu.campus.ui.lifeCategoryAccent
 import com.slu.campus.ui.lifeCategoryIcon
+import com.slu.campus.ui.theme.LocalAppearanceConfig
 import com.slu.campus.ui.theme.accentColors
 import com.slu.campus.ui.theme.heroBlueGradient
 import java.time.LocalDate
@@ -113,7 +116,7 @@ fun HomeScreen(
         xqe.week.week == xqe.currentWeek && xqe.selectedWeek == xqe.currentWeek &&
         xqe.selectedTerm?.code == currentTerm?.code
     val todayCourses: List<XqeCourse>? = if (currentWeekLoaded) {
-        xqe.week?.coursesFor(todayWeekday)?.let(com.slu.campus.domain.SluBellSchedule::sortByEffectiveStartTime)
+        xqe.week.coursesFor(todayWeekday).let(com.slu.campus.domain.SluBellSchedule::sortByEffectiveStartTime)
     } else {
         null
     }
@@ -167,12 +170,18 @@ fun HomeScreen(
             contentPadding = PaddingValues(bottom = 28.dp),
         ) {
             item {
+                val schoolHint = xqe.session?.schoolName?.takeIf { it.isNotBlank() }
+                    ?: state.secondClassroom.session?.schoolName?.takeIf { it.isNotBlank() }
+                    ?: state.ykt.session?.schoolName?.takeIf { it.isNotBlank() }
+                    ?: qzxy.schoolName?.takeIf { it.isNotBlank() }
+                val classHint = state.secondClassroom.session?.className?.takeIf { it.isNotBlank() }
+                    ?: xqe.session?.className?.takeIf { it.isNotBlank() }
                 HomeHeader(
                     displayName = displayName,
                     today = today,
                     nowHour = now.hour,
-                    schoolHint = qzxy.schoolName?.takeIf { it.isNotBlank() }
-                        ?: xqe.session?.schoolName?.takeIf { it.isNotBlank() },
+                    schoolHint = schoolHint,
+                    classHint = classHint,
                     showScan = qzxy.isLoggedIn,
                     onScan = scanQr,
                     onOpenProfile = { viewModel.selectTab(MainTab.PROFILE) },
@@ -209,6 +218,24 @@ fun HomeScreen(
                     onSearch = { viewModel.openDetail(DetailRoute.LibrarySearch) },
                     onLogin = { viewModel.openDetail(DetailRoute.LibraryLogin) },
                     onRetry = { viewModel.loadLibraryLoans(force = true, announce = true) },
+                    modifier = Modifier.padding(horizontal = PagePadding).padding(top = 12.dp),
+                )
+            }
+            item {
+                SecondClassroomHomeCard(
+                    state = state,
+                    onOpenSecondClassroom = {
+                        if (state.secondClassroom.isLoggedIn) viewModel.openDetail(DetailRoute.SecondClassroom)
+                        else viewModel.openDetail(DetailRoute.SecondClassroomLogin)
+                    },
+                    onOpenEvaluate = {
+                        if (state.secondClassroom.isLoggedIn) viewModel.openDetail(DetailRoute.SecondClassroomEvaluate)
+                        else viewModel.openDetail(DetailRoute.SecondClassroomLogin)
+                    },
+                    onOpenAcademic = {
+                        if (state.xqe.isBound) viewModel.openDetail(DetailRoute.XqeAcademic())
+                        else viewModel.openDetail(DetailRoute.BindXiqueer)
+                    },
                     modifier = Modifier.padding(horizontal = PagePadding).padding(top = 12.dp),
                 )
             }
@@ -663,13 +690,21 @@ private fun HomeHeader(
     today: LocalDate,
     nowHour: Int,
     schoolHint: String?,
+    classHint: String?,
     showScan: Boolean,
     onScan: () -> Unit,
     onOpenProfile: () -> Unit,
 ) {
     val colors = MaterialTheme.colorScheme
+    val appearance = LocalAppearanceConfig.current
+    val hasPhoto = appearance.globalBgImagePath != null
     val scanInteraction = remember { MutableInteractionSource() }
     val avatarInteraction = remember { MutableInteractionSource() }
+    val subtitle = listOfNotNull(
+        "${today.monthValue}月${today.dayOfMonth}日 ${weekdayLabel(today.dayOfWeek.value)}",
+        schoolHint?.takeIf { it.isNotBlank() },
+        classHint?.takeIf { it.isNotBlank() },
+    ).joinToString(" · ")
     Row(
         modifier = Modifier
             .fillMaxWidth()
@@ -687,11 +722,10 @@ private fun HomeHeader(
             )
             Spacer(modifier = Modifier.height(3.dp))
             Text(
-                text = "${today.monthValue}月${today.dayOfMonth}日 ${weekdayLabel(today.dayOfWeek.value)}" +
-                    (if (!schoolHint.isNullOrBlank()) " · $schoolHint" else ""),
+                text = subtitle,
                 style = MaterialTheme.typography.bodySmall,
                 color = colors.onSurfaceVariant,
-                maxLines = 1,
+                maxLines = 2,
                 overflow = TextOverflow.Ellipsis,
             )
         }
@@ -700,8 +734,8 @@ private fun HomeHeader(
                 onClick = onScan,
                 modifier = Modifier.size(40.dp).pressScale(scanInteraction, pressedScale = 0.94f),
                 shape = CircleShape,
-                color = colors.surface,
-                border = BorderStroke(1.dp, colors.outlineVariant.copy(alpha = 0.78f)),
+                color = if (hasPhoto) colors.surface.copy(alpha = 0.78f) else colors.surface,
+                border = BorderStroke(1.dp, colors.outlineVariant.copy(alpha = if (hasPhoto) 0.58f else 0.78f)),
                 interactionSource = scanInteraction,
             ) {
                 Box(contentAlignment = Alignment.Center) {
@@ -1374,4 +1408,115 @@ fun courseAccent(course: XqeCourse): Accent {
         Accent.CYAN,
     )
     return palette[(course.name.hashCode() and 0x7fffffff) % palette.size]
+}
+
+@Composable
+private fun SecondClassroomHomeCard(
+    state: CampusUiState,
+    onOpenSecondClassroom: () -> Unit,
+    onOpenEvaluate: () -> Unit,
+    onOpenAcademic: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val colors = MaterialTheme.colorScheme
+    val sc = state.secondClassroom
+    val xqe = state.xqe
+    val achievement = sc.achievement
+    val unit = sc.scoreUnit
+    val totalVal = achievement?.totalValue
+    val tagsWithReq = achievement?.tags.orEmpty().filter { (it.minHours ?: 0.0) > 0.0 }
+    val metCount = tagsWithReq.count { it.userValue >= (it.minHours ?: 0.0) }
+
+    CampusCard(modifier = modifier) {
+        Column(modifier = Modifier.fillMaxWidth()) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clickable(onClick = onOpenSecondClassroom)
+                    .padding(start = 16.dp, end = 10.dp, top = 12.dp, bottom = 10.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                AccentIconBox(
+                    icon = Icons.Rounded.School,
+                    accent = Accent.ORANGE,
+                    size = 40.dp,
+                    iconSize = 20.dp,
+                )
+                Spacer(modifier = Modifier.width(12.dp))
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = "第二课堂",
+                        style = MaterialTheme.typography.titleMedium,
+                        color = colors.onSurface,
+                        fontWeight = FontWeight.SemiBold,
+                    )
+                    Spacer(modifier = Modifier.height(2.dp))
+                    Text(
+                        text = when {
+                            sc.isLoggedIn && totalVal != null -> buildString {
+                                append("总成绩 ${com.slu.campus.online.formatSecondClassroomTotalScore(totalVal)} $unit")
+                                sc.selfRank?.rank?.let { append(" · 第 $it 名") }
+                                if (tagsWithReq.isNotEmpty()) append(" · 达标 $metCount/${tagsWithReq.size}")
+                            }
+                            sc.isLoggedIn -> "查看二课总成绩、维度进度与活动"
+                            sc.sessionExpired -> "登录已失效，点击重新登录"
+                            else -> "登录后查看二课总成绩、排名与综合测评"
+                        },
+                        style = MaterialTheme.typography.bodySmall.copy(fontFeatureSettings = "tnum"),
+                        color = colors.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+                if (sc.isLoggedIn) {
+                    TextButton(
+                        onClick = onOpenEvaluate,
+                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
+                    ) {
+                        Text("综测", style = MaterialTheme.typography.labelMedium)
+                    }
+                } else {
+                    Icon(
+                        imageVector = Icons.Rounded.ChevronRight,
+                        contentDescription = null,
+                        tint = colors.onSurfaceVariant.copy(alpha = 0.65f),
+                        modifier = Modifier.size(18.dp),
+                    )
+                }
+            }
+            HorizontalDivider(
+                modifier = Modifier.padding(horizontal = 16.dp),
+                color = colors.outlineVariant.copy(alpha = 0.65f),
+            )
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clickable(onClick = onOpenAcademic)
+                    .padding(horizontal = 16.dp, vertical = 10.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Icon(
+                    imageVector = Icons.AutoMirrored.Rounded.MenuBook,
+                    contentDescription = null,
+                    tint = colors.primary,
+                    modifier = Modifier.size(18.dp),
+                )
+                Spacer(modifier = Modifier.width(8.dp))
+                Text(
+                    text = if (xqe.isBound) "学业与考务 · 培养方案 / 成绩 / 考试" else "绑定喜鹊儿后查看培养方案、成绩与考试",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = colors.onSurfaceVariant,
+                    modifier = Modifier.weight(1f),
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                Icon(
+                    imageVector = Icons.Rounded.ChevronRight,
+                    contentDescription = null,
+                    tint = colors.onSurfaceVariant.copy(alpha = 0.65f),
+                    modifier = Modifier.size(16.dp),
+                )
+            }
+        }
+    }
 }

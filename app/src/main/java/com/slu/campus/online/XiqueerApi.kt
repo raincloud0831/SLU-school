@@ -21,6 +21,53 @@ interface XqeRemote {
 
     /** Returns a newer cache md5 learned from an errcode=-3 response, if the remote refreshed it. */
     fun refreshedCacheMd5(session: XqeSession): String? = null
+
+    /** Available historical terms for grade inquiry (`action=getStucj&step=xnxq`). */
+    suspend fun gradeTerms(session: XqeSession): List<XqeTerm> = emptyList()
+
+    /** Term grades (`action=getStucj&step=detail&flag=0|1&xnxq=<term>`). */
+    suspend fun grades(
+        session: XqeSession,
+        termCode: String,
+        flag: XqeGradeFlag = XqeGradeFlag.RAW,
+    ): XqeGradeSummary = XqeGradeSummary(termCode, flag, emptyList(), null, 0, 0, 0, null)
+
+    /** Exam rounds (`action=oriKsap&step=list&xnxq=<term>`). Returned `termCode` may differ from requested term. */
+    suspend fun examRounds(session: XqeSession, termCode: String): List<XqeExamRound> = emptyList()
+
+    /** Exam schedule detail (`action=oriKsap&step=detail&xnxq=<listTermCode>&kslc=<roundCode>`). */
+    suspend fun examDetail(
+        session: XqeSession,
+        termCode: String,
+        roundCode: String,
+    ): List<XqeExamItem> = emptyList()
+
+    /** Teaching building directory for live free-room inquiry (`action=oriKxjs&step=jxl&flag=1`). */
+    suspend fun freeRoomBuildings(session: XqeSession): List<XqeClassroomBuilding> = emptyList()
+
+    /** Per-day, per-building 12-period room status matrix (`action=oriKxjs&step=detail&rq=YYYY-MM-DD&jxl=<dm>`). */
+    suspend fun buildingFreeRooms(
+        session: XqeSession,
+        date: String,
+        buildingCode: String,
+    ): XqeBuildingFreeRoomsResult = XqeBuildingFreeRoomsResult(date = date, buildingCode = buildingCode)
+
+    /** Whole-school teacher / course search (`action=oriCk&step=kc`, 10 items per page). */
+    suspend fun searchCoursesAndTeachers(
+        session: XqeSession,
+        termCode: String,
+        keyword: String,
+        page: Int = 1,
+    ): List<XqeCourseSearchItem> = emptyList()
+
+    /** Weekly timetable of a specific teacher (`action=getKb&step=kbdetail_bz` with `usertype=TEA` and teacher `userId`). */
+    suspend fun teacherWeekTimetable(
+        session: XqeSession,
+        teacherCode: String,
+        termCode: String,
+        week: Int,
+        periods: Map<Int, XqePeriodTime> = emptyMap(),
+    ): XqeWeek = XqeWeek(termCode = termCode, week = week, firstMonday = null, maxWeek = 20, days = emptyMap())
 }
 
 /**
@@ -182,6 +229,10 @@ class XiqueerApi(
                     token = token,
                     name = json.stringOrNull("xm").orEmpty(),
                     cacheMd5 = cacheMd5,
+                    serviceUrl = json.stringOrNull("serviceUrl").orEmpty(),
+                    className = json.stringOrNull("bjmc")
+                        ?: json.stringOrNull("xzbmc")
+                        ?: json.stringOrNull("className").orEmpty(),
                 )
             }
             lastMessage = json.stringOrNull("msg") ?: json.stringOrNull("memo") ?: "登录失败"
@@ -289,9 +340,176 @@ class XiqueerApi(
         return parseXqeWeek(json, termCode, week, periods.ifEmpty { DEFAULT_XQE_PERIODS })
     }
 
+    override suspend fun gradeTerms(session: XqeSession): List<XqeTerm> {
+        val raw = authedRaw(
+            session,
+            listOf(
+                "action" to "getStucj",
+                "step" to "xnxq",
+                "userId" to session.userId,
+                "usertype" to session.userType,
+            ),
+        )
+        return parseXqeTerms(getSigned(raw, session))
+    }
+
+    override suspend fun grades(
+        session: XqeSession,
+        termCode: String,
+        flag: XqeGradeFlag,
+    ): XqeGradeSummary {
+        val raw = authedRaw(
+            session,
+            listOf(
+                "flag" to flag.value,
+                "xnxq" to termCode,
+                "action" to "getStucj",
+                "usertype" to session.userType,
+                "step" to "detail",
+                "userId" to session.userId,
+                "sfid" to session.userId,
+                "uuid" to session.uuid,
+            ),
+        )
+        return parseXqeGrades(getSigned(raw, session), termCode = termCode, flag = flag)
+    }
+
+    override suspend fun examRounds(session: XqeSession, termCode: String): List<XqeExamRound> {
+        val raw = authedRaw(
+            session,
+            listOf(
+                "xnxq" to termCode,
+                "action" to "oriKsap",
+                "step" to "list",
+                "userId" to session.userId,
+                "usertype" to session.userType,
+            ),
+        )
+        return parseXqeExamRounds(getSigned(raw, session))
+    }
+
+    override suspend fun examDetail(
+        session: XqeSession,
+        termCode: String,
+        roundCode: String,
+    ): List<XqeExamItem> {
+        val raw = authedRaw(
+            session,
+            listOf(
+                "xnxq" to termCode,
+                "kslc" to roundCode,
+                "action" to "oriKsap",
+                "step" to "detail",
+                "userId" to session.userId,
+                "usertype" to session.userType,
+            ),
+        )
+        return parseXqeExams(getSigned(raw, session))
+    }
+
+    override suspend fun freeRoomBuildings(session: XqeSession): List<XqeClassroomBuilding> {
+        val raw = authedRaw(
+            session,
+            listOf(
+                "action" to "oriKxjs",
+                "step" to "jxl",
+                "flag" to "1",
+                "userId" to session.userId,
+                "usertype" to session.userType,
+            ),
+        )
+        return parseXqeClassroomBuildings(getSigned(raw, session))
+    }
+
+    override suspend fun buildingFreeRooms(
+        session: XqeSession,
+        date: String,
+        buildingCode: String,
+    ): XqeBuildingFreeRoomsResult {
+        val cleanDate = date.trim()
+        val cleanBuilding = buildingCode.trim()
+        val raw = authedRaw(
+            session,
+            listOf(
+                "action" to "oriKxjs",
+                "step" to "detail",
+                "rq" to cleanDate,
+                "jxl" to cleanBuilding,
+                "userId" to session.userId,
+                "usertype" to session.userType,
+            ),
+        )
+        return parseXqeBuildingFreeRooms(
+            json = getSigned(raw, session),
+            date = cleanDate,
+            buildingCode = cleanBuilding,
+        )
+    }
+
+    override suspend fun searchCoursesAndTeachers(
+        session: XqeSession,
+        termCode: String,
+        keyword: String,
+        page: Int,
+    ): List<XqeCourseSearchItem> {
+        val cleanTerm = termCode.trim()
+        val xn = cleanTerm.take(4)
+        val xq = cleanTerm.drop(4).ifBlank { "0" }
+        val escaped = XiqueerCrypto.jsEscape(keyword.trim())
+        val raw = authedRaw(
+            session,
+            listOf(
+                "action" to "oriCk",
+                "step" to "kc",
+                "xnxq" to cleanTerm,
+                "xn" to xn,
+                "xq" to xq,
+                "cs" to escaped,
+                "cxnr" to escaped,
+                "page" to page.coerceAtLeast(1).toString(),
+                "userId" to session.userId,
+                "usertype" to session.userType,
+            ),
+        )
+        return parseXqeCourseSearch(getSigned(raw, session))
+    }
+
+    override suspend fun teacherWeekTimetable(
+        session: XqeSession,
+        teacherCode: String,
+        termCode: String,
+        week: Int,
+        periods: Map<Int, XqePeriodTime>,
+    ): XqeWeek {
+        val cleanTeacher = teacherCode.trim()
+        val schoolPrefix = session.schoolCode.trim()
+            .ifBlank { session.userId.substringBefore('_').trim() }
+        val teacherUserId = if (cleanTeacher.contains('_') || schoolPrefix.isBlank()) {
+            cleanTeacher
+        } else {
+            "${schoolPrefix}_$cleanTeacher"
+        }
+        val raw = authedRaw(
+            session,
+            listOf(
+                "usertype" to "TEA",
+                "action" to "getKb",
+                "step" to "kbdetail_bz",
+                "bjdm" to "",
+                "jsdm" to "",
+                "xnxq" to termCode.trim(),
+                "week" to week.coerceAtLeast(1).toString(),
+                "userId" to teacherUserId,
+                "channel" to "jrkb",
+            ),
+        )
+        val json = getSigned(raw, session)
+        return parseXqeWeek(json, termCode.trim(), week.coerceAtLeast(1), periods.ifEmpty { DEFAULT_XQE_PERIODS })
+    }
+
     companion object {
         const val APP_VERSION = "2.6.452"
         const val DEFAULT_GATEWAY = "https://api.xiqueer.com/manager/wap/wapController.jsp"
-        private val VERSION_CANDIDATES = listOf("2.6.452", "2.6.500", "2.6.600", "2.7.0")
+        private val VERSION_CANDIDATES = listOf("2.6.452", "2.6.500", "2.6.600", "2.7.0", "2.6.455", "2.6.459")
     }
 }

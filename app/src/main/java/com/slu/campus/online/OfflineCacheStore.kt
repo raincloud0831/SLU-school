@@ -617,7 +617,9 @@ class OfflineCacheStore(context: Context) {
                                         .put("endTime", c.endTime)
                                         .put("weeksText", c.weeksText)
                                         .put("teachingClass", c.teachingClass)
-                                        .put("courseCode", c.courseCode),
+                                        .put("courseCode", c.courseCode)
+                                        .put("teacherCode", c.teacherCode)
+                                        .put("studentCount", c.studentCount),
                                 )
                             }
                         },
@@ -645,6 +647,8 @@ class OfflineCacheStore(context: Context) {
                         weeksText = c.string("weeksText"),
                         teachingClass = c.string("teachingClass"),
                         courseCode = c.string("courseCode"),
+                        teacherCode = c.string("teacherCode"),
+                        studentCount = c.string("studentCount"),
                     )
                 }
                 put(day, list)

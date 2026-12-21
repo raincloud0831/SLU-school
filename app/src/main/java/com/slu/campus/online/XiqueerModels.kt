@@ -25,6 +25,8 @@ data class XqeSession(
     val token: String,
     val name: String,
     val cacheMd5: String = "",
+    val serviceUrl: String = "",
+    val className: String = "",
 )
 
 private val TERM_YEAR_REGEX = Regex("""(\d{4})\D+(\d{4})""")
@@ -77,6 +79,8 @@ data class XqeCourse(
     val weeksText: String,
     val teachingClass: String,
     val courseCode: String,
+    val teacherCode: String = "",
+    val studentCount: String = "",
 ) {
     val timeRange: String get() = if (startTime.isNotBlank() && endTime.isNotBlank()) "$startTime–$endTime" else "时间以学校作息为准"
     val sectionLabel: String get() = if (sectionsText.isBlank()) "—" else "${sectionsText}节"
@@ -256,6 +260,8 @@ private fun parseXqeCourse(
     val weeksText = listOf(weeks, parity).filter { it.isNotBlank() }.distinct().joinToString(" · ")
     val teachingClass = item.stringOrNull("skbjmc") ?: item.stringOrNull("skbj").orEmpty()
     val courseCode = item.stringOrNull("kcdm").orEmpty()
+    val teacherCode = item.stringOrNull("jsdm").orEmpty()
+    val studentCount = item.stringOrNull("rs").orEmpty()
     return XqeCourse(
         id = "$weekday-$index-$courseCode-${startPeriod.section}-${item.stringOrNull("skbj").orEmpty()}",
         weekday = weekday,
@@ -270,6 +276,8 @@ private fun parseXqeCourse(
         weeksText = weeksText,
         teachingClass = teachingClass,
         courseCode = courseCode,
+        teacherCode = teacherCode,
+        studentCount = studentCount,
     )
 }
 

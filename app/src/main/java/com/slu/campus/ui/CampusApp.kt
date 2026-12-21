@@ -41,6 +41,7 @@ import androidx.lifecycle.viewmodel.compose.viewModel
 import com.slu.campus.data.MainTab
 import com.slu.campus.data.AppearanceConfig
 import com.slu.campus.data.ThemeMode
+import com.slu.campus.ui.components.AppUpdateDialog
 import com.slu.campus.ui.components.CampusBottomBar
 import com.slu.campus.ui.components.CampusBackdropSurface
 import com.slu.campus.ui.components.CampusMotion
@@ -49,6 +50,7 @@ import com.slu.campus.ui.screens.LifeScreen
 import com.slu.campus.ui.screens.ProfileScreen
 import com.slu.campus.ui.screens.TimetableScreen
 import com.slu.campus.ui.theme.SLUCampusTheme
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
 
@@ -107,6 +109,10 @@ private fun CampusAppShell(
             viewModel.messages.collect { message ->
                 snackbarHostState.showSnackbar(message)
             }
+        }
+        LaunchedEffect(viewModel) {
+            delay(2500L)
+            viewModel.checkForAppUpdate(manual = false)
         }
         LaunchedEffect(pendingNavTarget) {
             if (!pendingNavTarget.isNullOrBlank()) {
@@ -167,6 +173,17 @@ private fun CampusAppShell(
                 } else {
                     MainScaffold(state = state, viewModel = viewModel)
                 }
+            }
+
+            if (state.appUpdate.dialogVisible && state.appUpdate.info != null) {
+                AppUpdateDialog(
+                    state = state.appUpdate,
+                    onDismiss = viewModel::dismissUpdateDialog,
+                    onIgnoreVersion = viewModel::ignoreCurrentUpdateVersion,
+                    onDownloadAndInstall = viewModel::downloadAndInstallUpdate,
+                    onCancelDownload = viewModel::cancelUpdateDownload,
+                    onOpenUrl = viewModel::openUpdateExternalUrl,
+                )
             }
 
             SnackbarHost(

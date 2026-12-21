@@ -4,6 +4,11 @@ import com.slu.campus.data.MainTab
 import com.slu.campus.data.AppearanceConfig
 import com.slu.campus.data.ReminderSettings
 import com.slu.campus.data.ThemeMode
+import com.slu.campus.online.AppUpdateInfo
+import com.slu.campus.online.EvaluateApplyDetail
+import com.slu.campus.online.EvaluateProjectDetail
+import com.slu.campus.online.EvaluateProjectItem
+import com.slu.campus.online.EvaluateRequestRecord
 import com.slu.campus.online.LifeCategory
 import com.slu.campus.online.HairdryerOrder
 import com.slu.campus.online.LibraryBookDetail
@@ -20,13 +25,61 @@ import com.slu.campus.online.QzxyWallet
 import com.slu.campus.online.QzxyCampusCardInfo
 import com.slu.campus.online.QzxyRechargeChannel
 import com.slu.campus.online.QzxyRechargePackage
+import com.slu.campus.online.SecondClassroomAcademicYear
+import com.slu.campus.online.SecondClassroomAchievementDetail
+import com.slu.campus.online.SecondClassroomActivity
+import com.slu.campus.online.SecondClassroomActivityDetail
+import com.slu.campus.online.SecondClassroomAnnouncement
+import com.slu.campus.online.SecondClassroomAssignRecord
+import com.slu.campus.online.SecondClassroomBanner
+import com.slu.campus.online.SecondClassroomClassifyScore
+import com.slu.campus.online.SecondClassroomClockTask
+import com.slu.campus.online.SecondClassroomCreditRecord
+import com.slu.campus.online.SecondClassroomCreditSummary
+import com.slu.campus.online.SecondClassroomDeclareDetail
+import com.slu.campus.online.SecondClassroomDeclareProject
+import com.slu.campus.online.SecondClassroomDynamicPost
+import com.slu.campus.online.SecondClassroomExamItem
+import com.slu.campus.online.SecondClassroomFaqItem
+import com.slu.campus.online.SecondClassroomFilterOption
+import com.slu.campus.online.SecondClassroomModuleFlags
+import com.slu.campus.online.SecondClassroomModules
+import com.slu.campus.online.SecondClassroomNoticeItem
+import com.slu.campus.online.SecondClassroomOrgDetail
+import com.slu.campus.online.SecondClassroomOrgItem
+import com.slu.campus.online.SecondClassroomOrgNature
+import com.slu.campus.online.SecondClassroomPlatformConfig
+import com.slu.campus.online.SecondClassroomRankItem
+import com.slu.campus.online.SecondClassroomReportPop
+import com.slu.campus.online.SecondClassroomRewardPenalty
+import com.slu.campus.online.SecondClassroomSelfRank
+import com.slu.campus.online.SecondClassroomSession
+import com.slu.campus.online.SecondClassroomSiteApply
+import com.slu.campus.online.SecondClassroomSiteItem
+import com.slu.campus.online.SecondClassroomSpecialItem
+import com.slu.campus.online.SecondClassroomTermScore
+import com.slu.campus.online.SecondClassroomTodoSummary
+import com.slu.campus.online.SecondClassroomWaysConvert
 import com.slu.campus.online.WasherLastOrder
 import com.slu.campus.online.WasherMode
 import com.slu.campus.online.WasherStatus
+import com.slu.campus.online.XqeBuildingFreeRoomsResult
+import com.slu.campus.online.XqeClassroomBuilding
+import com.slu.campus.online.XqeCourseSearchItem
+import com.slu.campus.online.XqeExamItem
+import com.slu.campus.online.XqeTeacherRef
+import com.slu.campus.online.XqeExamRound
+import com.slu.campus.online.XqeFreeClassroom
+import com.slu.campus.online.XqeGradeFlag
+import com.slu.campus.online.XqeGradeSummary
+import com.slu.campus.online.XqeJwBellPeriod
+import com.slu.campus.online.XqeLevelExamItem
 import com.slu.campus.online.XqePeriodTime
 import com.slu.campus.online.XqeSchool
+import com.slu.campus.online.XqeSchoolCalendar
 import com.slu.campus.online.XqeSession
 import com.slu.campus.online.XqeTerm
+import com.slu.campus.online.XqeTrainingPlan
 import com.slu.campus.online.XqeWeek
 import com.slu.campus.online.YktBalance
 import com.slu.campus.online.YktPayChannel
@@ -293,6 +346,8 @@ data class XqeUiState(
     val courseCustomRooms: Map<String, String> = emptyMap(),
     /** User-supplied start/end time overrides keyed by SluBellSchedule.courseRoomKey(); takes priority over building schedules. */
     val courseCustomTimes: Map<String, com.slu.campus.domain.CourseTimeOverride> = emptyMap(),
+    /** Read-only Xiqueer academic inquiry state (training plan, grades, exams, calendar, free rooms). */
+    val academic: XqeAcademicUiState = XqeAcademicUiState(),
 ) {
     val isBound: Boolean get() = session != null
 
@@ -310,6 +365,88 @@ data class XqeUiState(
     }
 }
 
+data class XqeAcademicUiState(
+    val loading: Set<String> = emptySet(),
+    // Training plan (pyfa/list - verified non-empty)
+    val trainingPlan: XqeTrainingPlan? = null,
+    val trainingPlanLoaded: Boolean = false,
+    val trainingPlanError: String? = null,
+    // Grades (getStucj + djkscj)
+    val gradeTerms: List<XqeTerm> = emptyList(),
+    val selectedGradeTermCode: String? = null,
+    val gradeFlag: XqeGradeFlag = XqeGradeFlag.RAW,
+    val gradeSummary: XqeGradeSummary? = null,
+    val gradesLoaded: Boolean = false,
+    val gradesError: String? = null,
+    val levelExams: List<XqeLevelExamItem> = emptyList(),
+    val levelExamsLoaded: Boolean = false,
+    val levelExamsError: String? = null,
+    // Exams (oriKsap)
+    val examRounds: List<XqeExamRound> = emptyList(),
+    val selectedExamRound: XqeExamRound? = null,
+    val exams: List<XqeExamItem> = emptyList(),
+    val examsLoaded: Boolean = false,
+    val examsError: String? = null,
+    // School calendar & bell schedule (xlcx + zxsj)
+    val calendar: XqeSchoolCalendar? = null,
+    val calendarLoaded: Boolean = false,
+    val calendarError: String? = null,
+    val jwBellPeriods: List<XqeJwBellPeriod> = emptyList(),
+    val jwBellLoaded: Boolean = false,
+    // Live free classrooms (wapController.jsp: oriKxjs/jxl + oriKxjs/detail)
+    val freeRoomBuildings: List<XqeClassroomBuilding> = emptyList(),
+    val freeRoomBuildingsLoaded: Boolean = false,
+    val selectedFreeRoomBuildingCode: String? = null,
+    val selectedFreeRoomDate: String = LocalDate.now().toString(),
+    val buildingFreeRooms: XqeBuildingFreeRoomsResult? = null,
+    val freeRoomMatrixCache: Map<String, XqeBuildingFreeRoomsResult> = emptyMap(),
+    // Legacy jwApi snapshot fallback (kxjs/detail)
+    val freeClassrooms: List<XqeFreeClassroom> = emptyList(),
+    val freeClassroomsLoaded: Boolean = false,
+    val freeClassroomsError: String? = null,
+    // Teacher timetable & whole-school course search (oriCk/kc + getKb usertype=TEA)
+    val teacherSearchQuery: String = "",
+    val teacherSearchResults: List<XqeCourseSearchItem> = emptyList(),
+    val teacherSearchPage: Int = 1,
+    val teacherSearchHasMore: Boolean = false,
+    val teacherSearchLoaded: Boolean = false,
+    val teacherSearchError: String? = null,
+    val selectedTeacher: XqeTeacherRef? = null,
+    val teacherTermCode: String? = null,
+    val teacherWeekNumber: Int = 1,
+    val teacherMaxWeek: Int = 20,
+    val teacherWeek: XqeWeek? = null,
+    val teacherWeekCache: Map<String, XqeWeek> = emptyMap(),
+    val teacherWeekError: String? = null,
+) {
+    val trainingPlanLoading: Boolean get() = "pyfa" in loading
+    val gradesLoading: Boolean get() = "grades" in loading
+    val examsLoading: Boolean get() = "exams" in loading
+    val calendarLoading: Boolean get() = "calendar" in loading
+    val freeClassroomsLoading: Boolean get() = "kxjs" in loading
+    val teacherSearchLoading: Boolean get() = "teacher_search" in loading
+    val teacherWeekLoading: Boolean get() = "teacher_week" in loading
+
+    val selectedFreeRoomBuilding: XqeClassroomBuilding?
+        get() = freeRoomBuildings.firstOrNull { it.code == selectedFreeRoomBuildingCode }
+            ?: freeRoomBuildings.firstOrNull()
+}
+
+data class AppUpdateUiState(
+    val checking: Boolean = false,
+    val info: AppUpdateInfo? = null,
+    val error: String? = null,
+    val dialogVisible: Boolean = false,
+    val downloading: Boolean = false,
+    val downloadProgress: Float? = null,
+    val downloadedBytes: Long = 0L,
+    val totalBytes: Long = -1L,
+    val downloadedApkPath: String? = null,
+    val downloadError: String? = null,
+    val ignoredVersion: String = "",
+    val lastCheckedAtMs: Long? = null,
+)
+
 data class CampusUiState(
     val themeMode: ThemeMode = ThemeMode.SYSTEM,
     val tab: MainTab = MainTab.HOME,
@@ -321,6 +458,8 @@ data class CampusUiState(
     val monthlyBudgetYuan: Int? = null,
     val appearance: AppearanceConfig = AppearanceConfig(),
     val library: LibraryUiState = LibraryUiState(),
+    val secondClassroom: SecondClassroomUiState = SecondClassroomUiState(),
+    val appUpdate: AppUpdateUiState = AppUpdateUiState(),
 ) {
     val detail: DetailRoute? get() = detailStack.lastOrNull()
     val detailDepth: Int get() = detailStack.size
@@ -332,8 +471,187 @@ data class CampusUiState(
             "timetable" in xqe.loading ||
             "balance" in ykt.loading ||
             library.loansLoading ||
-            library.loggingIn
+            library.loggingIn ||
+            secondClassroom.homeLoading
 }
+
+/**
+ * Independent UI state for 安徽三联学院第二课堂 (win.9xueqi.com).
+ * Never shares sessions, tokens, or school IDs with Xiqueer/Qzxy/YKT/Library.
+ */
+data class SecondClassroomUiState(
+    val session: SecondClassroomSession? = null,
+    val lastAccount: String = "",
+    val loading: Set<String> = emptySet(),
+    val authError: String? = null,
+    val sessionExpired: Boolean = false,
+    val loginBannerUrl: String? = null,
+    // Home & dynamic modules
+    val modules: SecondClassroomModules = SecondClassroomModules(),
+    val platformConfig: SecondClassroomPlatformConfig = SecondClassroomPlatformConfig(),
+    val decimalRaw: String = "",
+    val unreadNoticeCount: Int = 0,
+    val dynamicUnreadCount: Int = 0,
+    val banners: List<SecondClassroomBanner> = emptyList(),
+    val announcements: List<SecondClassroomAnnouncement> = emptyList(),
+    val reportPop: SecondClassroomReportPop = SecondClassroomReportPop(),
+    val waysConvert: List<SecondClassroomWaysConvert> = emptyList(),
+    val homeActivities: List<SecondClassroomActivity> = emptyList(),
+    val homeLoaded: Boolean = false,
+    val homePartialErrors: List<String> = emptyList(),
+    // Achievement & ranking
+    val achievement: SecondClassroomAchievementDetail? = null,
+    val rankList: List<SecondClassroomRankItem> = emptyList(),
+    val selfRank: SecondClassroomSelfRank? = null,
+    val classifyScores: List<SecondClassroomClassifyScore> = emptyList(),
+    val termScores: List<SecondClassroomTermScore> = emptyList(),
+    val achievementLoaded: Boolean = false,
+    val achievementError: String? = null,
+    // Personal read-only sections
+    val myActivities: List<SecondClassroomActivity> = emptyList(),
+    val myActivitiesTotal: Int = 0,
+    val myActivitiesLoaded: Boolean = false,
+    val myActivitiesError: String? = null,
+    val moduleFlags: SecondClassroomModuleFlags = SecondClassroomModuleFlags(),
+    val rewardsPenalties: List<SecondClassroomRewardPenalty> = emptyList(),
+    val rewardsLoaded: Boolean = false,
+    val rewardsError: String? = null,
+    val myExaminations: List<SecondClassroomExamItem> = emptyList(),
+    val homeExaminations: List<SecondClassroomExamItem> = emptyList(),
+    val examsLoaded: Boolean = false,
+    val examsError: String? = null,
+    val siteApplies: List<SecondClassroomSiteApply> = emptyList(),
+    val siteAppliesLoaded: Boolean = false,
+    val siteAppliesError: String? = null,
+    val joinedOrgs: List<SecondClassroomOrgItem> = emptyList(),
+    val createdOrgs: List<SecondClassroomOrgItem> = emptyList(),
+    val orgsLoaded: Boolean = false,
+    val orgsError: String? = null,
+    val creditSummary: SecondClassroomCreditSummary? = null,
+    val creditLoaded: Boolean = false,
+    val creditError: String? = null,
+    // M3: Comprehensive Evaluation (read-only + local draft validation)
+    val evaluateProjects: List<EvaluateProjectItem> = emptyList(),
+    val evaluateProjectsTotal: Int = 0,
+    val evaluateRequests: List<EvaluateRequestRecord> = emptyList(),
+    val evaluateRequestsTotal: Int = 0,
+    val evaluateSearch: String = "",
+    val evaluateLoaded: Boolean = false,
+    val evaluateError: String? = null,
+    val selectedEvaluateProjectId: Long? = null,
+    val selectedEvaluateDetail: EvaluateProjectDetail? = null,
+    val evaluateDetailError: String? = null,
+    val relateActivitySearchResults: List<SecondClassroomActivity> = emptyList(),
+    // Extended read-only modules (live-verified endpoints)
+    val extra: SecondClassroomExtraUiState = SecondClassroomExtraUiState(),
+) {
+    val isLoggedIn: Boolean get() = session != null
+    val scoreUnit: String get() = platformConfig.scoreUnit.ifBlank { achievement?.unit?.ifBlank { "学分" } ?: "学分" }
+    val authLoading: Boolean get() = "auth" in loading
+    val homeLoading: Boolean get() = "home" in loading
+    val achievementLoading: Boolean get() = "achievement" in loading
+    val myActivitiesLoading: Boolean get() = "my_activities" in loading
+    val rewardsLoading: Boolean get() = "rewards" in loading
+    val examsLoading: Boolean get() = "exams" in loading
+    val siteAppliesLoading: Boolean get() = "sites" in loading
+    val orgsLoading: Boolean get() = "orgs" in loading
+    val creditLoading: Boolean get() = "credit" in loading
+    val evaluateLoading: Boolean get() = "evaluate" in loading
+    val evaluateDetailLoading: Boolean get() = "evaluate_detail" in loading
+    val plazaLoading: Boolean get() = "plaza" in loading
+    val activityDetailLoading: Boolean get() = "activity_detail" in loading
+    val assignLoading: Boolean get() = "assign" in loading
+    val declareLoading: Boolean get() = "declare" in loading
+    val declareDetailLoading: Boolean get() = "declare_detail" in loading
+    val orgPlazaLoading: Boolean get() = "org_plaza" in loading
+    val orgDetailLoading: Boolean get() = "org_detail" in loading
+    val applyDetailLoading: Boolean get() = "apply_detail" in loading
+    val faqLoading: Boolean get() = "faq" in loading
+    val hubLoading: Boolean get() = "hub" in loading
+    val submitting: Boolean get() = "submit" in loading
+}
+
+data class SecondClassroomExtraUiState(
+    // Activity plaza & detail
+    val plazaFilters: List<SecondClassroomFilterOption> = emptyList(),
+    val plazaActivities: List<SecondClassroomActivity> = emptyList(),
+    val plazaTotal: Int = 0,
+    val plazaSearch: String = "",
+    val plazaClassifyId: Long = 0L,
+    val plazaLoaded: Boolean = false,
+    val plazaError: String? = null,
+    val selectedActivityId: Long? = null,
+    val selectedActivityDetail: SecondClassroomActivityDetail? = null,
+    val activityDetailError: String? = null,
+    // Assign credits (教务赋分)
+    val assignCategories: List<SecondClassroomFilterOption> = emptyList(),
+    val assignYears: List<SecondClassroomAcademicYear> = emptyList(),
+    val assignSelectedClassifyId: String = "",
+    val assignSelectedYearId: String = "",
+    val assignTotalScore: Double? = null,
+    val assignRecords: List<SecondClassroomAssignRecord> = emptyList(),
+    val assignLoaded: Boolean = false,
+    val assignError: String? = null,
+    // Award declarations (奖项申报)
+    val declareFilters: List<SecondClassroomFilterOption> = emptyList(),
+    val declareProjects: List<SecondClassroomDeclareProject> = emptyList(),
+    val declareProjectsTotal: Int = 0,
+    val declareRequests: List<EvaluateRequestRecord> = emptyList(),
+    val declareRequestsTotal: Int = 0,
+    val declareSearch: String = "",
+    val declareClassifyId: Long = 0L,
+    val declareLoaded: Boolean = false,
+    val declareError: String? = null,
+    val selectedDeclareDetail: SecondClassroomDeclareDetail? = null,
+    val declareDetailError: String? = null,
+    // Organization plaza & detail
+    val orgNatures: List<SecondClassroomOrgNature> = emptyList(),
+    val orgPlazaList: List<SecondClassroomOrgItem> = emptyList(),
+    val orgPlazaTotal: Int = 0,
+    val orgSearch: String = "",
+    val orgSelectedNature: Int = 0,
+    val orgPlazaLoaded: Boolean = false,
+    val orgPlazaError: String? = null,
+    val selectedOrgId: Long? = null,
+    val selectedOrgDetail: SecondClassroomOrgDetail? = null,
+    val orgDetailError: String? = null,
+    // Evaluate apply detail (audit flow)
+    val selectedApplyId: Long? = null,
+    val selectedApplyDetail: EvaluateApplyDetail? = null,
+    val applyDetailError: String? = null,
+    // Systempal FAQ
+    val faqCategories: List<SecondClassroomFilterOption> = emptyList(),
+    val faqItems: List<SecondClassroomFaqItem> = emptyList(),
+    val faqTotal: Int = 0,
+    val faqSearch: String = "",
+    val faqSelectedType: Int = 0,
+    val faqLoaded: Boolean = false,
+    val faqError: String? = null,
+    // Inbox (阅办/消息), Dynamic Square, Credit records, Clock, Sites, Special modules
+    val todoSummary: SecondClassroomTodoSummary = SecondClassroomTodoSummary(),
+    val notices: List<SecondClassroomNoticeItem> = emptyList(),
+    val inboxLoaded: Boolean = false,
+    val inboxError: String? = null,
+    val dynamicPosts: List<SecondClassroomDynamicPost> = emptyList(),
+    val dynamicTotal: Int = 0,
+    val dynamicLoaded: Boolean = false,
+    val dynamicError: String? = null,
+    val creditRecords: List<SecondClassroomCreditRecord> = emptyList(),
+    val creditRecordType: Int = 1,
+    val creditBlacklistRules: List<SecondClassroomFilterOption> = emptyList(),
+    val clockTasks: List<SecondClassroomClockTask> = emptyList(),
+    val clockLoaded: Boolean = false,
+    val clockError: String? = null,
+    val sites: List<SecondClassroomSiteItem> = emptyList(),
+    val sitesLoaded: Boolean = false,
+    val sitesError: String? = null,
+    val buildActivities: List<SecondClassroomActivity> = emptyList(),
+    val buildLoaded: Boolean = false,
+    val buildError: String? = null,
+    val specialItems: Map<SecondClassroomHubSection, List<SecondClassroomSpecialItem>> = emptyMap(),
+    val specialLoaded: Set<SecondClassroomHubSection> = emptySet(),
+    val specialErrors: Map<SecondClassroomHubSection, String> = emptyMap(),
+)
 
 data class LibraryUiState(
     val account: String = "",

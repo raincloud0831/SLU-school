@@ -16,8 +16,22 @@ import com.slu.campus.ui.screens.LibraryLoginScreen
 import com.slu.campus.ui.screens.LibraryScreen
 import com.slu.campus.ui.screens.LibrarySearchScreen
 import com.slu.campus.ui.screens.PersonalizationScreen
+import com.slu.campus.ui.screens.SecondClassroomActivityDetailScreen
+import com.slu.campus.ui.screens.SecondClassroomActivityPlazaScreen
+import com.slu.campus.ui.screens.SecondClassroomAssignScreen
+import com.slu.campus.ui.screens.SecondClassroomDeclareScreen
+import com.slu.campus.ui.screens.SecondClassroomEvaluateApplyDetailScreen
+import com.slu.campus.ui.screens.SecondClassroomEvaluateDetailScreen
+import com.slu.campus.ui.screens.SecondClassroomEvaluateScreen
+import com.slu.campus.ui.screens.SecondClassroomFaqScreen
+import com.slu.campus.ui.screens.SecondClassroomHubScreen
+import com.slu.campus.ui.screens.SecondClassroomLoginScreen
+import com.slu.campus.ui.screens.SecondClassroomOrgDetailScreen
+import com.slu.campus.ui.screens.SecondClassroomOrgPlazaScreen
+import com.slu.campus.ui.screens.SecondClassroomScreen
 import com.slu.campus.ui.screens.SpendingStatsScreen
 import com.slu.campus.ui.screens.WasherScreen
+import com.slu.campus.ui.screens.XqeAcademicScreen
 import com.slu.campus.ui.screens.YktScreen
 
 @Composable
@@ -50,5 +64,43 @@ fun DetailHost(
         DetailRoute.LibraryLogin -> LibraryLoginScreen(state = state, viewModel = viewModel)
         DetailRoute.LibrarySearch -> LibrarySearchScreen(state = state, viewModel = viewModel)
         is DetailRoute.LibraryBook -> LibraryBookScreen(route = detail, state = state, viewModel = viewModel)
+        DetailRoute.SecondClassroom -> SecondClassroomScreen(state = state, viewModel = viewModel)
+        DetailRoute.SecondClassroomLogin -> SecondClassroomLoginScreen(state = state, viewModel = viewModel)
+        DetailRoute.SecondClassroomEvaluate -> SecondClassroomEvaluateScreen(state = state, viewModel = viewModel)
+        is DetailRoute.SecondClassroomEvaluateDetail -> SecondClassroomEvaluateDetailScreen(
+            projectId = detail.projectId,
+            state = state,
+            viewModel = viewModel,
+        )
+        is DetailRoute.SecondClassroomEvaluateApplyDetail -> SecondClassroomEvaluateApplyDetailScreen(
+            applyId = detail.applyId,
+            state = state,
+            viewModel = viewModel,
+        )
+        DetailRoute.SecondClassroomActivityPlaza -> SecondClassroomActivityPlazaScreen(state = state, viewModel = viewModel)
+        is DetailRoute.SecondClassroomActivityDetail -> SecondClassroomActivityDetailScreen(
+            activityId = detail.activityId,
+            state = state,
+            viewModel = viewModel,
+        )
+        DetailRoute.SecondClassroomAssign -> SecondClassroomAssignScreen(state = state, viewModel = viewModel)
+        DetailRoute.SecondClassroomDeclare -> SecondClassroomDeclareScreen(state = state, viewModel = viewModel)
+        DetailRoute.SecondClassroomOrgPlaza -> SecondClassroomOrgPlazaScreen(state = state, viewModel = viewModel)
+        is DetailRoute.SecondClassroomOrgDetail -> SecondClassroomOrgDetailScreen(
+            orgId = detail.orgId,
+            state = state,
+            viewModel = viewModel,
+        )
+        DetailRoute.SecondClassroomFaq -> SecondClassroomFaqScreen(state = state, viewModel = viewModel)
+        is DetailRoute.SecondClassroomHub -> SecondClassroomHubScreen(
+            section = detail.section,
+            state = state,
+            viewModel = viewModel,
+        )
+        is DetailRoute.XqeAcademic -> XqeAcademicScreen(
+            initialSection = detail.initialSection,
+            state = state,
+            viewModel = viewModel,
+        )
     }
 }

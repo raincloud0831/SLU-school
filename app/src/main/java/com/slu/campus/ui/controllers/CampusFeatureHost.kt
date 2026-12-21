@@ -8,6 +8,7 @@ import com.slu.campus.online.OnlineStore
 import com.slu.campus.ui.CampusUiState
 import com.slu.campus.ui.DetailRoute
 import com.slu.campus.ui.QzxyUiState
+import com.slu.campus.ui.SecondClassroomUiState
 import com.slu.campus.ui.XqeUiState
 import com.slu.campus.ui.YktUiState
 import kotlinx.coroutines.CoroutineScope
@@ -26,6 +27,8 @@ internal interface CampusFeatureHost {
     fun updateQzxy(transform: (QzxyUiState) -> QzxyUiState) = updateState { it.copy(qzxy = transform(it.qzxy)) }
     fun updateXqe(transform: (XqeUiState) -> XqeUiState) = updateState { it.copy(xqe = transform(it.xqe)) }
     fun updateYkt(transform: (YktUiState) -> YktUiState) = updateState { it.copy(ykt = transform(it.ykt)) }
+    fun updateSecondClassroom(transform: (SecondClassroomUiState) -> SecondClassroomUiState) =
+        updateState { it.copy(secondClassroom = transform(it.secondClassroom)) }
 
     fun emitMessage(text: String)
     fun persistOnline()
