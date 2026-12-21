@@ -5,21 +5,33 @@ import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
 import android.os.Build
+import com.slu.campus.data.ClassReminderPlan
 import com.slu.campus.data.ReminderPlanner
 import com.slu.campus.data.ReminderSettings
 import com.slu.campus.online.XqePeriodTime
 import com.slu.campus.online.XqeWeek
 import org.json.JSONArray
 import org.json.JSONObject
+import java.time.Instant
 import java.time.LocalDate
+import java.time.ZoneId
 import java.time.ZonedDateTime
+import java.time.format.DateTimeFormatter
+
+data class ReminderScheduleSnapshot(
+    val upcomingClassCount: Int = 0,
+    val nextClassSummary: String? = null,
+    val activeDeviceSummary: String? = null,
+)
 
 /** AlarmManager-based local reminders (no server push). Alarms are best-effort and survive reboot via BootCompletedReceiver. */
 object ReminderScheduler {
     private const val PREFS = "slu_reminder_prefs"
     private const val KEY_CLASS_CODES = "class_codes"
     private const val KEY_CLASS_PLANS = "class_plans"
+    private const val KEY_DEVICE_PLANS = "device_plans"
     private const val KEY_LOW_BALANCE_LAST_DAY = "low_balance_last_day"
+    private val TIME_FMT: DateTimeFormatter = DateTimeFormatter.ofPattern("HH:mm")
 
     fun applyClassReminders(
         context: Context,
@@ -74,7 +86,7 @@ object ReminderScheduler {
                 val obj = array.optJSONObject(i) ?: continue
                 val triggerAt = obj.optLong("triggerAtMs", 0L)
                 if (triggerAt <= now) continue
-                val plan = com.slu.campus.data.ClassReminderPlan(
+                val plan = ClassReminderPlan(
                     requestCode = obj.optInt("requestCode", 0),
                     triggerAtMs = triggerAt,
                     courseName = obj.optString("courseName"),
@@ -100,11 +112,13 @@ object ReminderScheduler {
             val triggerAt = maxOf(endAtMs, System.currentTimeMillis() + 1_500L)
             val pending = devicePendingIntent(context, kind, modeName)
             scheduleAlarm(alarmManager, triggerAt, pending)
+            saveDevicePlan(context, kind, triggerAt, modeName)
         }
     }
 
     fun cancelDeviceReminder(context: Context, kind: DeviceKind) {
         runCatching {
+            removeDevicePlan(context, kind)
             val alarmManager = context.getSystemService(AlarmManager::class.java) ?: return
             val intent = Intent(context, DeviceReminderReceiver::class.java).setAction(DeviceReminderReceiver.ACTION_DEVICE_REMINDER)
             val pending = PendingIntent.getBroadcast(
@@ -116,6 +130,85 @@ object ReminderScheduler {
             alarmManager.cancel(pending)
             pending.cancel()
         }
+    }
+
+    /** Restores active washer / hairdryer finish alarms after a device reboot or app update. */
+    fun restoreDeviceAlarms(context: Context) {
+        runCatching {
+            val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+            val root = runCatching { JSONObject(prefs.getString(KEY_DEVICE_PLANS, "{}") ?: "{}") }
+                .getOrDefault(JSONObject())
+            val alarmManager = context.getSystemService(AlarmManager::class.java) ?: return
+            val now = System.currentTimeMillis()
+            var changed = false
+            val expiredKeys = mutableListOf<String>()
+            root.keys().forEach { key ->
+                val kind = DeviceKind.entries.firstOrNull { it.key == key }
+                val entry = root.optJSONObject(key)
+                val triggerAt = entry?.optLong("triggerAtMs", 0L) ?: 0L
+                val modeName = entry?.optString("modeName").orEmpty()
+                if (kind == null || triggerAt <= now) {
+                    expiredKeys += key
+                } else {
+                    scheduleAlarm(alarmManager, triggerAt, devicePendingIntent(context, kind, modeName))
+                }
+            }
+            expiredKeys.forEach {
+                root.remove(it)
+                changed = true
+            }
+            if (changed) {
+                prefs.edit().putString(KEY_DEVICE_PLANS, root.toString()).apply()
+            }
+        }
+    }
+
+    /** Clears a persisted device plan once its broadcast receiver fires. */
+    fun clearFiredDevicePlan(context: Context, kindKey: String) {
+        DeviceKind.entries.firstOrNull { it.key == kindKey }?.let { removeDevicePlan(context, it) }
+    }
+
+    /** Summarizes currently pending local class and device alarms for the Alerts UI. */
+    fun loadScheduleSnapshot(context: Context, nowMs: Long = System.currentTimeMillis()): ReminderScheduleSnapshot {
+        return runCatching {
+            val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+            val classArray = runCatching { JSONArray(prefs.getString(KEY_CLASS_PLANS, "[]")) }.getOrDefault(JSONArray())
+            var upcomingCount = 0
+            var earliestTrigger = Long.MAX_VALUE
+            var earliestLabel: String? = null
+            for (i in 0 until classArray.length()) {
+                val obj = classArray.optJSONObject(i) ?: continue
+                val triggerAt = obj.optLong("triggerAtMs", 0L)
+                if (triggerAt <= nowMs) continue
+                upcomingCount++
+                if (triggerAt < earliestTrigger) {
+                    earliestTrigger = triggerAt
+                    val date = obj.optString("dateLabel")
+                    val start = obj.optString("startTime")
+                    val course = obj.optString("courseName")
+                    earliestLabel = listOf(date, start, course).filter { it.isNotBlank() }.joinToString(" · ")
+                }
+            }
+
+            val deviceRoot = runCatching { JSONObject(prefs.getString(KEY_DEVICE_PLANS, "{}") ?: "{}") }
+                .getOrDefault(JSONObject())
+            val activeDevices = mutableListOf<String>()
+            val zone = ZoneId.systemDefault()
+            deviceRoot.keys().forEach { key ->
+                val kind = DeviceKind.entries.firstOrNull { it.key == key } ?: return@forEach
+                val obj = deviceRoot.optJSONObject(key) ?: return@forEach
+                val triggerAt = obj.optLong("triggerAtMs", 0L)
+                if (triggerAt > nowMs) {
+                    val clock = Instant.ofEpochMilli(triggerAt).atZone(zone).format(TIME_FMT)
+                    activeDevices += "${kind.label}（预计 $clock 提醒）"
+                }
+            }
+            ReminderScheduleSnapshot(
+                upcomingClassCount = upcomingCount,
+                nextClassSummary = earliestLabel,
+                activeDeviceSummary = activeDevices.joinToString("、").takeIf { it.isNotBlank() },
+            )
+        }.getOrDefault(ReminderScheduleSnapshot())
     }
 
     /** Once-per-day low balance notification; only called after a fresh server balance is known. */
@@ -141,10 +234,12 @@ object ReminderScheduler {
         }
     }
 
-    private fun scheduleAlarm(alarmManager: AlarmManager, triggerAtMs: Long, pending: PendingIntent) {
+    internal fun scheduleAlarm(alarmManager: AlarmManager, triggerAtMs: Long, pending: PendingIntent) {
         if (triggerAtMs <= System.currentTimeMillis()) return
         try {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && alarmManager.canScheduleExactAlarms()) {
+                alarmManager.setExactAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, triggerAtMs, pending)
+            } else if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S) {
                 alarmManager.setExactAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, triggerAtMs, pending)
             } else {
                 alarmManager.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, triggerAtMs, pending)
@@ -154,7 +249,30 @@ object ReminderScheduler {
         }
     }
 
-    private fun classPendingIntent(context: Context, requestCode: Int, plan: com.slu.campus.data.ClassReminderPlan): PendingIntent {
+    private fun saveDevicePlan(context: Context, kind: DeviceKind, triggerAtMs: Long, modeName: String) {
+        val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+        val root = runCatching { JSONObject(prefs.getString(KEY_DEVICE_PLANS, "{}") ?: "{}") }
+            .getOrDefault(JSONObject())
+        root.put(
+            kind.key,
+            JSONObject()
+                .put("triggerAtMs", triggerAtMs)
+                .put("modeName", modeName),
+        )
+        prefs.edit().putString(KEY_DEVICE_PLANS, root.toString()).apply()
+    }
+
+    private fun removeDevicePlan(context: Context, kind: DeviceKind) {
+        val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+        val root = runCatching { JSONObject(prefs.getString(KEY_DEVICE_PLANS, "{}") ?: "{}") }
+            .getOrDefault(JSONObject())
+        if (root.has(kind.key)) {
+            root.remove(kind.key)
+            prefs.edit().putString(KEY_DEVICE_PLANS, root.toString()).apply()
+        }
+    }
+
+    private fun classPendingIntent(context: Context, requestCode: Int, plan: ClassReminderPlan): PendingIntent {
         val intent = Intent(context, ClassReminderReceiver::class.java).apply {
             action = ClassReminderReceiver.ACTION_CLASS_REMINDER
             putExtra(ClassReminderReceiver.EXTRA_REQUEST_CODE, plan.requestCode)

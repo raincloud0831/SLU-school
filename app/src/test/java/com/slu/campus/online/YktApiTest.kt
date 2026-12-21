@@ -222,4 +222,27 @@ class YktApiTest {
             assertEquals(300, e.code)
         }
     }
+
+    @Test
+    fun `water wallet transfer is excluded from ykt expense stats while real spending stays counted`() {
+        val trades = listOf(
+            YktTrade(tradeNo = "T1", desc = "食堂消费", amountCents = -1200, devName = "一食堂"),
+            YktTrade(tradeNo = "T2", desc = "用水支出", amountCents = -2000, devName = "洗浴划转"),
+            YktTrade(tradeNo = "T3", desc = "直饮水", amountCents = -250, devName = "教学楼"),
+            YktTrade(tradeNo = "T4", desc = "一卡通充值", amountCents = 10000, isRecharge = 1, payWay = 4),
+            YktTrade(tradeNo = "T5", desc = "消费", amountCents = -1500, remark = "用水支出划转"),
+        )
+        assertFalse(YktProtocol.isWaterWalletTransfer(trades[0]))
+        assertTrue(YktProtocol.isWaterWalletTransfer(trades[1]))
+        assertFalse(YktProtocol.isWaterWalletTransfer(trades[2]))
+        assertFalse(YktProtocol.isWaterWalletTransfer(trades[3]))
+        assertTrue(YktProtocol.isWaterWalletTransfer(trades[4]))
+
+        val stats = YktProtocol.summarizeTrades(trades)
+        assertEquals(1450L, stats.expenseCents)
+        assertEquals(10000L, stats.incomeCents)
+        assertEquals(5, stats.tradeCount)
+        assertEquals(2, stats.excludedTransferCount)
+        assertEquals(3500L, stats.excludedTransferCents)
+    }
 }

@@ -5,7 +5,9 @@ import android.app.PendingIntent
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
+import com.slu.campus.data.ReminderSettings
 import com.slu.campus.online.LibraryLoan
+import com.slu.campus.online.OnlineStore
 import com.slu.campus.online.parseLibraryDate
 import org.json.JSONArray
 import org.json.JSONObject
@@ -25,6 +27,7 @@ data class CachedLibraryLoan(
 object LibraryReminderScheduler {
     private const val PREFS = "slu_library_reminder_prefs"
     private const val KEY_LOANS = "cached_loans"
+    private const val KEY_LAST_NOTIFIED_DAY = "last_notified_day"
     private const val REQUEST_CODE = 7601
 
     fun saveCachedLoans(context: Context, loans: List<LibraryLoan>) {
@@ -40,24 +43,48 @@ object LibraryReminderScheduler {
             }
             val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
             if (array.length() == 0) {
-                prefs.edit().remove(KEY_LOANS).apply()
+                prefs.edit().remove(KEY_LOANS).remove(KEY_LAST_NOTIFIED_DAY).apply()
                 cancel(context)
             } else {
                 prefs.edit().putString(KEY_LOANS, array.toString()).apply()
-                scheduleNext(context)
+                val settings = OnlineStore(context).loadReminderSettings()
+                if (settings.libraryReminderEnabled) {
+                    scheduleNext(context)
+                } else {
+                    cancel(context)
+                }
             }
+        }
+    }
+
+    fun syncWithSettings(context: Context, settings: ReminderSettings) {
+        if (!settings.libraryReminderEnabled) {
+            cancel(context)
+            return
+        }
+        if (loadCachedLoans(context).isNotEmpty()) {
+            scheduleNext(context)
+        } else {
+            cancel(context)
         }
     }
 
     fun clear(context: Context) {
         runCatching {
-            context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().remove(KEY_LOANS).apply()
+            context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+                .edit()
+                .remove(KEY_LOANS)
+                .remove(KEY_LAST_NOTIFIED_DAY)
+                .apply()
             cancel(context)
         }
     }
 
     fun restore(context: Context) {
-        if (loadCachedLoans(context).isNotEmpty()) scheduleNext(context)
+        val settings = runCatching { OnlineStore(context).loadReminderSettings() }.getOrDefault(ReminderSettings())
+        if (settings.libraryReminderEnabled && loadCachedLoans(context).isNotEmpty()) {
+            scheduleNext(context)
+        }
     }
 
     fun loadCachedLoans(context: Context): List<CachedLibraryLoan> = runCatching {
@@ -75,14 +102,20 @@ object LibraryReminderScheduler {
     }.getOrDefault(emptyList())
 
     fun handleDueCheck(context: Context, today: LocalDate = LocalDate.now()) {
+        val settings = runCatching { OnlineStore(context).loadReminderSettings() }.getOrDefault(ReminderSettings())
+        if (!settings.libraryReminderEnabled) {
+            cancel(context)
+            return
+        }
         val loans = loadCachedLoans(context)
         if (loans.isEmpty()) {
             cancel(context)
             return
         }
+        val leadDays = settings.libraryLeadDays.toLong().coerceIn(1L, 14L)
         val dueSoon = loans.mapNotNull { loan ->
             val due = parseLibraryDate(loan.dueDate) ?: return@mapNotNull null
-            if (due.isAfter(today.plusDays(3))) return@mapNotNull null
+            if (due.isAfter(today.plusDays(leadDays))) return@mapNotNull null
             val days = ChronoUnit.DAYS.between(today, due)
             val whenText = when {
                 days < 0L -> "已超期 ${-days} 天"
@@ -91,10 +124,14 @@ object LibraryReminderScheduler {
             }
             "《${loan.title}》$whenText"
         }.sorted()
-        if (dueSoon.isNotEmpty()) {
+        val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+        val todayKey = today.toString()
+        if (dueSoon.isNotEmpty() && prefs.getString(KEY_LAST_NOTIFIED_DAY, null) != todayKey) {
             val shown = dueSoon.take(4).joinToString("；")
             val suffix = if (dueSoon.size > 4) "；等共 ${dueSoon.size} 本" else ""
-            ReminderNotifications.showLibraryDue(context, dueSoon.size, shown + suffix)
+            if (ReminderNotifications.showLibraryDue(context, dueSoon.size, shown + suffix)) {
+                prefs.edit().putString(KEY_LAST_NOTIFIED_DAY, todayKey).apply()
+            }
         }
         scheduleNext(context)
     }
@@ -107,7 +144,7 @@ object LibraryReminderScheduler {
             val now = ZonedDateTime.now()
             var next = now.withHour(9).withMinute(0).withSecond(0).withNano(0)
             if (!next.isAfter(now)) next = next.plusDays(1)
-            alarmManager.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, next.toInstant().toEpochMilli(), pending)
+            ReminderScheduler.scheduleAlarm(alarmManager, next.toInstant().toEpochMilli(), pending)
         }
     }
 

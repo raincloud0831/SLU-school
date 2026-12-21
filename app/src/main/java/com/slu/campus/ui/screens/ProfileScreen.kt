@@ -23,6 +23,7 @@ import androidx.compose.material.icons.rounded.BarChart
 import androidx.compose.material.icons.rounded.CalendarMonth
 import androidx.compose.material.icons.rounded.ChevronRight
 import androidx.compose.material.icons.rounded.CreditCard
+import androidx.compose.material.icons.rounded.Flag
 import androidx.compose.material.icons.rounded.Info
 import androidx.compose.material.icons.rounded.MenuBook
 import androidx.compose.material.icons.rounded.Notifications
@@ -79,6 +80,7 @@ fun ProfileScreen(
     var showLogoutQzxyDialog by remember { mutableStateOf(false) }
     var showLogoutXqeDialog by remember { mutableStateOf(false) }
     var showLogoutYktDialog by remember { mutableStateOf(false) }
+    var showLibraryGoalDialog by remember { mutableStateOf(false) }
     val displayName = qzxy.accountName?.takeIf { it.isNotBlank() }
         ?: qzxy.session?.name?.takeIf { it.isNotBlank() }
         ?: xqe.session?.name?.takeIf { it.isNotBlank() }
@@ -207,6 +209,22 @@ fun ProfileScreen(
                         if (!state.library.hasSavedSession) viewModel.openDetail(DetailRoute.LibraryLogin)
                         else viewModel.openDetail(DetailRoute.Library)
                     },
+                )
+                HorizontalDivider(
+                    modifier = Modifier.padding(horizontal = 14.dp),
+                    color = colors.outlineVariant.copy(alpha = 0.65f),
+                )
+                MenuRow(
+                    icon = Icons.Rounded.Flag,
+                    accent = Accent.GREEN,
+                    title = "每月借阅目标",
+                    subtitle = if (state.library.goalIncludeUnreturned) {
+                        "统计口径：含当前已借未还（续借只计 1 次）"
+                    } else {
+                        "统计口径：仅本月新借图书（续借只计 1 次）"
+                    },
+                    trailingText = "${state.library.monthlyBorrowGoal} 本",
+                    onClick = { showLibraryGoalDialog = true },
                 )
                 HorizontalDivider(
                     modifier = Modifier.padding(horizontal = 14.dp),
@@ -373,6 +391,20 @@ fun ProfileScreen(
             dismissButton = {
                 TextButton(onClick = { showLogoutYktDialog = false }) { Text("取消") }
             },
+        )
+    }
+    if (showLibraryGoalDialog) {
+        LibraryMonthlyGoalDialog(
+            currentGoal = state.library.monthlyBorrowGoal,
+            includeUnreturned = state.library.goalIncludeUnreturned,
+            onSave = { goal, includeUnreturned ->
+                showLibraryGoalDialog = false
+                if (goal != state.library.monthlyBorrowGoal) viewModel.setLibraryMonthlyGoal(goal)
+                if (includeUnreturned != state.library.goalIncludeUnreturned) {
+                    viewModel.setLibraryGoalIncludeUnreturned(includeUnreturned)
+                }
+            },
+            onDismiss = { showLibraryGoalDialog = false },
         )
     }
     if (showLogoutXqeDialog) {

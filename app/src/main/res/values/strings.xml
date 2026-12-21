@@ -1,4 +1,16 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="app_name">SLU 校园通</string>
+    <string name="widget_timetable_label">今日课表</string>
+    <string name="widget_timetable_desc">在桌面查看今日下一节课、教室与明日早课预告，点击直达课表。</string>
+    <string name="widget_quick_label">余额与校园快捷</string>
+    <string name="widget_quick_desc">在桌面查看一卡通与趣智钱包缓存余额，一键直达课表、一卡通、洗澡与扫码。</string>
+    <string name="shortcut_timetable_short">今日课表</string>
+    <string name="shortcut_timetable_long">打开今日课程表</string>
+    <string name="shortcut_scan_short">扫码绑定</string>
+    <string name="shortcut_scan_long">扫码或绑定校园设备</string>
+    <string name="shortcut_ykt_short">一卡通充值</string>
+    <string name="shortcut_ykt_long">查看一卡通余额与充值</string>
+    <string name="shortcut_library_short">图书馆借阅</string>
+    <string name="shortcut_library_long">查看图书馆借阅与续借</string>
 </resources>

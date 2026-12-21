@@ -8,12 +8,14 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -116,53 +118,59 @@ private fun BottomBarRow(
     modifier: Modifier = Modifier,
 ) {
     val colors = MaterialTheme.colorScheme
-    Row(
-        modifier = modifier.fillMaxWidth(),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        MainTab.entries.forEach { tab ->
-            val selected = tab == selectedTab
-            val icon = tabIcon(tab)
-            val interactionSource = remember { MutableInteractionSource() }
-            val indicatorBg by animateColorAsState(
-                targetValue = if (selected) colors.primaryContainer else Color.Transparent,
-                animationSpec = tween(CampusMotion.QUICK_MS, easing = CampusMotion.EaseOut),
-                label = "tabBg",
-            )
-            val indicatorWidth by animateDpAsState(
-                targetValue = if (selected) 58.dp else 36.dp,
-                animationSpec = tween(CampusMotion.STANDARD_MS, easing = CampusMotion.EaseOut),
-                label = "tabWidth",
-            )
-            val contentTint by animateColorAsState(
-                targetValue = if (selected) colors.primary else colors.onSurfaceVariant,
-                animationSpec = tween(CampusMotion.QUICK_MS, easing = CampusMotion.EaseOut),
-                label = "tabTint",
-            )
-            val iconScale by animateFloatAsState(
-                targetValue = if (selected) 1.08f else 1f,
-                animationSpec = tween(CampusMotion.STANDARD_MS, easing = CampusMotion.EaseOut),
-                label = "tabScale",
-            )
-            Column(
-                modifier = Modifier
-                    .weight(1f)
-                    .pressScale(interactionSource, pressedScale = 0.94f)
-                    .clip(RoundedCornerShape(16.dp))
-                    .clickable(
-                        interactionSource = interactionSource,
-                        indication = null,
-                        onClick = { onSelect(tab) },
-                    )
-                    .padding(vertical = 4.dp),
-                horizontalAlignment = Alignment.CenterHorizontally,
-            ) {
-                Surface(
-                    shape = RoundedCornerShape(15.dp),
-                    color = indicatorBg,
+    val tabs = MainTab.entries
+    val selectedIndex = selectedTab.ordinal.coerceIn(0, tabs.lastIndex)
+    BoxWithConstraints(modifier = modifier.fillMaxWidth()) {
+        val slotWidth = maxWidth / tabs.size
+        val pillWidth = 58.dp.coerceAtMost((slotWidth - 8.dp).coerceAtLeast(36.dp))
+        val targetOffset = slotWidth * selectedIndex + (slotWidth - pillWidth) / 2
+        val indicatorOffset by animateDpAsState(
+            targetValue = targetOffset,
+            animationSpec = tween(CampusMotion.STANDARD_MS, easing = CampusMotion.EaseOut),
+            label = "tabIndicatorOffset",
+        )
+        Surface(
+            modifier = Modifier
+                .padding(top = 4.dp)
+                .offset(x = indicatorOffset)
+                .width(pillWidth)
+                .height(30.dp),
+            shape = RoundedCornerShape(15.dp),
+            color = colors.primaryContainer,
+        ) {}
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            tabs.forEach { tab ->
+                val selected = tab == selectedTab
+                val icon = tabIcon(tab)
+                val interactionSource = remember { MutableInteractionSource() }
+                val contentTint by animateColorAsState(
+                    targetValue = if (selected) colors.primary else colors.onSurfaceVariant,
+                    animationSpec = tween(CampusMotion.QUICK_MS, easing = CampusMotion.EaseOut),
+                    label = "tabTint",
+                )
+                val iconScale by animateFloatAsState(
+                    targetValue = if (selected) 1.08f else 1f,
+                    animationSpec = tween(CampusMotion.STANDARD_MS, easing = CampusMotion.EaseOut),
+                    label = "tabScale",
+                )
+                Column(
+                    modifier = Modifier
+                        .weight(1f)
+                        .pressScale(interactionSource, pressedScale = 0.94f)
+                        .clip(RoundedCornerShape(16.dp))
+                        .clickable(
+                            interactionSource = interactionSource,
+                            indication = null,
+                            onClick = { onSelect(tab) },
+                        )
+                        .padding(vertical = 4.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
                 ) {
                     Box(
-                        modifier = Modifier.width(indicatorWidth).height(30.dp),
+                        modifier = Modifier.width(pillWidth).height(30.dp),
                         contentAlignment = Alignment.Center,
                     ) {
                         Icon(
@@ -177,14 +185,14 @@ private fun BottomBarRow(
                                 },
                         )
                     }
+                    Spacer(modifier = Modifier.height(4.dp))
+                    Text(
+                        text = tab.label,
+                        style = MaterialTheme.typography.labelSmall,
+                        fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
+                        color = contentTint,
+                    )
                 }
-                Spacer(modifier = Modifier.height(4.dp))
-                Text(
-                    text = tab.label,
-                    style = MaterialTheme.typography.labelSmall,
-                    fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
-                    color = contentTint,
-                )
             }
         }
     }

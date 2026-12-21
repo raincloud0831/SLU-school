@@ -3,6 +3,7 @@ package com.slu.campus.domain
 import com.slu.campus.data.Accent
 import com.slu.campus.online.QzxyBill
 import com.slu.campus.online.QzxyDeviceInfo
+import com.slu.campus.online.YktProtocol
 import com.slu.campus.online.YktTrade
 import java.time.LocalDate
 import java.time.YearMonth
@@ -271,7 +272,8 @@ object SpendingAnalytics {
                 merchantLabel = merchant,
             )
         }
-        val yktRows = yktTrades.map { trade ->
+        val yktRows = yktTrades.mapNotNull { trade ->
+            if (YktProtocol.isWaterWalletTransfer(trade)) return@mapNotNull null
             val (id, label, accent) = classifyYkt(trade)
             val isExpense = trade.amountCents < 0
             val merchant = trade.devName.trim().ifBlank {

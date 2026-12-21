@@ -27,6 +27,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.slu.campus.data.Accent
 import com.slu.campus.domain.formatCentsYuan
+import com.slu.campus.online.formatCacheTimestamp
 import com.slu.campus.ui.YktUiState
 
 /**
@@ -61,9 +62,16 @@ fun YktSummaryCard(
                     color = colors.onSurface,
                 )
                 Spacer(modifier = Modifier.height(2.dp))
+                val cacheStamp = formatCacheTimestamp(ykt.balanceUpdatedAtMs)
+                val showingCache = ykt.isLoggedIn && ykt.balance != null && ykt.balanceFromCache
                 Text(
                     text = when {
                         !ykt.isLoggedIn -> "查询余额 · 一卡通充值"
+                        showingCache -> buildString {
+                            append("离线缓存")
+                            if (cacheStamp.isNotBlank()) append(" · $cacheStamp")
+                            if (ykt.balanceError != null) append(" · 联网失败")
+                        }
                         ykt.balanceError != null -> ykt.balanceError
                         !ykt.balanceLoaded -> "正在同步一卡通余额…"
                         ykt.balance == null -> "暂未获取到余额，点击查看"
@@ -73,7 +81,7 @@ fun YktSummaryCard(
                         ).joinToString(" · ").ifBlank { "已登录 · 点击查看余额" }
                     },
                     style = MaterialTheme.typography.bodySmall,
-                    color = if (ykt.balanceError != null) colors.error else colors.onSurfaceVariant,
+                    color = if (ykt.balanceError != null && !showingCache) colors.error else colors.onSurfaceVariant,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )
@@ -98,7 +106,7 @@ fun YktSummaryCard(
                         maxLines = 1,
                     )
                     Text(
-                        text = "大钱包",
+                        text = if (ykt.balanceFromCache && value != null) "大钱包 · 缓存" else "大钱包",
                         style = MaterialTheme.typography.labelSmall,
                         color = colors.onSurfaceVariant,
                     )

@@ -16,6 +16,8 @@ data class ReminderSettings(
     val deviceReminderEnabled: Boolean = true,
     val lowBalanceReminderEnabled: Boolean = false,
     val lowBalanceThresholdYuan: Int = 20,
+    val libraryReminderEnabled: Boolean = true,
+    val libraryLeadDays: Int = 3,
 )
 
 data class ClassReminderPlan(
@@ -33,6 +35,7 @@ data class ClassReminderPlan(
 object ReminderPlanner {
     val CLASS_LEAD_OPTIONS = listOf(10, 15, 30)
     val LOW_BALANCE_THRESHOLDS = listOf(10, 20, 50)
+    val LIBRARY_LEAD_OPTIONS = listOf(1, 3, 5)
 
     private val clockPattern = Regex("""\d{1,2}:\d{2}""")
     private val clockFormatter = DateTimeFormatter.ofPattern("H:mm")
@@ -41,6 +44,7 @@ object ReminderPlanner {
     fun normalize(settings: ReminderSettings): ReminderSettings = settings.copy(
         classLeadMinutes = settings.classLeadMinutes.takeIf { it in CLASS_LEAD_OPTIONS } ?: 10,
         lowBalanceThresholdYuan = settings.lowBalanceThresholdYuan.takeIf { it in LOW_BALANCE_THRESHOLDS } ?: 20,
+        libraryLeadDays = settings.libraryLeadDays.takeIf { it in LIBRARY_LEAD_OPTIONS } ?: 3,
     )
 
     fun courseStart(course: XqeCourse, periods: Map<Int, XqePeriodTime>): String? =

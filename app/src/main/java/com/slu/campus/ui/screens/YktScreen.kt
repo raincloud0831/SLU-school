@@ -103,6 +103,7 @@ import com.slu.campus.domain.formatCentsYuan
 import com.slu.campus.online.YktPayChannel
 import com.slu.campus.online.YktProtocol
 import com.slu.campus.online.YktSession
+import com.slu.campus.online.formatCacheTimestamp
 import com.slu.campus.ui.CampusUiState
 import com.slu.campus.ui.CampusViewModel
 import com.slu.campus.ui.YktUiState
@@ -345,7 +346,8 @@ private fun YktLoginContent(
             },
             modifier = Modifier.fillMaxWidth(),
             label = { Text("一卡通登录密码") },
-            placeholder = { Text("智慧校园一卡通密码") },
+            placeholder = { Text("默认密码为身份证后六位") },
+            supportingText = { Text("默认密码为身份证后六位；如已修改请使用新密码") },
             singleLine = true,
             enabled = !submitting,
             visualTransformation = if (showPassword) VisualTransformation.None else PasswordVisualTransformation(),
@@ -589,8 +591,11 @@ private fun YktBalanceHero(
             fontWeight = FontWeight.Bold,
         )
         Spacer(modifier = Modifier.height(6.dp))
+        val cacheStamp = formatCacheTimestamp(ykt.balanceUpdatedAtMs)
         Text(
             text = when {
+                main != null && ykt.balanceFromCache ->
+                    "离线缓存${if (cacheStamp.isNotBlank()) " · $cacheStamp" else ""} · 联网后自动刷新"
                 main != null -> "大钱包余额 · 数据来自学校一卡通接口"
                 "balance" in ykt.loading -> "正在查询一卡通余额…"
                 else -> "暂未获取到余额，可点击右上角刷新"
@@ -664,10 +669,15 @@ private fun YktBillsCard(
     viewModel: CampusViewModel,
 ) {
     val colors = MaterialTheme.colorScheme
+    val tradesStamp = if (ykt.tradesFromCache) formatCacheTimestamp(ykt.tradesUpdatedAtMs) else ""
     Column {
         SectionHeader(
             title = "一卡通账单",
-            supporting = "学校一卡通消费 / 充值记录 · 与趣智项目钱包账单相互独立",
+            supporting = if (ykt.tradesFromCache && ykt.trades.isNotEmpty()) {
+                "离线账单快照${if (tradesStamp.isNotBlank()) " · $tradesStamp" else ""} · 与趣智项目钱包账单相互独立"
+            } else {
+                "学校一卡通消费 / 充值记录 · 与趣智项目钱包账单相互独立"
+            },
         )
         Spacer(modifier = Modifier.height(10.dp))
         CampusCard(
@@ -714,6 +724,14 @@ private fun YktBillsCard(
                         YktBillStat("支出", formatCentsYuan(stats.expenseCents), Modifier.weight(1f))
                         YktBillStat("充值/收入", formatCentsYuan(stats.incomeCents), Modifier.weight(1f))
                         YktBillStat("记录", "${ykt.tradesTotal} 笔", Modifier.weight(1f))
+                    }
+                    if (stats.excludedTransferCount > 0) {
+                        Spacer(modifier = Modifier.height(8.dp))
+                        Text(
+                            text = "已排除 ${stats.excludedTransferCount} 笔「用水支出」（共 ${formatCentsYuan(stats.excludedTransferCents)}，划转至洗浴钱包不计支出）",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = colors.onSurfaceVariant,
+                        )
                     }
                     Spacer(modifier = Modifier.height(12.dp))
                     HorizontalDivider(color = colors.outlineVariant.copy(alpha = 0.65f))
@@ -797,6 +815,7 @@ private fun YktBillStat(
 @Composable
 private fun YktTradeRow(trade: com.slu.campus.online.YktTrade) {
     val colors = MaterialTheme.colorScheme
+    val isWaterTransfer = YktProtocol.isWaterWalletTransfer(trade)
     val positive = trade.amountCents > 0
     val negative = trade.amountCents < 0
     val amountText = when {
@@ -805,9 +824,12 @@ private fun YktTradeRow(trade: com.slu.campus.online.YktTrade) {
         else -> formatCentsYuan(0)
     }
     val method = YktProtocol.tradeMethodLabel(trade.isRecharge, trade.payWay)
-    val subtitle = listOf(trade.tradeTime, trade.devName, method)
-        .filter { it.isNotBlank() }
-        .joinToString(" · ")
+    val subtitle = listOfNotNull(
+        trade.tradeTime.takeIf { it.isNotBlank() },
+        trade.devName.takeIf { it.isNotBlank() },
+        method.takeIf { it.isNotBlank() },
+        "划转至洗浴 · 不计支出".takeIf { isWaterTransfer },
+    ).joinToString(" · ")
     val greenAccent = accentColors(Accent.GREEN)
     val redAccent = accentColors(Accent.RED)
     Row(
@@ -818,6 +840,7 @@ private fun YktTradeRow(trade: com.slu.campus.online.YktTrade) {
             modifier = Modifier.size(34.dp),
             shape = RoundedCornerShape(10.dp),
             color = when {
+                isWaterTransfer -> colors.surfaceContainerHigh
                 positive -> greenAccent.container
                 negative -> redAccent.container
                 else -> colors.surfaceContainerHigh
@@ -828,6 +851,7 @@ private fun YktTradeRow(trade: com.slu.campus.online.YktTrade) {
                     imageVector = if (positive) Icons.Rounded.ArrowDownward else Icons.Rounded.ArrowUpward,
                     contentDescription = null,
                     tint = when {
+                        isWaterTransfer -> colors.onSurfaceVariant
                         positive -> greenAccent.content
                         negative -> redAccent.content
                         else -> colors.onSurfaceVariant
@@ -862,6 +886,7 @@ private fun YktTradeRow(trade: com.slu.campus.online.YktTrade) {
             text = amountText,
             style = MaterialTheme.typography.titleSmall.copy(fontFeatureSettings = "tnum"),
             color = when {
+                isWaterTransfer -> colors.onSurfaceVariant
                 positive -> greenAccent.content
                 negative -> colors.error
                 else -> colors.onSurface

@@ -76,7 +76,11 @@ object LibraryPageParser {
         var headers: List<String> = emptyList()
         for (row in rowsOf(grid)) {
             val cells = cellTexts(row)
-            if (headers.isEmpty() && cells.any { it.contains("书名") && it.length <= 6 } && cells.any { it.contains("馆藏号") }) {
+            if (
+                headers.isEmpty() &&
+                cells.any { (it.contains("书名") || it.contains("题名")) && it.length <= 20 } &&
+                cells.any { it.contains("馆藏号") || it.contains("条码号") || it.contains("索书号") || it.contains("借阅时间") || it.contains("借书时间") }
+            ) {
                 headers = cells
                 continue
             }
@@ -106,6 +110,7 @@ object LibraryPageParser {
                 returnDate = cells[offset + 3].trim()
             }
             if (title.isBlank() || title == "&nbsp;") continue
+            if (title.all { it.isDigit() || it == '.' || it == ' ' } && borrowDate.isBlank() && returnDate.isBlank()) continue
             result += LibraryHistoryItem(
                 title = title,
                 callNumber = callNumber,
@@ -152,6 +157,60 @@ object LibraryPageParser {
         ).findAll(fragment).mapNotNull { it.groupValues[1].toIntOrNull() }.toList()
         val optionPages = pager.select("option").mapNotNull { it.attr("value").toIntOrNull() }
         return maxOf(1, (postbackPages + optionPages).maxOrNull() ?: 1)
+    }
+
+    data class HistoryPagerInfo(
+        val eventTarget: String,
+        val argPrefix: String,
+        val totalPages: Int,
+    )
+
+    /**
+     * Detects ASP.NET GridView `Page$Next` postback buttons (e.g. `input[type=image]` with
+     * `onclick="javascript:__doPostBack('ctl00$ContentPlaceHolder1$GridView1','Page$Next');..."`).
+     * Uses Jsoup attribute extraction so HTML-encoded quotes (`&#39;`) are decoded automatically.
+     */
+    fun parseHistoryNextPage(html: String): Pair<String, String>? {
+        val doc = Jsoup.parse(html)
+        val regex = Regex("""__doPostBack\(\s*['"]([^'"]+)['"]\s*,\s*['"](Page\${'$'}Next)['"]\s*\)""")
+        for (el in doc.select("input[onclick], a[href], a[onclick]")) {
+            val raw = el.attr("onclick").ifBlank { el.attr("href") }
+            val match = regex.find(raw)
+            if (match != null) {
+                return match.groupValues[1] to match.groupValues[2]
+            }
+        }
+        return null
+    }
+
+    /**
+     * Detects pagination on BorrowHistory.aspx — supporting both AspNetPager and built-in
+     * ASP.NET GridView pagination (`Page$2`, `Page$3`, ...).
+     */
+    fun parseHistoryPager(html: String): HistoryPagerInfo? {
+        val aspPages = parseSearchPageCount(html)
+        if (aspPages > 1) {
+            return HistoryPagerInfo(
+                eventTarget = "ctl00\$ContentPlaceHolder1\$AspNetPager1",
+                argPrefix = "",
+                totalPages = aspPages,
+            )
+        }
+        val gridPagerMatches = Regex(
+            """__doPostBack\('([^']*GridView[^']*)','Page\$(\d+)'\)""",
+        ).findAll(html).toList()
+        if (gridPagerMatches.isNotEmpty()) {
+            val target = gridPagerMatches.first().groupValues[1]
+            val maxPage = gridPagerMatches.mapNotNull { it.groupValues[2].toIntOrNull() }.maxOrNull() ?: 1
+            if (maxPage > 1) {
+                return HistoryPagerInfo(
+                    eventTarget = target,
+                    argPrefix = "Page$",
+                    totalPages = maxPage,
+                )
+            }
+        }
+        return null
     }
 
     fun parseBookDetail(html: String, requestedId: String): LibraryBookDetail {

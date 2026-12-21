@@ -55,6 +55,8 @@ class OnlineStore(context: Context) {
             deviceReminderEnabled = prefs.getBoolean(KEY_REMINDER_DEVICE_ENABLED, true),
             lowBalanceReminderEnabled = prefs.getBoolean(KEY_REMINDER_LOW_BALANCE_ENABLED, false),
             lowBalanceThresholdYuan = prefs.getInt(KEY_REMINDER_LOW_BALANCE_THRESHOLD, 20),
+            libraryReminderEnabled = prefs.getBoolean(KEY_REMINDER_LIBRARY_ENABLED, true),
+            libraryLeadDays = prefs.getInt(KEY_REMINDER_LIBRARY_LEAD_DAYS, 3),
         ),
     )
 
@@ -66,6 +68,8 @@ class OnlineStore(context: Context) {
             .putBoolean(KEY_REMINDER_DEVICE_ENABLED, normalized.deviceReminderEnabled)
             .putBoolean(KEY_REMINDER_LOW_BALANCE_ENABLED, normalized.lowBalanceReminderEnabled)
             .putInt(KEY_REMINDER_LOW_BALANCE_THRESHOLD, normalized.lowBalanceThresholdYuan)
+            .putBoolean(KEY_REMINDER_LIBRARY_ENABLED, normalized.libraryReminderEnabled)
+            .putInt(KEY_REMINDER_LIBRARY_LEAD_DAYS, normalized.libraryLeadDays)
             .apply()
     }
 
@@ -142,6 +146,115 @@ class OnlineStore(context: Context) {
         prefs.edit()
             .putString(KEY_APPEARANCE_CONFIG, config.normalized().toJsonString())
             .apply()
+    }
+
+    /** User-provided classroom/building overrides keyed by SluBellSchedule.courseRoomKey(). */
+    fun loadCourseCustomRooms(): Map<String, String> = runCatching {
+        val raw = prefs.getString(KEY_COURSE_CUSTOM_ROOMS, null) ?: return emptyMap()
+        val obj = JSONObject(raw)
+        buildMap {
+            obj.keys().forEach { key ->
+                val room = obj.optString(key).trim().take(MAX_CUSTOM_ROOM_LENGTH)
+                if (key.isNotBlank() && room.isNotBlank()) put(key, room)
+            }
+        }
+    }.getOrDefault(emptyMap())
+
+    fun saveCourseCustomRooms(rooms: Map<String, String>) {
+        val cleaned = rooms.entries.mapNotNull { (k, v) ->
+            val key = k.trim()
+            val room = v.trim().take(MAX_CUSTOM_ROOM_LENGTH)
+            if (key.isBlank() || room.isBlank()) null else key to room
+        }.toMap()
+        val editor = prefs.edit()
+        if (cleaned.isEmpty()) {
+            editor.remove(KEY_COURSE_CUSTOM_ROOMS)
+        } else {
+            editor.putString(
+                KEY_COURSE_CUSTOM_ROOMS,
+                JSONObject().apply { cleaned.forEach { (k, v) -> put(k, v) } }.toString(),
+            )
+        }
+        editor.apply()
+    }
+
+    /** User-provided custom start/end clock times keyed by SluBellSchedule.courseRoomKey(). */
+    fun loadCourseCustomTimes(): Map<String, com.slu.campus.domain.CourseTimeOverride> = runCatching {
+        val raw = prefs.getString(KEY_COURSE_CUSTOM_TIMES, null) ?: return emptyMap()
+        val obj = JSONObject(raw)
+        buildMap {
+            obj.keys().forEach { key ->
+                val row = obj.optJSONObject(key) ?: return@forEach
+                val parsed = com.slu.campus.domain.SluBellSchedule.parseTimeOverride(
+                    row.optString("start"),
+                    row.optString("end"),
+                )
+                if (key.isNotBlank() && parsed != null) put(key, parsed)
+            }
+        }
+    }.getOrDefault(emptyMap())
+
+    fun saveCourseCustomTimes(times: Map<String, com.slu.campus.domain.CourseTimeOverride>) {
+        val cleaned = times.entries.mapNotNull { (k, v) ->
+            val key = k.trim()
+            val parsed = com.slu.campus.domain.SluBellSchedule.parseTimeOverride(v.startTime, v.endTime)
+            if (key.isBlank() || parsed == null) null else key to parsed
+        }.toMap()
+        val editor = prefs.edit()
+        if (cleaned.isEmpty()) {
+            editor.remove(KEY_COURSE_CUSTOM_TIMES)
+        } else {
+            val root = JSONObject()
+            cleaned.forEach { (k, v) ->
+                root.put(k, JSONObject().put("start", v.startTime).put("end", v.endTime))
+            }
+            editor.putString(KEY_COURSE_CUSTOM_TIMES, root.toString())
+        }
+        editor.apply()
+    }
+    fun loadLibraryMonthlyGoal(): Int =
+        com.slu.campus.domain.normalizeLibraryMonthlyGoal(
+            prefs.getInt(KEY_LIBRARY_MONTHLY_GOAL, com.slu.campus.domain.DEFAULT_LIBRARY_MONTHLY_GOAL),
+        )
+
+    fun saveLibraryMonthlyGoal(goal: Int) {
+        prefs.edit()
+            .putInt(KEY_LIBRARY_MONTHLY_GOAL, com.slu.campus.domain.normalizeLibraryMonthlyGoal(goal))
+            .apply()
+    }
+
+    /** Whether the monthly library goal also counts all currently unreturned books (default: true). */
+    fun loadLibraryGoalIncludeUnreturned(): Boolean =
+        prefs.getBoolean(KEY_LIBRARY_GOAL_INCLUDE_UNRETURNED, true)
+
+    fun saveLibraryGoalIncludeUnreturned(include: Boolean) {
+        prefs.edit()
+            .putBoolean(KEY_LIBRARY_GOAL_INCLUDE_UNRETURNED, include)
+            .apply()
+    }
+
+    /** Recent library search keywords (most recent first, up to 10 entries). */
+    fun loadLibrarySearchHistory(): List<String> = runCatching {
+        val raw = prefs.getString(KEY_LIBRARY_SEARCH_HISTORY, null) ?: return emptyList()
+        val array = JSONArray(raw)
+        buildList {
+            for (i in 0 until array.length()) {
+                val word = array.optString(i).trim()
+                if (word.isNotBlank() && word !in this) add(word)
+                if (size >= MAX_SEARCH_HISTORY) break
+            }
+        }
+    }.getOrDefault(emptyList())
+
+    fun saveLibrarySearchHistory(history: List<String>) {
+        val cleaned = history.map { it.trim() }.filter { it.isNotBlank() }.distinct().take(MAX_SEARCH_HISTORY)
+        val editor = prefs.edit()
+        if (cleaned.isEmpty()) {
+            editor.remove(KEY_LIBRARY_SEARCH_HISTORY)
+        } else {
+            editor.putString(KEY_LIBRARY_SEARCH_HISTORY, JSONArray(cleaned).toString())
+        }
+        editor.apply()
     }
 
     /** Non-secret metadata for replaying the WebVPN-proxied OPAC session from a dedicated WebView. */
@@ -468,12 +581,21 @@ class OnlineStore(context: Context) {
         const val KEY_REMINDER_DEVICE_ENABLED = "reminder_device_enabled"
         const val KEY_REMINDER_LOW_BALANCE_ENABLED = "reminder_low_balance_enabled"
         const val KEY_REMINDER_LOW_BALANCE_THRESHOLD = "reminder_low_balance_threshold_yuan"
+        const val KEY_REMINDER_LIBRARY_ENABLED = "reminder_library_enabled"
+        const val KEY_REMINDER_LIBRARY_LEAD_DAYS = "reminder_library_lead_days"
         const val KEY_DEVICE_ALIASES = "device_aliases_json"
         const val KEY_PINNED_DEVICES = "pinned_devices_json"
         const val KEY_MONTHLY_BUDGET_YUAN = "monthly_budget_yuan"
         const val KEY_APPEARANCE_CONFIG = "appearance_config_json"
         const val KEY_LIBRARY_PREFIX = "library_webvpn_prefix"
         const val KEY_LIBRARY_USER_AGENT = "library_webview_user_agent"
+        const val KEY_COURSE_CUSTOM_ROOMS = "course_custom_rooms_json"
+        const val KEY_COURSE_CUSTOM_TIMES = "course_custom_times_json"
+        const val KEY_LIBRARY_MONTHLY_GOAL = "library_monthly_goal"
+        const val KEY_LIBRARY_GOAL_INCLUDE_UNRETURNED = "library_goal_include_unreturned"
+        const val KEY_LIBRARY_SEARCH_HISTORY = "library_search_history_json"
         const val MAX_DEVICE_ALIAS_LENGTH = 18
+        const val MAX_CUSTOM_ROOM_LENGTH = 36
+        const val MAX_SEARCH_HISTORY = 10
     }
 }

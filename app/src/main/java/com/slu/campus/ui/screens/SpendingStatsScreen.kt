@@ -71,6 +71,7 @@ import com.slu.campus.domain.SpendingPeriod
 import com.slu.campus.domain.SpendingSourceFilter
 import com.slu.campus.domain.SpendingSummary
 import com.slu.campus.domain.formatCentsYuan
+import com.slu.campus.online.formatCacheTimestamp
 import com.slu.campus.ui.CampusUiState
 import com.slu.campus.ui.CampusViewModel
 import com.slu.campus.ui.DetailRoute
@@ -173,6 +174,20 @@ fun SpendingStatsScreen(
                 .padding(top = 8.dp, bottom = 28.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
+            if ((qzxy.billsFromCache && qzxyEntries.isNotEmpty()) || (ykt.tradesFromCache && ykt.trades.isNotEmpty())) {
+                val latestTs = maxOf(
+                    if (qzxy.billsFromCache) qzxy.billsUpdatedAtMs ?: 0L else 0L,
+                    if (ykt.tradesFromCache) ykt.tradesUpdatedAtMs ?: 0L else 0L,
+                ).takeIf { it > 0L }
+                val stamp = formatCacheTimestamp(latestTs)
+                InfoNote(
+                    buildString {
+                        append("当前展示包含离线账单快照")
+                        if (stamp.isNotBlank()) append("（更新于 $stamp）")
+                        append("，联网后进入账单页或下拉刷新可同步最新消费。")
+                    },
+                )
+            }
             Row(
                 modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -257,7 +272,7 @@ fun SpendingStatsScreen(
             }
 
             InfoNote(
-                "数据统计自已同步的趣智校园与校园一卡通记录；两大钱包余额相互独立。切换来源只影响看板筛选，月度预算始终统计两类已同步记录的自然月支出；未登录或未同步的记录不会出现在这里，金额以官方账单为准。",
+                "数据统计自已同步的趣智校园与校园一卡通记录；两大钱包余额相互独立，一卡通中的「用水支出」属于划转至洗浴钱包，已自动排除以避免重复统计。切换来源只影响看板筛选，月度预算始终统计两类已同步记录的自然月支出；金额以官方账单为准。",
             )
         }
     }

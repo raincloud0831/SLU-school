@@ -41,6 +41,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.slu.campus.domain.formatYuan
 import com.slu.campus.online.LifeCategory
+import com.slu.campus.online.formatCacheTimestamp
 import com.slu.campus.ui.CampusUiState
 import com.slu.campus.ui.CampusViewModel
 import com.slu.campus.ui.DetailRoute
@@ -141,8 +142,15 @@ fun BillsScreen(
                     gradient = heroTealBlueGradient(),
                     contentPadding = PaddingValues(18.dp),
                 ) {
+                    val billsStamp = if (qzxy.billsFromCache) formatCacheTimestamp(qzxy.billsUpdatedAtMs) else ""
                     Text(
-                        text = if (selectedCategory == null) "近三个月消费汇总" else "近三个月 · ${selectedCategory!!.label}",
+                        text = buildString {
+                            append(if (selectedCategory == null) "近三个月消费汇总" else "近三个月 · ${selectedCategory!!.label}")
+                            if (qzxy.billsFromCache) {
+                                append(" · 离线缓存")
+                                if (billsStamp.isNotBlank()) append(" $billsStamp")
+                            }
+                        },
                         style = MaterialTheme.typography.labelMedium,
                         color = Color.White.copy(alpha = 0.84f),
                     )

@@ -311,6 +311,46 @@ class CampusAppScreenshotTest {
 
         act {
             viewModel.closeDetail()
+            library.searchPagesValue = mapOf(
+                1 to listOf(
+                    com.slu.campus.online.LibraryBookResult(
+                        "0121593034",
+                        "高等数学（上册·第八版）",
+                        "O13 679",
+                        "同济大学数学科学学院",
+                        "高等教育出版社",
+                        "2023",
+                    ),
+                    com.slu.campus.online.LibraryBookResult(
+                        "0121593035",
+                        "高等数学同步辅导与习题全解",
+                        "O13 680",
+                        "张宇 / 王建国",
+                        "清华大学出版社",
+                        "2022",
+                    ),
+                ),
+                2 to listOf(
+                    com.slu.campus.online.LibraryBookResult(
+                        "0121593036",
+                        "高等数学（下册）",
+                        "O13 681",
+                        "同济大学数学科学学院",
+                        "高等教育出版社",
+                        "2023",
+                    ),
+                ),
+                3 to listOf(
+                    com.slu.campus.online.LibraryBookResult(
+                        "0121593037",
+                        "高等数学竞赛教程",
+                        "O13 682",
+                        "陈仲",
+                        "南京大学出版社",
+                        "2021",
+                    ),
+                ),
+            )
             viewModel.searchLibraryBooks("高等数学")
             viewModel.openDetail(DetailRoute.LibrarySearch)
         }

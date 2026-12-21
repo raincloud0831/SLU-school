@@ -128,6 +128,40 @@ class LibraryPageParserTest {
         """.trimIndent()
         assertEquals(3, LibraryPageParser.parseSearchPageCount(html))
         assertEquals(1, LibraryPageParser.parseSearchPageCount("<div>no pager</div>"))
+
+        val aspPager = LibraryPageParser.parseHistoryPager(html)
+        assertNotNull(aspPager)
+        assertEquals(3, aspPager!!.totalPages)
+        assertEquals("", aspPager.argPrefix)
+
+        val gridPagerHtml = """
+            <table id="ctl00_ContentPlaceHolder1_GridView1">
+              <tr><td><a href="javascript:__doPostBack('ctl00${'$'}ContentPlaceHolder1${'$'}GridView1','Page${'$'}2')">2</a></td>
+              <td><a href="javascript:__doPostBack('ctl00${'$'}ContentPlaceHolder1${'$'}GridView1','Page${'$'}4')">4</a></td></tr>
+            </table>
+        """.trimIndent()
+        val gridPager = LibraryPageParser.parseHistoryPager(gridPagerHtml)
+        assertNotNull(gridPager)
+        assertEquals(4, gridPager!!.totalPages)
+        assertEquals("Page$", gridPager.argPrefix)
+        assertEquals("ctl00\$ContentPlaceHolder1\$GridView1", gridPager.eventTarget)
+
+        val nextBtnHtml = """
+            <table id="ctl00_ContentPlaceHolder1_GridView1">
+              <tr><td><input type="image" src="pic/NextPage.png" alt="&gt;"
+                onclick="javascript:__doPostBack(&#39;ctl00${'$'}ContentPlaceHolder1${'$'}GridView1&#39;,&#39;Page${'$'}Next&#39;);return false;" /></td></tr>
+            </table>
+        """.trimIndent()
+        val nextPage = LibraryPageParser.parseHistoryNextPage(nextBtnHtml)
+        assertEquals("ctl00\$ContentPlaceHolder1\$GridView1" to "Page\$Next", nextPage)
+
+        val lastPageHtml = """
+            <table id="ctl00_ContentPlaceHolder1_GridView1">
+              <tr><td><input type="image" src="pic/PrevPage.png" alt="&lt;"
+                onclick="javascript:__doPostBack(&#39;ctl00${'$'}ContentPlaceHolder1${'$'}GridView1&#39;,&#39;Page${'$'}Prev&#39;);return false;" /></td></tr>
+            </table>
+        """.trimIndent()
+        assertNull(LibraryPageParser.parseHistoryNextPage(lastPageHtml))
     }
 
     @Test

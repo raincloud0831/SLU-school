@@ -2,4 +2,13 @@
 <resources>
     <color name="ic_launcher_background">#FFFFFF</color>
     <color name="brand_window_background">#F5F7FC</color>
+
+    <color name="widget_bg">#FFFFFF</color>
+    <color name="widget_border">#DFE6F2</color>
+    <color name="widget_surface_soft">#F2F6FD</color>
+    <color name="widget_highlight_bg">#E6EEFF</color>
+    <color name="widget_primary">#1F54D8</color>
+    <color name="widget_text_primary">#111827</color>
+    <color name="widget_text_secondary">#58647A</color>
+    <color name="widget_pill_bg">#EDF2FC</color>
 </resources>

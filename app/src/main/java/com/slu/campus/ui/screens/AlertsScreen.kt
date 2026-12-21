@@ -25,7 +25,10 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Alarm
+import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.Notifications
+import androidx.compose.material.icons.rounded.NotificationsActive
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Switch
@@ -33,6 +36,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -57,7 +61,11 @@ import com.slu.campus.ui.components.DetailScaffold
 import com.slu.campus.ui.components.InfoNote
 import com.slu.campus.ui.components.PagePadding
 import com.slu.campus.ui.components.PrimaryActionButton
+import com.slu.campus.ui.components.SecondaryActionButton
 import com.slu.campus.ui.components.SectionHeader
+import com.slu.campus.widget.LibraryReminderScheduler
+import com.slu.campus.widget.ReminderNotifications
+import com.slu.campus.widget.ReminderScheduler
 
 @Composable
 fun AlertsScreen(
@@ -68,6 +76,21 @@ fun AlertsScreen(
     val settings = state.reminders
     val xqe = state.xqe
     var notificationsEnabled by remember { mutableStateOf(NotificationManagerCompat.from(context).areNotificationsEnabled()) }
+    var exactAlarmAllowed by remember { mutableStateOf(ReminderNotifications.canScheduleExactAlarms(context)) }
+    var refreshTick by remember { mutableIntStateOf(0) }
+    val scheduleSnapshot = remember(
+        refreshTick,
+        settings,
+        xqe.week,
+        xqe.currentWeek,
+        state.qzxy.washer.ownStatus,
+        state.qzxy.hairdryer.order,
+    ) {
+        ReminderScheduler.loadScheduleSnapshot(context)
+    }
+    val cachedLibraryCount = remember(refreshTick, state.library.loans) {
+        maxOf(state.library.loans.size, LibraryReminderScheduler.loadCachedLoans(context).size)
+    }
     val permissionLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
         notificationsEnabled = NotificationManagerCompat.from(context).areNotificationsEnabled()
         if (!granted && !notificationsEnabled) {
@@ -79,6 +102,8 @@ fun AlertsScreen(
         val observer = LifecycleEventObserver { _, event ->
             if (event == Lifecycle.Event.ON_RESUME) {
                 notificationsEnabled = NotificationManagerCompat.from(context).areNotificationsEnabled()
+                exactAlarmAllowed = ReminderNotifications.canScheduleExactAlarms(context)
+                refreshTick++
             }
         }
         lifecycleOwner.lifecycle.addObserver(observer)
@@ -95,6 +120,17 @@ fun AlertsScreen(
             }
             context.startActivity(intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
         }.onFailure { viewModel.notify("无法打开系统通知设置") }
+    }
+
+    fun openExactAlarmSettings() {
+        runCatching {
+            val intent = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                Intent(Settings.ACTION_REQUEST_SCHEDULE_EXACT_ALARM, Uri.parse("package:${context.packageName}"))
+            } else {
+                Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:${context.packageName}"))
+            }
+            context.startActivity(intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+        }.onFailure { viewModel.notify("无法打开精确闹钟设置，请在系统应用权限中手动允许") }
     }
 
     fun requestPermission() {
@@ -148,7 +184,74 @@ fun AlertsScreen(
                 }
                 Spacer(modifier = Modifier.height(10.dp))
             } else {
-                InfoNote("系统通知权限已开启。以下提醒都由本机定时触发，点击通知可直接跳转对应页面。")
+                CampusCard(contentPadding = PaddingValues(16.dp)) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Icon(
+                            imageVector = Icons.Rounded.CheckCircle,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.size(20.dp),
+                        )
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "本地通知通道已就绪",
+                                style = MaterialTheme.typography.titleSmall,
+                                fontWeight = FontWeight.SemiBold,
+                            )
+                            Spacer(modifier = Modifier.height(2.dp))
+                            Text(
+                                text = buildString {
+                                    if (scheduleSnapshot.upcomingClassCount > 0) {
+                                        append("本周已排期 ${scheduleSnapshot.upcomingClassCount} 节上课提醒")
+                                        scheduleSnapshot.nextClassSummary?.let { append("（下一条：$it）") }
+                                    } else {
+                                        append("当前暂无待触发的上课提醒")
+                                    }
+                                    scheduleSnapshot.activeDeviceSummary?.let {
+                                        append("\n进行中设备提醒：$it")
+                                    }
+                                },
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                    }
+                    Spacer(modifier = Modifier.height(10.dp))
+                    SecondaryActionButton(
+                        text = "发送测试通知",
+                        onClick = viewModel::sendTestNotification,
+                        leadingIcon = Icons.Rounded.NotificationsActive,
+                    )
+                }
+            }
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && !exactAlarmAllowed) {
+                Spacer(modifier = Modifier.height(10.dp))
+                CampusCard(contentPadding = PaddingValues(16.dp)) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Icon(
+                            imageVector = Icons.Rounded.Alarm,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.tertiary,
+                            modifier = Modifier.size(22.dp),
+                        )
+                        Spacer(modifier = Modifier.width(10.dp))
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text("未开启精确闹钟权限", style = MaterialTheme.typography.titleSmall)
+                            Text(
+                                "开启后可保证上课与洗衣结束提醒按分钟准时送达，否则可能被系统延迟。",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                    }
+                    Spacer(modifier = Modifier.height(10.dp))
+                    SecondaryActionButton(
+                        text = "前往开启精确闹钟",
+                        onClick = ::openExactAlarmSettings,
+                        leadingIcon = Icons.Rounded.Alarm,
+                    )
+                }
             }
             Spacer(modifier = Modifier.height(18.dp))
 
@@ -210,14 +313,14 @@ fun AlertsScreen(
             Spacer(modifier = Modifier.height(18.dp))
 
             SectionHeader(
-                title = "洗衣与吹风",
-                supporting = "按套餐时长估算，实际结束以设备状态为准",
+                title = "洗衣、吹风与热水实时提醒",
+                supporting = "进行中状态栏常驻实时倒计时 + 结束提醒",
             )
             Spacer(modifier = Modifier.height(10.dp))
             CampusCard(contentPadding = PaddingValues(16.dp)) {
                 SettingSwitchRow(
-                    title = "设备预计结束提醒",
-                    subtitle = "开始洗衣或吹风后，在预计结束时提醒打开 App 确认",
+                    title = "设备运行倒计时与结束提醒",
+                    subtitle = "洗衣、吹风或热水进行中时在状态栏常驻计时，预计结束时响铃提醒",
                     checked = settings.deviceReminderEnabled,
                     onCheckedChange = { checked ->
                         update(settings.copy(deviceReminderEnabled = checked), turningOn = checked)
@@ -225,7 +328,7 @@ fun AlertsScreen(
                 )
                 Spacer(modifier = Modifier.height(8.dp))
                 Text(
-                    text = "提醒只是本地时间估算，不代表机器已停止或已结算；请以 App 内查询到的状态与扣费为准。提前结束或切换项目后会自动更新/取消。",
+                    text = "提醒基于套餐时长估算并在重启后自动保留，不代表机器已停止或已结算；请以 App 内查询到的状态与扣费为准。提前结束或退出账号后会自动清除状态栏通知。",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
@@ -286,8 +389,64 @@ fun AlertsScreen(
                     }
                 }
             }
+            Spacer(modifier = Modifier.height(18.dp))
+
+            SectionHeader(
+                title = "图书到期提醒",
+                supporting = "每天上午 9 点左右检查最近一次同步的借阅",
+            )
+            Spacer(modifier = Modifier.height(10.dp))
+            CampusCard(
+                modifier = Modifier.animateContentSize(
+                    animationSpec = tween(CampusMotion.STANDARD_MS, easing = CampusMotion.EaseOut),
+                ),
+                contentPadding = PaddingValues(16.dp),
+            ) {
+                SettingSwitchRow(
+                    title = "借阅到期提醒",
+                    subtitle = "图书即将到期或已超期时每天最多提醒一次",
+                    checked = settings.libraryReminderEnabled,
+                    onCheckedChange = { checked ->
+                        update(settings.copy(libraryReminderEnabled = checked), turningOn = checked)
+                    },
+                )
+                AnimatedVisibility(
+                    visible = settings.libraryReminderEnabled,
+                    enter = CampusMotion.expandVertical(),
+                    exit = CampusMotion.shrinkVertical(),
+                ) {
+                    Column(modifier = Modifier.fillMaxWidth()) {
+                        Spacer(modifier = Modifier.height(12.dp))
+                        Text(
+                            text = "提前天数",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                        Spacer(modifier = Modifier.height(8.dp))
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            ReminderPlanner.LIBRARY_LEAD_OPTIONS.forEach { days ->
+                                ChoicePill(
+                                    text = "$days 天",
+                                    selected = settings.libraryLeadDays == days,
+                                    onClick = { update(settings.copy(libraryLeadDays = days)) },
+                                )
+                            }
+                        }
+                        Spacer(modifier = Modifier.height(10.dp))
+                        Text(
+                            text = when {
+                                !state.library.hasSavedSession -> "登录图书馆并同步借阅后生效；点击提醒可直达借阅页。"
+                                cachedLibraryCount == 0 -> "当前未检测到在借图书；有借阅记录后会自动开启每日检查。"
+                                else -> "已监听 $cachedLibraryCount 本在借图书的应还日期；无需后台联网即可在到期前提醒。"
+                            },
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                }
+            }
             Spacer(modifier = Modifier.height(14.dp))
-            InfoNote("以上提醒均为本机功能：上课提醒需要已同步当前周课表并允许通知；设备提醒按套餐时长估算，实际状态以 App 内查询为准；低余额提醒需已登录一卡通并在刷新余额后检查。")
+            InfoNote("以上提醒均为本机定时与重启自动恢复（设备提醒重启后也会保留）：上课提醒基于当前周课表，设备提醒按套餐时长估算，低余额与图书到期提醒均每日去重。")
         }
     }
 }

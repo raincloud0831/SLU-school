@@ -56,6 +56,7 @@ import com.slu.campus.domain.formatYuan
 import com.slu.campus.online.LifeCategory
 import com.slu.campus.online.QzxyDeviceInfo
 import com.slu.campus.online.QzxyProject
+import com.slu.campus.online.formatCacheTimestamp
 import com.slu.campus.online.maskPhone
 import com.slu.campus.ui.CampusUiState
 import com.slu.campus.ui.CampusViewModel
@@ -571,11 +572,18 @@ private fun ProjectBalancesCard(
         gradient = heroTealBlueGradient(),
         modifier = modifier,
     ) {
+        val walletCacheStamp = if (qzxy.walletFromCache) formatCacheTimestamp(qzxy.walletUpdatedAtMs) else ""
         Row(verticalAlignment = Alignment.CenterVertically) {
             Text(
-                text = "项目钱包余额",
+                text = if (qzxy.walletFromCache) {
+                    "项目钱包余额 · 离线缓存${if (walletCacheStamp.isNotBlank()) " $walletCacheStamp" else ""}"
+                } else {
+                    "项目钱包余额"
+                },
                 style = MaterialTheme.typography.labelMedium,
                 color = white.copy(alpha = 0.86f),
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
                 modifier = Modifier.weight(1f),
             )
             if (loadingWallets) {

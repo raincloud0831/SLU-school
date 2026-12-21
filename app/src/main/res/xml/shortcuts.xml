@@ -1,0 +1,58 @@
+<?xml version="1.0" encoding="utf-8"?>
+<shortcuts xmlns:android="http://schemas.android.com/apk/res/android">
+    <shortcut
+        android:shortcutId="shortcut_timetable"
+        android:enabled="true"
+        android:icon="@drawable/ic_shortcut_timetable"
+        android:shortcutShortLabel="@string/shortcut_timetable_short"
+        android:shortcutLongLabel="@string/shortcut_timetable_long">
+        <intent
+            android:action="android.intent.action.VIEW"
+            android:targetPackage="com.slu.campus"
+            android:targetClass="com.slu.campus.MainActivity">
+            <extra android:name="slu_nav_target" android:value="timetable" />
+        </intent>
+    </shortcut>
+
+    <shortcut
+        android:shortcutId="shortcut_scan"
+        android:enabled="true"
+        android:icon="@drawable/ic_shortcut_scan"
+        android:shortcutShortLabel="@string/shortcut_scan_short"
+        android:shortcutLongLabel="@string/shortcut_scan_long">
+        <intent
+            android:action="android.intent.action.VIEW"
+            android:targetPackage="com.slu.campus"
+            android:targetClass="com.slu.campus.MainActivity">
+            <extra android:name="slu_nav_target" android:value="add_device" />
+        </intent>
+    </shortcut>
+
+    <shortcut
+        android:shortcutId="shortcut_ykt"
+        android:enabled="true"
+        android:icon="@drawable/ic_shortcut_ykt"
+        android:shortcutShortLabel="@string/shortcut_ykt_short"
+        android:shortcutLongLabel="@string/shortcut_ykt_long">
+        <intent
+            android:action="android.intent.action.VIEW"
+            android:targetPackage="com.slu.campus"
+            android:targetClass="com.slu.campus.MainActivity">
+            <extra android:name="slu_nav_target" android:value="ykt" />
+        </intent>
+    </shortcut>
+
+    <shortcut
+        android:shortcutId="shortcut_library"
+        android:enabled="true"
+        android:icon="@drawable/ic_shortcut_library"
+        android:shortcutShortLabel="@string/shortcut_library_short"
+        android:shortcutLongLabel="@string/shortcut_library_long">
+        <intent
+            android:action="android.intent.action.VIEW"
+            android:targetPackage="com.slu.campus"
+            android:targetClass="com.slu.campus.MainActivity">
+            <extra android:name="slu_nav_target" android:value="library" />
+        </intent>
+    </shortcut>
+</shortcuts>

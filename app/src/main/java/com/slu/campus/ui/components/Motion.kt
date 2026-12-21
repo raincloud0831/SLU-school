@@ -3,6 +3,7 @@ package com.slu.campus.ui.components
 import androidx.compose.animation.ContentTransform
 import androidx.compose.animation.EnterTransition
 import androidx.compose.animation.ExitTransition
+import androidx.compose.animation.SizeTransform
 import androidx.compose.animation.core.CubicBezierEasing
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
@@ -60,6 +61,17 @@ object CampusMotion {
                 fadeOut(tween(140, easing = EaseOut)) +
                     scaleOut(targetScale = 0.99f, animationSpec = tween(140, easing = EaseOut)),
             )
+
+    fun tabSlideTransition(direction: Int): ContentTransform {
+        val sign = if (direction >= 0) 1 else -1
+        return ContentTransform(
+            targetContentEnter = slideInHorizontally(tween(STANDARD_MS, easing = EaseOut)) { sign * (it / 10) } +
+                fadeIn(tween(STANDARD_MS, easing = EaseOut)),
+            initialContentExit = slideOutHorizontally(tween(180, easing = EaseOut)) { -sign * (it / 12) } +
+                fadeOut(tween(150, easing = EaseOut)),
+            sizeTransform = SizeTransform(clip = false),
+        )
+    }
 
     fun weekSlideTransition(direction: Int): ContentTransform {
         val sign = if (direction >= 0) 1 else -1

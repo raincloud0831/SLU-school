@@ -117,6 +117,8 @@ data class YktUiState(
     val balanceLoaded: Boolean = false,
     val balanceError: String? = null,
     val balanceUpdatedAtMs: Long? = null,
+    /** True when the displayed balance came from the local offline cache and has not yet been refreshed online. */
+    val balanceFromCache: Boolean = false,
     val channels: List<YktPayChannel> = emptyList(),
     val channelsLoaded: Boolean = false,
     val channelsError: String? = null,
@@ -137,6 +139,8 @@ data class YktUiState(
     val tradesLoaded: Boolean = false,
     val tradesDays: Int = 30,
     val tradesError: String? = null,
+    val tradesUpdatedAtMs: Long? = null,
+    val tradesFromCache: Boolean = false,
 ) {
     val isLoggedIn: Boolean get() = session != null
 
@@ -195,8 +199,12 @@ data class QzxyUiState(
     val accountName: String? = null,
     val studentNumber: String? = null,
     val wallet: QzxyWallet? = null,
+    val walletUpdatedAtMs: Long? = null,
+    val walletFromCache: Boolean = false,
     val bills: List<QzxyBill> = emptyList(),
     val billsLoaded: Boolean = false,
+    val billsUpdatedAtMs: Long? = null,
+    val billsFromCache: Boolean = false,
     val devices: List<QzxyDeviceInfo> = emptyList(),
     val selectedDevices: Map<LifeCategory, String> = emptyMap(),
     val usage: Map<LifeCategory, LifeUsageState> = emptyMap(),
@@ -267,9 +275,15 @@ data class XqeUiState(
     val maxWeek: Int = 20,
     val selectedDay: Int = 1,
     val periodTimes: Map<Int, XqePeriodTime> = emptyMap(),
+    val timetableUpdatedAtMs: Long? = null,
+    val timetableFromCache: Boolean = false,
     val sessionExpired: Boolean = false,
     /** Quietly prefetched next week; used only by the Sunday "tomorrow" preview. */
     val nextWeekCache: XqeWeek? = null,
+    /** User-supplied room overrides keyed by SluBellSchedule.courseRoomKey(), used to auto-match building schedules. */
+    val courseCustomRooms: Map<String, String> = emptyMap(),
+    /** User-supplied start/end time overrides keyed by SluBellSchedule.courseRoomKey(); takes priority over building schedules. */
+    val courseCustomTimes: Map<String, com.slu.campus.domain.CourseTimeOverride> = emptyMap(),
 ) {
     val isBound: Boolean get() = session != null
 
@@ -327,17 +341,29 @@ data class LibraryUiState(
     val loansLoaded: Boolean = false,
     val loansError: String? = null,
     val loansUpdatedAtMs: Long? = null,
+    val loansFromCache: Boolean = false,
     val history: List<LibraryHistoryItem> = emptyList(),
     val historyLoaded: Boolean = false,
     val historyError: String? = null,
     val searchQuery: String = "",
     val searchResults: List<LibraryBookResult> = emptyList(),
+    val searchPage: Int = 1,
+    val searchTotalPages: Int = 1,
     val searchPerformed: Boolean = false,
     val searchError: String? = null,
     val selectedBookId: String? = null,
     val selectedBook: LibraryBookDetail? = null,
     val bookError: String? = null,
     val renewingLoanKey: String? = null,
+    /** Monthly borrowing goal (school default: 12 books/month). */
+    val monthlyBorrowGoal: Int = 12,
+    /** When true, monthly progress counts all currently unreturned books plus target-month returns (deduped). */
+    val goalIncludeUnreturned: Boolean = true,
+    /** Recent OPAC search keywords, most recent first. */
+    val searchHistory: List<String> = emptyList(),
+    /** Cached holding counts (availableCount to totalCount) populated from detail/batch availability checks. */
+    val bookAvailability: Map<String, Pair<Int, Int>> = emptyMap(),
+    val checkingAvailability: Boolean = false,
 ) {
     val hasSavedSession: Boolean get() = hasStoredCredentials && account.isNotBlank()
     val session: LibraryWebSession?

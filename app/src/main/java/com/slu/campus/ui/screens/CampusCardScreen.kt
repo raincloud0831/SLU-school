@@ -63,6 +63,7 @@ import com.slu.campus.domain.formatMoney
 import com.slu.campus.domain.formatYuan
 import com.slu.campus.online.QzxyRechargeChannel
 import com.slu.campus.online.QzxyRechargePackage
+import com.slu.campus.online.formatCacheTimestamp
 import com.slu.campus.ui.CampusUiState
 import com.slu.campus.ui.CampusViewModel
 import com.slu.campus.ui.DetailRoute
@@ -508,8 +509,14 @@ private fun CampusCardHero(state: CampusUiState) {
             fontWeight = FontWeight.Bold,
         )
         Spacer(modifier = Modifier.height(6.dp))
+        val walletCacheStamp = if (qzxy.walletFromCache) formatCacheTimestamp(qzxy.walletUpdatedAtMs) else ""
         Text(
-            text = if (wallet == null) "正在同步钱包余额…" else "充值到账后刷新余额 · 数据来自趣智钱包接口",
+            text = when {
+                wallet == null -> "正在同步钱包余额…"
+                qzxy.walletFromCache ->
+                    "离线缓存${if (walletCacheStamp.isNotBlank()) " · $walletCacheStamp" else ""} · 联网后点右上角刷新"
+                else -> "充值到账后刷新余额 · 数据来自趣智钱包接口"
+            },
             style = MaterialTheme.typography.bodySmall,
             color = white.copy(alpha = 0.84f),
         )

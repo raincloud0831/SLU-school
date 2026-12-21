@@ -1,9 +1,11 @@
 package com.slu.campus
 
 import com.slu.campus.domain.libraryDueStatus
+import com.slu.campus.domain.mergeLibraryHistoryWithLoans
 import com.slu.campus.domain.normalizeLibraryHistory
 import com.slu.campus.online.LibraryHistoryItem
 import com.slu.campus.online.LibraryLoan
+import com.slu.campus.online.parseLibraryDate
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -145,5 +147,92 @@ class LibraryStatusTest {
         assertFalse(normalized[0].currentlyBorrowed)
         assertEquals("2026-12-14 09:58:23", normalized[0].returnDate)
         assertEquals("", normalized[0].renewDate)
+    }
+
+    @Test
+    fun `merge includes missing active loans pinned first without duplicating active history rows`() {
+        val activeOnlyInLoans = LibraryLoan(
+            key = "loan-new",
+            title = "操作系统概念",
+            callNumber = "TP316 10",
+            borrowDate = "2026/12/18 14:20:00",
+            dueDate = "2027-01-18",
+        )
+        val activeAlsoInHistory = LibraryLoan(
+            key = "loan-renewed",
+            title = "数据结构",
+            callNumber = "TP311 5",
+            borrowDate = "2026-12-10 09:00:00",
+            dueDate = "2027-01-10",
+            renewCount = 1,
+        )
+        val rawHistory = listOf(
+            LibraryHistoryItem(
+                title = "数据结构",
+                callNumber = "TP311 5",
+                borrowDate = "2026-11-20 08:30:00",
+                returnDate = "2026-12-10 09:00:00",
+            ),
+            LibraryHistoryItem(
+                title = "计算机网络",
+                callNumber = "TP393 2",
+                borrowDate = "2026-10-01",
+                returnDate = "2026-10-20",
+            ),
+        )
+
+        val merged = mergeLibraryHistoryWithLoans(rawHistory, listOf(activeOnlyInLoans, activeAlsoInHistory))
+        assertEquals(3, merged.size)
+        // Unreturned loans appear first, sorted by borrow date descending.
+        assertEquals("操作系统概念", merged[0].title)
+        assertTrue(merged[0].currentlyBorrowed)
+        assertEquals("2027-01-18", merged[0].dueDate)
+
+        assertEquals("数据结构", merged[1].title)
+        assertTrue(merged[1].currentlyBorrowed)
+        assertEquals("2026-12-10 09:00:00", merged[1].renewDate)
+        assertEquals("2027-01-10", merged[1].dueDate)
+
+        assertEquals("计算机网络", merged[2].title)
+        assertFalse(merged[2].currentlyBorrowed)
+        assertEquals("2026-10-20", merged[2].returnDate)
+
+        // parseLibraryDate handles slash, single-digit month/day, dot and Chinese date separators.
+        assertEquals(LocalDate.of(2026, 12, 5), parseLibraryDate("2026/12/5 09:15:00"))
+        assertEquals(LocalDate.of(2026, 4, 8), parseLibraryDate("2026-4-8"))
+        assertEquals(LocalDate.of(2026, 12, 1), parseLibraryDate("2026年12月1日"))
+    }
+
+    @Test
+    fun `merge collapses OPAC chained renewal rows into a single history card`() {
+        // Mirrors real school OPAC data: book 1494333 borrowed 12-14, renewed 12-20 23:11:59, returned 12-21.
+        val rawHistory = listOf(
+            LibraryHistoryItem(
+                title = "临床疼痛与麻醉医学",
+                callNumber = "1494333",
+                borrowDate = "2026-12-20 23:11:59",
+                returnDate = "2026-12-21 10:28:55",
+            ),
+            LibraryHistoryItem(
+                title = "临床疼痛与麻醉医学",
+                callNumber = "1494333",
+                borrowDate = "2026-12-14 10:12:03",
+                returnDate = "2026-12-20 23:11:59",
+            ),
+            LibraryHistoryItem(
+                title = "生物研究寻古",
+                callNumber = "1172920",
+                borrowDate = "2026-12-14 10:12:02",
+                returnDate = "2026-12-21 10:28:55",
+            ),
+        )
+        val merged = mergeLibraryHistoryWithLoans(rawHistory, emptyList())
+        assertEquals(2, merged.size)
+        val anesthesia = merged.first { it.callNumber == "1494333" }
+        assertFalse(anesthesia.currentlyBorrowed)
+        assertEquals("2026-12-14 10:12:03", anesthesia.borrowDate)
+        assertEquals("2026-12-21 10:28:55", anesthesia.returnDate)
+        assertEquals("2026-12-20 23:11:59", anesthesia.renewDate)
+        assertEquals(1, anesthesia.renewCount)
     }
 }

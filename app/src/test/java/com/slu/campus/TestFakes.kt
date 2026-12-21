@@ -8,6 +8,7 @@ import com.slu.campus.online.LibraryFirstLoginChallenge
 import com.slu.campus.online.LibraryHolding
 import com.slu.campus.online.LibraryLoan
 import com.slu.campus.online.LibraryRemote
+import com.slu.campus.online.LibrarySearchPage
 import com.slu.campus.online.LibraryWebSession
 import com.slu.campus.online.OnlineException
 import com.slu.campus.online.QzxyAccountInfo
@@ -695,7 +696,9 @@ internal class FakeLibraryRemoteForTests : LibraryRemote {
     var searchResultsValue: List<LibraryBookResult> = listOf(
         LibraryBookResult("0121593034", "检索结果图书", "O13 679", "测试作者", "测试出版社", "2021"),
     )
+    var searchPagesValue: Map<Int, List<LibraryBookResult>> = emptyMap()
     var searchFailure: Throwable? = null
+    var lastSearchPage: Int = 1
     var bookValue: LibraryBookDetail = LibraryBookDetail(
         id = "0121593034",
         title = "检索结果图书",
@@ -769,6 +772,25 @@ internal class FakeLibraryRemoteForTests : LibraryRemote {
         lastSearchQuery = query
         searchFailure?.let { throw it }
         return searchResultsValue
+    }
+
+    override suspend fun searchPage(session: LibraryWebSession, query: String, page: Int): LibrarySearchPage {
+        if (searchPagesValue.isEmpty()) {
+            lastSearchPage = page
+            return super.searchPage(session, query, page)
+        }
+        searchCalls++
+        lastSearchQuery = query
+        lastSearchPage = page
+        searchFailure?.let { throw it }
+        val totalPages = searchPagesValue.keys.maxOrNull()?.coerceAtLeast(1) ?: 1
+        val safePage = page.coerceIn(1, totalPages)
+        return LibrarySearchPage(
+            query = query,
+            page = safePage,
+            totalPages = totalPages,
+            items = searchPagesValue[safePage].orEmpty(),
+        )
     }
 
     override suspend fun book(session: LibraryWebSession, id: String): LibraryBookDetail {

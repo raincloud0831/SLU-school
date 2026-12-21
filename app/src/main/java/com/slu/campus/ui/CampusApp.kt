@@ -2,8 +2,6 @@ package com.slu.campus.ui
 
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedContent
-import androidx.compose.animation.core.animateFloatAsState
-import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Box
@@ -11,7 +9,6 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.navigationBarsPadding
-import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -28,19 +25,13 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.key
-import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveableStateHolder
-import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.platform.LocalDensity
-import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
@@ -58,7 +49,6 @@ import com.slu.campus.ui.screens.LifeScreen
 import com.slu.campus.ui.screens.ProfileScreen
 import com.slu.campus.ui.screens.TimetableScreen
 import com.slu.campus.ui.theme.SLUCampusTheme
-import kotlin.math.roundToInt
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
 
@@ -140,6 +130,7 @@ private fun CampusAppShell(
             state.reminders,
             state.qzxy.washer.ownStatus,
             state.qzxy.hairdryer.order,
+            state.qzxy.usage,
             state.xqe.week,
             state.xqe.periodTimes,
             state.xqe.currentWeek,
@@ -219,13 +210,6 @@ private fun MainScaffold(
     viewModel: CampusViewModel,
 ) {
     val tabStateHolder = rememberSaveableStateHolder()
-    val currentTab = state.tab
-    val previousTab = remember { mutableStateOf(currentTab) }
-    val enterDirection = remember(currentTab) {
-        if (currentTab.ordinal >= previousTab.value.ordinal) 1 else -1
-    }
-    val tabSlideDistancePx = with(LocalDensity.current) { 16.dp.roundToPx() }
-    SideEffect { previousTab.value = currentTab }
     val appearance = state.appearance
     val timetableHasBackground = state.tab == MainTab.TIMETABLE && (
         appearance.timetable.customBgImagePath != null ||
@@ -241,45 +225,25 @@ private fun MainScaffold(
             )
         },
     ) { innerPadding ->
-        Box(
+        AnimatedContent(
+            targetState = state.tab,
             modifier = Modifier
                 .fillMaxSize()
                 .padding(innerPadding)
                 .clipToBounds(),
-        ) {
-            // Only the destination tab is composed; the old tab is removed immediately instead
-            // of rendering two heavy screens (lists + glass + backdrop) during a transition.
-            // The entrance glide uses placement-only animation (no full-screen graphics layer or
-            // alpha compositing), so the main thread is not asked to recompose or re-blend the
-            // whole page on every frame. Combined with the non-debuggable release variant, this
-            // keeps tab switching snappy even with a custom background and liquid glass.
-            key(currentTab) {
-                var entered by remember(currentTab) { mutableStateOf(false) }
-                val enterProgress = animateFloatAsState(
-                    targetValue = if (entered) 1f else 0f,
-                    animationSpec = tween(durationMillis = 170, easing = CampusMotion.EaseOut),
-                    label = "tabEnterProgress",
-                )
-                LaunchedEffect(currentTab) { entered = true }
-                val direction = enterDirection
-                Box(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .offset {
-                            IntOffset(
-                                ((1f - enterProgress.value) * direction * tabSlideDistancePx).roundToInt(),
-                                0,
-                            )
-                        },
-                ) {
-                    tabStateHolder.SaveableStateProvider(currentTab.name) {
-                        when (currentTab) {
-                            MainTab.HOME -> HomeScreen(state = state, viewModel = viewModel)
-                            MainTab.LIFE -> LifeScreen(state = state, viewModel = viewModel)
-                            MainTab.TIMETABLE -> TimetableScreen(state = state, viewModel = viewModel)
-                            MainTab.PROFILE -> ProfileScreen(state = state, viewModel = viewModel)
-                        }
-                    }
+            transitionSpec = {
+                val direction = if (targetState.ordinal >= initialState.ordinal) 1 else -1
+                CampusMotion.tabSlideTransition(direction)
+            },
+            contentKey = { it.name },
+            label = "mainTabTransition",
+        ) { tab ->
+            tabStateHolder.SaveableStateProvider(tab.name) {
+                when (tab) {
+                    MainTab.HOME -> HomeScreen(state = state, viewModel = viewModel)
+                    MainTab.LIFE -> LifeScreen(state = state, viewModel = viewModel)
+                    MainTab.TIMETABLE -> TimetableScreen(state = state, viewModel = viewModel)
+                    MainTab.PROFILE -> ProfileScreen(state = state, viewModel = viewModel)
                 }
             }
         }

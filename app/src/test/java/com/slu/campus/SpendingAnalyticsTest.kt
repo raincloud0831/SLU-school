@@ -218,4 +218,29 @@ class SpendingAnalyticsTest {
         assertEquals(quarter.dailyPoints.sumOf { it.expenseCents }, monthly.sumOf { it.expenseCents })
         assertEquals(quarter.dailyPoints.sumOf { it.incomeCents }, monthly.sumOf { it.incomeCents })
     }
+
+    @Test
+    fun `ykt water wallet transfers are excluded from spending summary and monthly budget`() {
+        val tradesWithWaterTransfer = yktTrades + listOf(
+            ykt("W-XFER-1", "2026-12-20 19:00:00", -3000, "用水支出", "一卡通水控"),
+            ykt("W-XFER-2", "2026-12-18 20:30:00", -2000, "一卡通消费", "用水支出"),
+        )
+        val week = SpendingAnalytics.summarize(
+            qzxyEntries, tradesWithWaterTransfer, SpendingSourceFilter.ALL, SpendingPeriod.WEEK, today,
+        )
+        // Must match baseline week summary (3100 cents expense, 4 transactions), ignoring the 5000 cents water transfers.
+        assertEquals(3100L, week.totalExpenseCents)
+        assertEquals(5000L, week.totalIncomeCents)
+        assertEquals(4, week.transactionCount)
+        assertTrue(week.topMerchantsOrDevices.none { (label, _) -> label.contains("水控") || label.contains("用水支出") })
+
+        val yktOnly = SpendingAnalytics.summarize(
+            qzxyEntries, tradesWithWaterTransfer, SpendingSourceFilter.YKT, SpendingPeriod.MONTH, today,
+        )
+        assertEquals(2300L, yktOnly.totalExpenseCents)
+
+        val budget = SpendingAnalytics.monthlyBudgetProgress(qzxyEntries, tradesWithWaterTransfer, 50, today)
+        assertNotNull(budget)
+        assertEquals(3350L, budget!!.spentCents)
+    }
 }

@@ -113,15 +113,22 @@ class ReminderPlannerTest {
                 deviceReminderEnabled = false,
                 lowBalanceReminderEnabled = true,
                 lowBalanceThresholdYuan = 99,
+                libraryReminderEnabled = false,
+                libraryLeadDays = 99,
             ),
         )
         assertEquals(10, normalized.classLeadMinutes)
         assertEquals(20, normalized.lowBalanceThresholdYuan)
+        assertEquals(3, normalized.libraryLeadDays)
         assertTrue(normalized.classReminderEnabled)
         assertTrue(normalized.lowBalanceReminderEnabled)
         assertEquals(false, normalized.deviceReminderEnabled)
-        val valid = ReminderPlanner.normalize(normalized.copy(classLeadMinutes = 30, lowBalanceThresholdYuan = 50))
+        assertEquals(false, normalized.libraryReminderEnabled)
+        val valid = ReminderPlanner.normalize(
+            normalized.copy(classLeadMinutes = 30, lowBalanceThresholdYuan = 50, libraryLeadDays = 5),
+        )
         assertEquals(30, valid.classLeadMinutes)
         assertEquals(50, valid.lowBalanceThresholdYuan)
+        assertEquals(5, valid.libraryLeadDays)
     }
 }

@@ -42,9 +42,12 @@ class ClassReminderReceiver : BroadcastReceiver() {
 
 class DeviceReminderReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
+        val kindKey = intent.getStringExtra(EXTRA_DEVICE_KIND).orEmpty()
+        ReminderScheduler.clearFiredDevicePlan(context, kindKey)
+        ReminderNotifications.cancelOngoingDeviceStatusByKey(context, kindKey)
         ReminderNotifications.showDeviceReminder(
             context = context,
-            kindKey = intent.getStringExtra(EXTRA_DEVICE_KIND).orEmpty(),
+            kindKey = kindKey,
             modeName = intent.getStringExtra(EXTRA_MODE_NAME).orEmpty(),
         )
     }
@@ -61,7 +64,9 @@ class BootCompletedReceiver : BroadcastReceiver() {
         if (intent.action == Intent.ACTION_BOOT_COMPLETED || intent.action == Intent.ACTION_MY_PACKAGE_REPLACED) {
             ReminderNotifications.ensureChannels(context)
             ReminderScheduler.restoreClassAlarms(context)
+            ReminderScheduler.restoreDeviceAlarms(context)
             LibraryReminderScheduler.restore(context)
+            CampusWidgets.refreshAll(context)
         }
     }
 }

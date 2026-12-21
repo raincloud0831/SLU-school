@@ -86,6 +86,8 @@ data class YktTradeStats(
     val expenseCents: Long = 0,
     val incomeCents: Long = 0,
     val tradeCount: Int = 0,
+    val excludedTransferCount: Int = 0,
+    val excludedTransferCents: Long = 0,
 )
 
 interface YktRemote {
@@ -242,14 +244,38 @@ object YktProtocol {
         return YktTradePage(items = items, total = total.coerceAtLeast(items.size))
     }
 
+    /**
+     * True when a one-card debit is a transfer into the shower/water wallet ("用水支出"),
+     * which should be excluded from expense totals to avoid double-counting with Quzhi water bills.
+     */
+    fun isWaterWalletTransfer(trade: YktTrade): Boolean {
+        if (trade.amountCents >= 0) return false
+        val text = "${trade.desc} ${trade.devName} ${trade.remark}"
+        return text.contains("用水支出")
+    }
+
     fun summarizeTrades(items: List<YktTrade>): YktTradeStats {
         var expense = 0L
         var income = 0L
+        var excludedCount = 0
+        var excludedCents = 0L
         items.forEach { trade ->
-            if (trade.amountCents < 0) expense += -trade.amountCents
-            else if (trade.amountCents > 0) income += trade.amountCents
+            when {
+                isWaterWalletTransfer(trade) -> {
+                    excludedCount += 1
+                    excludedCents += -trade.amountCents
+                }
+                trade.amountCents < 0 -> expense += -trade.amountCents
+                trade.amountCents > 0 -> income += trade.amountCents
+            }
         }
-        return YktTradeStats(expenseCents = expense, incomeCents = income, tradeCount = items.size)
+        return YktTradeStats(
+            expenseCents = expense,
+            incomeCents = income,
+            tradeCount = items.size,
+            excludedTransferCount = excludedCount,
+            excludedTransferCents = excludedCents,
+        )
     }
 
     /** Mirrors the pay_way labels used by the school's bill detail page. */

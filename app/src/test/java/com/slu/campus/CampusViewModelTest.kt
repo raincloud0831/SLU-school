@@ -11,6 +11,7 @@ import com.slu.campus.data.ThemePalette
 import com.slu.campus.data.TimetableAppearance
 import com.slu.campus.online.LifeCategory
 import com.slu.campus.online.LibraryAuthRequiredException
+import com.slu.campus.online.LibraryBookResult
 import com.slu.campus.online.LibraryFirstLoginChallenge
 import com.slu.campus.online.LibraryFirstLoginRequiredException
 import com.slu.campus.online.LibraryHistoryItem
@@ -77,7 +78,7 @@ class CampusViewModelTest {
     fun setUp() {
         Dispatchers.setMain(UnconfinedTestDispatcher())
         app = ApplicationProvider.getApplicationContext()
-        listOf("slu_online_prefs", "slu_secure_store", "slu_campus_prefs").forEach { name ->
+        listOf("slu_online_prefs", "slu_secure_store", "slu_campus_prefs", "slu_offline_cache").forEach { name ->
             app.getSharedPreferences(name, 0).edit().clear().commit()
         }
         qzxy = FakeQzxyRemoteForTests()
@@ -735,6 +736,15 @@ class CampusViewModelTest {
         viewModel.selectXqeSchool(viewModel.uiState.value.xqe.filteredSchools().first())
         viewModel.submitXqeLogin("2024001", "xqe-secret")
 
+        // With offline cache present, cold start immediately shows cached week 5 before online refresh.
+        val cachedFresh = newViewModel().uiState.value.xqe
+        assertTrue(cachedFresh.isBound)
+        assertTrue(cachedFresh.timetableFromCache)
+        assertEquals(5, cachedFresh.selectedWeek)
+        assertEquals(5, cachedFresh.week?.week)
+
+        // With offline cache cleared, focusXqeCurrentWeek still locates current week 5 instead of week 1.
+        app.getSharedPreferences("slu_offline_cache", 0).edit().clear().commit()
         val fresh = newViewModel()
         val initial = fresh.uiState.value.xqe
         assertTrue(initial.isBound)
@@ -748,6 +758,7 @@ class CampusViewModelTest {
         assertEquals(5, located.currentWeek)
         assertEquals(5, located.selectedWeek)
         assertEquals(5, located.week?.week)
+        assertFalse(located.timetableFromCache)
         assertTrue(located.loading.isEmpty())
     }
 
@@ -978,7 +989,9 @@ class CampusViewModelTest {
         assertTrue(reloaded.isLoggedIn)
         assertEquals("2023123456", reloaded.lastAccount)
         assertEquals("ykt-token-1", reloaded.session?.token)
-        assertNull(reloaded.balance)
+        assertEquals(5000L, reloaded.balance?.wallet0Cents)
+        assertTrue(reloaded.balanceFromCache)
+        assertFalse(reloaded.balanceLoaded)
     }
 
     @Test
@@ -1793,5 +1806,175 @@ class CampusViewModelTest {
         assertNull(persisted.libraryOpacPassword)
         assertTrue(LibraryReminderScheduler.loadCachedLoans(app).isEmpty())
         assertEquals(1, library.clearSessionCalls)
+    }
+
+    @Test
+    fun `offline cache restores qzxy ykt xqe and library across restart and clears on logout`() {
+        // 1. Login all four services and sync online data
+        viewModel.submitQzxyLogin("13800138000", "secret123")
+        viewModel.submitYktLogin("2023123456", "onecard-secret")
+        viewModel.loadXqeSchools()
+        viewModel.selectXqeSchool(xqe.schoolsList.first())
+        viewModel.submitXqeLogin("20230001", "xqe-pass")
+        viewModel.selectXqeWeek(2)
+        loginLibrary()
+
+        // 2. Cold restart restores read-only offline caches immediately before network sync
+        val restarted = newViewModel()
+        val s = restarted.uiState.value
+        assertEquals(268.50, s.qzxy.wallet?.balance ?: 0.0, 0.001)
+        assertTrue(s.qzxy.walletFromCache)
+        assertEquals(5000L, s.ykt.balance?.wallet0Cents)
+        assertTrue(s.ykt.balanceFromCache)
+        assertNotNull(s.xqe.week)
+        assertTrue(s.xqe.timetableFromCache)
+        assertEquals(2, s.library.loans.size)
+        assertTrue(s.library.loansFromCache)
+        assertFalse(s.library.sessionValid)
+        // Offline library loans must never be renewable
+        assertTrue(s.library.loans.none { it.renewable || it.checkboxName != null })
+
+        // 3. Online balance refresh after cached cold start must NOT misreport a recharge arrival
+        ykt.balanceValue = ykt.balanceValue!!.copy(wallet0Cents = 8000L)
+        restarted.refreshYktBalance(announce = false)
+        assertFalse(restarted.uiState.value.ykt.balanceFromCache)
+        assertEquals(8000L, restarted.uiState.value.ykt.balance?.wallet0Cents)
+        assertNull(restarted.uiState.value.ykt.notice)
+
+        // 4. Logout clears all offline caches
+        restarted.logoutQzxy()
+        restarted.logoutYkt()
+        restarted.logoutXqe()
+        restarted.logoutLibrary()
+        val afterLogout = newViewModel().uiState.value
+        assertNull(afterLogout.qzxy.wallet)
+        assertNull(afterLogout.ykt.balance)
+        assertNull(afterLogout.xqe.week)
+        assertTrue(afterLogout.library.loans.isEmpty())
+    }
+
+    @Test
+    fun `library search pagination navigates pages and keeps current page on page error`() {
+        loginLibrary()
+        library.searchPagesValue = mapOf(
+            1 to listOf(
+                LibraryBookResult("b1", "Python 编程第1页", "TP311 1", "作者甲", "出版社", "2024"),
+            ),
+            2 to listOf(
+                LibraryBookResult("b2", "Python 编程第2页", "TP311 2", "作者乙", "出版社", "2025"),
+            ),
+            3 to listOf(
+                LibraryBookResult("b3", "Python 编程第3页", "TP311 3", "作者丙", "出版社", "2026"),
+            ),
+        )
+
+        viewModel.searchLibraryBooks("Python")
+        var state = viewModel.uiState.value.library
+        assertEquals(1, state.searchPage)
+        assertEquals(3, state.searchTotalPages)
+        assertEquals("Python 编程第1页", state.searchResults.single().title)
+
+        viewModel.loadLibrarySearchPage(2)
+        state = viewModel.uiState.value.library
+        assertEquals(2, state.searchPage)
+        assertEquals(3, state.searchTotalPages)
+        assertEquals("Python 编程第2页", state.searchResults.single().title)
+
+        // Page load failure keeps currently visible page results instead of blanking the screen
+        library.searchFailure = IllegalStateException("timeout")
+        viewModel.loadLibrarySearchPage(3)
+        state = viewModel.uiState.value.library
+        assertEquals(2, state.searchPage)
+        assertEquals("Python 编程第2页", state.searchResults.single().title)
+        assertNotNull(state.searchError)
+    }
+
+    @Test
+    fun `notification targets route to shower life add device and alerts`() {
+        viewModel.handleNotificationTarget(com.slu.campus.widget.ReminderNotifications.NAV_LIFE)
+        assertEquals(MainTab.LIFE, viewModel.uiState.value.tab)
+
+        viewModel.handleNotificationTarget(com.slu.campus.widget.ReminderNotifications.NAV_ADD_DEVICE)
+        assertEquals(DetailRoute.BindQzxy, viewModel.uiState.value.detail)
+
+        viewModel.handleNotificationTarget(com.slu.campus.widget.ReminderNotifications.NAV_ALERTS)
+        assertEquals(DetailRoute.Alerts, viewModel.uiState.value.detail)
+    }
+
+    @Test
+    fun `course custom room updates building schedule and persists across restart`() {
+        viewModel.loadXqeSchools()
+        viewModel.selectXqeSchool(xqe.schoolsList.first())
+        viewModel.submitXqeLogin("20230001", "xqe-pass")
+
+        val mondayFirst = viewModel.uiState.value.xqe.week!!.coursesFor(1).first()
+        // Sample course is in "博学楼 B203" -> normalized to "B203" (BCFGQ -> 08:15-09:50)
+        assertEquals("B203", mondayFirst.room)
+        assertEquals("08:15", mondayFirst.startTime)
+        assertEquals("09:50", mondayFirst.endTime)
+
+        // Override to DEHK building + verify custom start/end time override
+        viewModel.setCourseCustomRoom(mondayFirst, "明德楼 d-02室")
+        val updated = viewModel.uiState.value.xqe.week!!.coursesFor(1).first()
+        assertEquals("D02", updated.room)
+        assertEquals("08:10", updated.startTime)
+        assertEquals("09:45", updated.endTime)
+
+        assertTrue(viewModel.setCourseCustomSchedule(updated, "A楼000", "08:30", "10:00"))
+        val customTimed = viewModel.uiState.value.xqe.week!!.coursesFor(1).first()
+        assertEquals("A000", customTimed.room)
+        assertEquals("08:30", customTimed.startTime)
+        assertEquals("10:00", customTimed.endTime)
+
+        // Restart preserves custom room and custom start/end time
+        val restarted = newViewModel()
+        val afterRestart = restarted.uiState.value.xqe.week!!.coursesFor(1).first()
+        assertEquals("A000", afterRestart.room)
+        assertEquals("08:30", afterRestart.startTime)
+        assertEquals("10:00", afterRestart.endTime)
+
+        // Clearing custom schedule restores original normalized room and schedule
+        assertTrue(viewModel.setCourseCustomSchedule(customTimed, "", "", ""))
+        val restored = viewModel.uiState.value.xqe.week!!.coursesFor(1).first()
+        assertEquals("B203", restored.room)
+        assertEquals("08:15", restored.startTime)
+        assertEquals("09:50", restored.endTime)
+    }
+
+    @Test
+    fun `library monthly goal search history availability check and offline bills cache work`() {
+        loginLibrary()
+        viewModel.setLibraryMonthlyGoal(15)
+        assertEquals(15, viewModel.uiState.value.library.monthlyBorrowGoal)
+        assertTrue(viewModel.uiState.value.library.goalIncludeUnreturned)
+        viewModel.setLibraryGoalIncludeUnreturned(false)
+        assertFalse(viewModel.uiState.value.library.goalIncludeUnreturned)
+        val afterGoalRestart = newViewModel().uiState.value.library
+        assertEquals(15, afterGoalRestart.monthlyBorrowGoal)
+        assertFalse(afterGoalRestart.goalIncludeUnreturned)
+        viewModel.setLibraryGoalIncludeUnreturned(true)
+
+        viewModel.searchLibraryBooks("Python")
+        viewModel.searchLibraryBooks("算法")
+        assertEquals(listOf("算法", "Python"), viewModel.uiState.value.library.searchHistory)
+
+        viewModel.checkLibraryPageAvailability()
+        assertEquals(1 to 1, viewModel.uiState.value.library.bookAvailability["0121593034"])
+
+        viewModel.removeLibrarySearchHistory("Python")
+        assertEquals(listOf("算法"), viewModel.uiState.value.library.searchHistory)
+        viewModel.clearLibrarySearchHistory()
+        assertTrue(viewModel.uiState.value.library.searchHistory.isEmpty())
+
+        // Offline bill & library history snapshots restore on restart so monthly m/n never drops to active-only count
+        viewModel.loadLibraryHistory(force = true)
+        viewModel.submitQzxyLogin("13800138000", "secret123")
+        viewModel.submitYktLogin("2023123456", "onecard-secret")
+        val restarted = newViewModel().uiState.value
+        assertTrue(restarted.library.history.isNotEmpty())
+        assertTrue(restarted.qzxy.projectBills.isNotEmpty())
+        assertTrue(restarted.qzxy.billsFromCache)
+        assertTrue(restarted.ykt.trades.isNotEmpty())
+        assertTrue(restarted.ykt.tradesFromCache)
     }
 }

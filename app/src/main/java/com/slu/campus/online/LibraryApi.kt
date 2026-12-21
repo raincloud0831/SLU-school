@@ -41,6 +41,16 @@ class LibraryApi : LibraryRemote {
         .cookieJar(cookieJar)
         .build()
 
+    @Volatile
+    private var lastSearchState: CachedSearchState? = null
+
+    private data class CachedSearchState(
+        val query: String,
+        val page: Int,
+        val totalPages: Int,
+        val html: String,
+    )
+
     override suspend fun login(account: String, webVpnPassword: String, opacPassword: String): LibraryWebSession {
         val loginAccount = account.trim()
         if (loginAccount.isBlank()) throw LibraryLoginException("请输入学号")
@@ -220,6 +230,7 @@ class LibraryApi : LibraryRemote {
 
     override fun clearSession() {
         cookieJar.clear()
+        lastSearchState = null
     }
 
     override suspend fun loans(session: LibraryWebSession): List<LibraryLoan> {
@@ -247,44 +258,148 @@ class LibraryApi : LibraryRemote {
     }
 
     override suspend fun history(session: LibraryWebSession): List<LibraryHistoryItem> {
-        val html = fetchHtml(session, "BorrowHistory.aspx")
-        return LibraryPageParser.parseHistory(html)
+        val firstHtml = fetchHtml(session, "BorrowHistory.aspx")
+        val firstItems = LibraryPageParser.parseHistory(firstHtml)
+
+        val collected = LinkedHashMap<String, LibraryHistoryItem>()
+        fun addAll(items: List<LibraryHistoryItem>): Int {
+            var added = 0
+            items.forEach { item ->
+                val key = "${item.title}|${item.callNumber}|${item.borrowDate}|${item.returnDate}|${item.renewDate}"
+                if (collected.putIfAbsent(key, item) == null) added++
+            }
+            return added
+        }
+        addAll(firstItems)
+
+        var fetchedPages = 1
+        var latestHtml = firstHtml
+        val maxExtraPages = 24
+
+        // 1. School OPAC's BorrowHistory.aspx uses GridView First/Prev/Next/Last image buttons
+        //    (`__doPostBack('ctl00$ContentPlaceHolder1$GridView1','Page$Next')`).
+        if (LibraryPageParser.parseHistoryNextPage(firstHtml) != null) {
+            for (step in 1..maxExtraPages) {
+                val nextTrigger = LibraryPageParser.parseHistoryNextPage(latestHtml) ?: break
+                val fields = LibraryPageParser.formFields(latestHtml)
+                if (fields.isEmpty()) break
+                fields["__EVENTTARGET"] = nextTrigger.first
+                fields["__EVENTARGUMENT"] = nextTrigger.second
+                val nextHtml = runCatching { fetchHtml(session, "BorrowHistory.aspx", fields) }.getOrNull()
+                    ?: break
+                latestHtml = nextHtml
+                val parsed = LibraryPageParser.parseHistory(nextHtml)
+                val added = addAll(parsed)
+                fetchedPages++
+                if (parsed.isEmpty() || added == 0) break
+            }
+        } else {
+            // 2. Fallback for AspNetPager or numeric GridView Page$N pagers.
+            val pager = LibraryPageParser.parseHistoryPager(firstHtml)
+            val totalPages = pager?.totalPages?.coerceAtLeast(1) ?: 1
+            if (pager != null && totalPages > 1) {
+                for (page in 2..minOf(totalPages, 1 + maxExtraPages)) {
+                    val fields = LibraryPageParser.formFields(latestHtml)
+                    if (fields.isEmpty()) break
+                    fields["__EVENTTARGET"] = pager.eventTarget
+                    fields["__EVENTARGUMENT"] = "${pager.argPrefix}$page"
+                    val nextHtml = runCatching { fetchHtml(session, "BorrowHistory.aspx", fields) }.getOrNull() ?: break
+                    latestHtml = nextHtml
+                    val parsed = LibraryPageParser.parseHistory(nextHtml)
+                    val added = addAll(parsed)
+                    fetchedPages++
+                    if (parsed.isEmpty() || added == 0) break
+                }
+            }
+        }
+
+        runCatching { Log.d("SLULibraryApi", "history pages=$fetchedPages items=${collected.size}") }
+        if (fetchedPages <= 1) return firstItems
+        return collected.values.sortedWith(
+            compareByDescending<LibraryHistoryItem> { parseLibraryDate(it.borrowDate) ?: LocalDate.MIN }
+                .thenByDescending { it.borrowDate },
+        )
     }
 
     override suspend fun search(session: LibraryWebSession, query: String): List<LibraryBookResult> {
-        val keyword = query.trim()
-        if (keyword.isBlank()) return emptyList()
-        if (keyword.length > 100) throw LibraryParseException("检索词过长，请控制在 100 字以内")
-        val formHtml = fetchHtml(session, "Search.aspx")
-        val fields = LibraryPageParser.formFields(formHtml)
-        fields["ctl00\$ContentPlaceHolder1\$TBSerchWord"] = keyword
-        fields["ctl00\$ContentPlaceHolder1\$SearchButton.x"] = "20"
-        fields["ctl00\$ContentPlaceHolder1\$SearchButton.y"] = "10"
-        var currentHtml = fetchHtml(session, "Search.aspx", fields)
+        val first = searchPage(session, query, page = 1)
+        if (first.totalPages <= 1) return first.items
         val collected = LinkedHashMap<String, LibraryBookResult>()
-        LibraryPageParser.parseSearchResults(currentHtml).forEach { collected[it.id] = it }
-        val totalPages = LibraryPageParser.parseSearchPageCount(currentHtml).coerceAtMost(MAX_SEARCH_PAGES)
-        var fetchedPages = 1
-        for (page in 2..totalPages) {
-            val pageFields = LibraryPageParser.formFields(currentHtml)
-            pageFields["__EVENTTARGET"] = "ctl00\$ContentPlaceHolder1\$AspNetPager1"
-            pageFields["__EVENTARGUMENT"] = page.toString()
-            pageFields["ctl00\$ContentPlaceHolder1\$TBSerchWord"] = keyword
-            val pageHtml = fetchHtml(session, "Search.aspx", pageFields)
-            val pageResults = LibraryPageParser.parseSearchResults(pageHtml)
+        first.items.forEach { collected[it.id] = it }
+        val limit = first.totalPages.coerceAtMost(MAX_SEARCH_PAGES)
+        for (page in 2..limit) {
+            val next = searchPage(session, query, page = page)
             var added = 0
-            pageResults.forEach { book ->
+            next.items.forEach { book ->
                 if (book.id !in collected) {
                     collected[book.id] = book
                     added++
                 }
             }
-            currentHtml = pageHtml
-            fetchedPages = page
-            if (pageResults.isEmpty() || added == 0) break
+            if (next.items.isEmpty() || added == 0) break
         }
-        runCatching { Log.d("SLULibraryApi", "search pages=$fetchedPages/$totalPages results=${collected.size}") }
         return collected.values.toList()
+    }
+
+    override suspend fun searchPage(session: LibraryWebSession, query: String, page: Int): LibrarySearchPage {
+        val keyword = query.trim()
+        if (keyword.isBlank()) return LibrarySearchPage("", 1, 1, emptyList())
+        if (keyword.length > 100) throw LibraryParseException("检索词过长，请控制在 100 字以内")
+        val requestedPage = page.coerceAtLeast(1)
+
+        // Reuse the latest Search.aspx viewstate when paging within the same keyword.
+        val cached = lastSearchState?.takeIf { it.query == keyword }
+        val targetHtml = if (cached != null && requestedPage > 1) {
+            val clamped = requestedPage.coerceAtMost(cached.totalPages.coerceAtLeast(1))
+            val pageFields = LibraryPageParser.formFields(cached.html)
+            pageFields["__EVENTTARGET"] = "ctl00\$ContentPlaceHolder1\$AspNetPager1"
+            pageFields["__EVENTARGUMENT"] = clamped.toString()
+            pageFields["ctl00\$ContentPlaceHolder1\$TBSerchWord"] = keyword
+            fetchHtml(session, "Search.aspx", pageFields)
+        } else {
+            val formHtml = fetchHtml(session, "Search.aspx")
+            val fields = LibraryPageParser.formFields(formHtml)
+            fields["ctl00\$ContentPlaceHolder1\$TBSerchWord"] = keyword
+            fields["ctl00\$ContentPlaceHolder1\$SearchButton.x"] = "20"
+            fields["ctl00\$ContentPlaceHolder1\$SearchButton.y"] = "10"
+            val firstHtml = fetchHtml(session, "Search.aspx", fields)
+            if (requestedPage == 1) {
+                firstHtml
+            } else {
+                val pages = LibraryPageParser.parseSearchPageCount(firstHtml).coerceIn(1, MAX_SEARCH_PAGES)
+                val clamped = requestedPage.coerceAtMost(pages)
+                if (clamped <= 1) {
+                    firstHtml
+                } else {
+                    val pageFields = LibraryPageParser.formFields(firstHtml)
+                    pageFields["__EVENTTARGET"] = "ctl00\$ContentPlaceHolder1\$AspNetPager1"
+                    pageFields["__EVENTARGUMENT"] = clamped.toString()
+                    pageFields["ctl00\$ContentPlaceHolder1\$TBSerchWord"] = keyword
+                    fetchHtml(session, "Search.aspx", pageFields)
+                }
+            }
+        }
+
+        val items = LibraryPageParser.parseSearchResults(targetHtml)
+        val totalPages = maxOf(
+            LibraryPageParser.parseSearchPageCount(targetHtml).coerceIn(1, MAX_SEARCH_PAGES),
+            cached?.totalPages ?: 1,
+            1,
+        )
+        val effectivePage = requestedPage.coerceIn(1, totalPages)
+        lastSearchState = CachedSearchState(
+            query = keyword,
+            page = effectivePage,
+            totalPages = totalPages,
+            html = targetHtml,
+        )
+        runCatching { Log.d("SLULibraryApi", "searchPage page=$effectivePage/$totalPages items=${items.size}") }
+        return LibrarySearchPage(
+            query = keyword,
+            page = effectivePage,
+            totalPages = totalPages,
+            items = items,
+        )
     }
 
     override suspend fun book(session: LibraryWebSession, id: String): LibraryBookDetail {

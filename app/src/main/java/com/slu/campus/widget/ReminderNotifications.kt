@@ -1,5 +1,6 @@
 package com.slu.campus.widget
 
+import android.app.AlarmManager
 import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
@@ -16,16 +17,19 @@ enum class DeviceKind(
     val key: String,
     val requestCode: Int,
     val notificationId: Int,
+    val ongoingId: Int,
     val label: String,
 ) {
-    WASHER("washer", 7201, 7301, "洗衣机"),
-    HAIRDRYER("hairdryer", 7202, 7302, "吹风机"),
+    WASHER("washer", 7201, 7301, 7601, "洗衣机"),
+    HAIRDRYER("hairdryer", 7202, 7302, 7602, "吹风机"),
+    SHOWER("shower", 7203, 7303, 7603, "热水器"),
 }
 
 /** Local notification channels and posts. All notification failures are swallowed (best effort). */
 object ReminderNotifications {
     const val CHANNEL_CLASS = "slu_class_reminders"
     const val CHANNEL_DEVICE = "slu_device_reminders"
+    const val CHANNEL_DEVICE_LIVE = "slu_device_live_status"
     const val CHANNEL_BALANCE = "slu_balance_reminders"
     const val CHANNEL_LIBRARY = "slu_library_reminders"
 
@@ -33,8 +37,18 @@ object ReminderNotifications {
     const val NAV_TIMETABLE = "timetable"
     const val NAV_WASHER = "washer"
     const val NAV_HAIRDRYER = "hairdryer"
+    const val NAV_SHOWER = "shower"
+    const val NAV_LIFE = "life"
+    const val NAV_ADD_DEVICE = "add_device"
     const val NAV_YKT = "ykt"
     const val NAV_LIBRARY = "library"
+    const val NAV_ALERTS = "alerts"
+
+    fun canScheduleExactAlarms(context: Context): Boolean {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S) return true
+        val manager = context.getSystemService(AlarmManager::class.java) ?: return false
+        return runCatching { manager.canScheduleExactAlarms() }.getOrDefault(false)
+    }
 
     fun ensureChannels(context: Context) {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return
@@ -46,8 +60,15 @@ object ReminderNotifications {
                 },
             )
             manager.createNotificationChannel(
-                NotificationChannel(CHANNEL_DEVICE, "洗衣与吹风提醒", NotificationManager.IMPORTANCE_DEFAULT).apply {
+                NotificationChannel(CHANNEL_DEVICE, "洗衣与吹风提醒", NotificationManager.IMPORTANCE_HIGH).apply {
                     description = "洗衣或吹风预计结束时提醒打开 App 确认"
+                },
+            )
+            manager.createNotificationChannel(
+                NotificationChannel(CHANNEL_DEVICE_LIVE, "设备运行实时倒计时", NotificationManager.IMPORTANCE_LOW).apply {
+                    description = "洗衣机、吹风机或热水器进行中时，在状态栏静默常驻显示剩余/已用时间"
+                    setSound(null, null)
+                    enableVibration(false)
                 },
             )
             manager.createNotificationChannel(
@@ -80,6 +101,7 @@ object ReminderNotifications {
         val navTarget = when (kind) {
             DeviceKind.WASHER -> NAV_WASHER
             DeviceKind.HAIRDRYER -> NAV_HAIRDRYER
+            DeviceKind.SHOWER -> NAV_SHOWER
         }
         return post(
             context = context,
@@ -88,6 +110,7 @@ object ReminderNotifications {
             title = "${kind.label}预计已结束",
             text = "「$mode」按套餐时长预计已结束，请打开 SLU 校园通查看设备状态和实际扣费。",
             navTarget = navTarget,
+            highPriority = true,
         )
     }
 
@@ -110,6 +133,83 @@ object ReminderNotifications {
             text = text,
             navTarget = NAV_LIBRARY,
         )
+
+    fun showTestNotification(context: Context): Boolean =
+        post(
+            context = context,
+            id = 7999,
+            channel = CHANNEL_CLASS,
+            title = "SLU 校园通 · 通知测试正常",
+            text = "本地提醒通道工作正常，点击本通知可直接回到应用。",
+            navTarget = NAV_ALERTS,
+            highPriority = true,
+        )
+
+    /**
+     * Posts a silent ongoing status-bar notification with native system Chronometer countdown
+     * (or elapsed timer for open-ended shower sessions) and optional progress bar.
+     */
+    fun showOngoingDeviceStatus(
+        context: Context,
+        kind: DeviceKind,
+        title: String,
+        subtitle: String,
+        anchorTimeMs: Long,
+        countDown: Boolean,
+        totalSeconds: Int,
+        remainingSeconds: Int,
+        navTarget: String,
+    ): Boolean = runCatching {
+        ensureChannels(context)
+        val manager = NotificationManagerCompat.from(context)
+        if (!manager.areNotificationsEnabled()) return@runCatching false
+        val launch = Intent(context, MainActivity::class.java).apply {
+            flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP
+            putExtra(EXTRA_NAV_TARGET, navTarget)
+        }
+        val pending = PendingIntent.getActivity(
+            context,
+            kind.ongoingId,
+            launch,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+        )
+        val builder = NotificationCompat.Builder(context, CHANNEL_DEVICE_LIVE)
+            .setSmallIcon(R.drawable.ic_stat_slu)
+            .setContentTitle(title)
+            .setContentText(subtitle)
+            .setCategory(NotificationCompat.CATEGORY_PROGRESS)
+            .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
+            .setOngoing(true)
+            .setOnlyAlertOnce(true)
+            .setAutoCancel(false)
+            .setSilent(true)
+            .setShowWhen(true)
+            .setWhen(anchorTimeMs)
+            .setUsesChronometer(true)
+            .setContentIntent(pending)
+            .setPriority(NotificationCompat.PRIORITY_LOW)
+        if (countDown && Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
+            builder.setChronometerCountDown(true)
+        }
+        if (countDown && totalSeconds > 0) {
+            val elapsed = (totalSeconds - remainingSeconds).coerceIn(0, totalSeconds)
+            builder.setProgress(totalSeconds, elapsed, false)
+        }
+        manager.notify(kind.ongoingId, builder.build())
+        true
+    }.getOrDefault(false)
+
+    fun cancelOngoingDeviceStatus(context: Context, kind: DeviceKind) {
+        runCatching { NotificationManagerCompat.from(context).cancel(kind.ongoingId) }
+    }
+
+    fun cancelOngoingDeviceStatusByKey(context: Context, kindKey: String) {
+        DeviceKind.entries.firstOrNull { it.key == kindKey }?.let { cancelOngoingDeviceStatus(context, it) }
+    }
+
+    fun cancelAllOngoingDeviceStatuses(context: Context) {
+        DeviceKind.entries.forEach { cancelOngoingDeviceStatus(context, it) }
+    }
 
     private fun post(
         context: Context,
@@ -138,6 +238,8 @@ object ReminderNotifications {
             .setContentTitle(title)
             .setContentText(text)
             .setStyle(NotificationCompat.BigTextStyle().bigText(text))
+            .setCategory(NotificationCompat.CATEGORY_REMINDER)
+            .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
             .setAutoCancel(true)
             .setContentIntent(pending)
             .setPriority(if (highPriority) NotificationCompat.PRIORITY_HIGH else NotificationCompat.PRIORITY_DEFAULT)

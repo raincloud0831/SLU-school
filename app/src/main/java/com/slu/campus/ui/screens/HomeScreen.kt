@@ -56,6 +56,7 @@ import com.slu.campus.domain.buildTomorrowPreview
 import com.slu.campus.online.LifeCategory
 import com.slu.campus.online.XqeCourse
 import com.slu.campus.online.XqeTerm
+import com.slu.campus.online.formatCacheTimestamp
 import com.slu.campus.online.weekdayLabel
 import com.slu.campus.ui.CampusUiState
 import com.slu.campus.ui.CampusViewModel
@@ -141,6 +142,14 @@ fun HomeScreen(
         val library = state.library
         if (library.hasSavedSession && !library.sessionChecked && !library.loansLoading) {
             viewModel.loadLibraryLoans(force = true, announce = false)
+        }
+    }
+    LaunchedEffect(state.library.sessionValid, state.library.loansLoaded, state.library.historyLoaded) {
+        val library = state.library
+        // Keep borrow history synced on the home dashboard too so monthly m/n progress includes
+        // returned books from this month instead of showing only active unreturned loans.
+        if (library.sessionValid && !library.historyLoaded && !library.historyLoading) {
+            viewModel.loadLibraryHistory(force = false, announce = false)
         }
     }
 
@@ -269,10 +278,21 @@ fun HomeScreen(
                             Spacer(modifier = Modifier.width(12.dp))
                             Column(modifier = Modifier.weight(1f)) {
                                 val balanceProjects = orderProjectsForBalance(qzxy.projects)
+                                val walletCacheStamp = if (qzxy.walletFromCache) {
+                                    formatCacheTimestamp(qzxy.walletUpdatedAtMs)
+                                } else {
+                                    ""
+                                }
                                 Text(
-                                    text = "项目钱包余额",
+                                    text = if (qzxy.walletFromCache) {
+                                        "项目钱包余额 · 离线缓存${if (walletCacheStamp.isNotBlank()) " $walletCacheStamp" else ""}"
+                                    } else {
+                                        "项目钱包余额"
+                                    },
                                     style = MaterialTheme.typography.labelSmall,
                                     color = colors.onSurfaceVariant,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
                                 )
                                 Spacer(modifier = Modifier.height(3.dp))
                                 if (balanceProjects.size >= 2) {
@@ -376,10 +396,23 @@ fun HomeScreen(
                 )
             }
             item {
+                val ttCacheStamp = if (xqe.timetableFromCache && xqe.week != null) {
+                    formatCacheTimestamp(xqe.timetableUpdatedAtMs)
+                } else {
+                    ""
+                }
+                val ttSupporting = xqe.session?.let {
+                    val base = "${it.schoolName.ifBlank { "喜鹊儿" }} · ${it.name.ifBlank { it.account }}"
+                    if (xqe.timetableFromCache && xqe.week != null) {
+                        "$base · 离线缓存${if (ttCacheStamp.isNotBlank()) " $ttCacheStamp" else ""}"
+                    } else {
+                        base
+                    }
+                }
                 SectionHeader(
                     title = "今日课表",
                     modifier = Modifier.padding(horizontal = PagePadding).padding(top = 22.dp, bottom = 10.dp),
-                    supporting = xqe.session?.let { "${it.schoolName.ifBlank { "喜鹊儿" }} · ${it.name.ifBlank { it.account }}" },
+                    supporting = ttSupporting,
                     actionLabel = if (xqe.isBound) "完整课表" else null,
                     onAction = if (xqe.isBound) ({ viewModel.selectTab(MainTab.TIMETABLE) }) else null,
                 )
@@ -953,7 +986,8 @@ private fun TodayHero(
             val earliest = tomorrowPreview.earliestCourse
             val previewText = when {
                 tomorrowPreview.isNextWeekNotLoaded -> "明日课表尚未加载 · 点击查看课表"
-                earliest != null -> "明日首节 ${earliest.startTime.ifBlank { "时间待定" }} · ${earliest.name} @${earliest.room.ifBlank { "地点待定" }}"
+                earliest != null -> "明日首节 ${earliest.startTime.ifBlank { "时间待定" }} · ${earliest.name}" +
+                    if (earliest.room.isNotBlank()) " · ${earliest.room}" else ""
                 else -> null
             }
             if (previewText != null) {

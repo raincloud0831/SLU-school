@@ -30,7 +30,9 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.slu.campus.data.Accent
+import com.slu.campus.domain.calculateMonthlyBorrowProgress
 import com.slu.campus.domain.libraryDueStatus
+import com.slu.campus.online.formatCacheTimestamp
 import com.slu.campus.ui.LibraryUiState
 import java.time.LocalDate
 
@@ -51,12 +53,24 @@ fun LibraryHomeCard(
     val today = LocalDate.now()
     val checking = library.loansLoading || (library.hasSavedSession && !library.sessionChecked)
     val expired = library.hasSavedSession && library.sessionChecked && !library.sessionValid
+    val showingOfflineCache = !library.sessionValid && library.loansFromCache &&
+        (library.loans.isNotEmpty() || library.history.isNotEmpty())
+    val cacheStamp = formatCacheTimestamp(library.loansUpdatedAtMs)
     val nearest = library.loans.minByOrNull { it.dueLocalDate ?: LocalDate.MAX }
     val nearestStatus = nearest?.let { libraryDueStatus(it, today) }
+    val hasHistoryBasis = library.historyLoaded || library.history.isNotEmpty()
+    val monthlyProgress = calculateMonthlyBorrowProgress(
+        loans = library.loans,
+        history = library.history,
+        goal = library.monthlyBorrowGoal,
+        includesHistory = hasHistoryBasis,
+        includeAllUnreturned = library.goalIncludeUnreturned,
+    )
     val subtitle = when {
         checking -> "正在同步借阅信息…"
         library.sessionValid && library.loans.isEmpty() -> "当前没有借阅中的图书"
         library.sessionValid -> "馆藏检索 · 续借 · 到期提醒"
+        showingOfflineCache -> "离线缓存${if (cacheStamp.isNotBlank()) " · $cacheStamp" else ""} · 仅查看"
         !library.loansError.isNullOrBlank() -> "借阅同步失败，可重试或重新登录"
         expired -> "登录已失效，点击重新登录"
         else -> "连接 WebVPN 后查看借阅、续借与到期提醒"
@@ -121,7 +135,7 @@ fun LibraryHomeCard(
                         color = colors.onSurfaceVariant,
                     )
                 }
-                library.sessionValid -> Row(
+                library.sessionValid || showingOfflineCache -> Row(
                     modifier = Modifier
                         .fillMaxWidth()
                         .clickable(onClick = onOpen)
@@ -131,8 +145,8 @@ fun LibraryHomeCard(
                     Column(modifier = Modifier.weight(1f)) {
                         if (library.loans.isEmpty()) {
                             Text(
-                                text = "查看借阅与借阅历史",
-                                style = MaterialTheme.typography.bodyMedium,
+                                text = "当前暂无未还图书",
+                                style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Medium),
                                 color = colors.onSurface,
                             )
                         } else {
@@ -140,6 +154,7 @@ fun LibraryHomeCard(
                             Text(
                                 text = buildString {
                                     append("当前借阅 ${library.loans.size} 本")
+                                    if (showingOfflineCache) append("（缓存）")
                                     if (nearestStatus != null) append(" · ${nearestStatus.label}")
                                     if (overdueCount > 0 && nearestStatus?.overdue != true) append(" · $overdueCount 本超期")
                                 },
@@ -163,14 +178,45 @@ fun LibraryHomeCard(
                                 )
                             }
                         }
+                        Spacer(modifier = Modifier.height(3.dp))
+                        val progressText = when {
+                            library.historyLoading && !hasHistoryBasis -> "正在汇总本月借阅进度…"
+                            monthlyProgress.completed ->
+                                "本月已借 ${monthlyProgress.borrowedCount}/${monthlyProgress.goal} 本 · 已达标"
+                            else ->
+                                "本月已借 ${monthlyProgress.borrowedCount}/${monthlyProgress.goal} 本 · 还差 ${monthlyProgress.remainingCount} 本未借"
+                        }
+                        Text(
+                            text = progressText,
+                            style = MaterialTheme.typography.labelSmall.copy(
+                                fontFeatureSettings = "tnum",
+                                fontWeight = FontWeight.Medium,
+                            ),
+                            color = when {
+                                library.historyLoading && !hasHistoryBasis -> colors.onSurfaceVariant
+                                monthlyProgress.completed -> colors.primary
+                                else -> colors.tertiary
+                            },
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
                     }
                     Spacer(modifier = Modifier.width(8.dp))
-                    Icon(
-                        imageVector = Icons.Rounded.ChevronRight,
-                        contentDescription = null,
-                        tint = colors.onSurfaceVariant.copy(alpha = 0.65f),
-                        modifier = Modifier.size(18.dp),
-                    )
+                    if (showingOfflineCache) {
+                        TextButton(
+                            onClick = onRetry,
+                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
+                        ) {
+                            Text("重试", style = MaterialTheme.typography.labelMedium)
+                        }
+                    } else {
+                        Icon(
+                            imageVector = Icons.Rounded.ChevronRight,
+                            contentDescription = null,
+                            tint = colors.onSurfaceVariant.copy(alpha = 0.65f),
+                            modifier = Modifier.size(18.dp),
+                        )
+                    }
                 }
                 !library.loansError.isNullOrBlank() -> Row(
                     modifier = Modifier.fillMaxWidth().padding(start = 16.dp, end = 8.dp, top = 6.dp, bottom = 6.dp),

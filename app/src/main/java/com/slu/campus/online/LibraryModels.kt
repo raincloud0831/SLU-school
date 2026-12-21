@@ -44,6 +44,10 @@ data class LibraryHistoryItem(
     /** For a still-borrowed copy the OPAC "归还时间" column may actually hold its latest renewal time. */
     val renewDate: String = "",
     val currentlyBorrowed: Boolean = false,
+    /** Populated from the active loan list when this copy is currently unreturned. */
+    val dueDate: String = "",
+    /** Number of chained renewal records collapsed into this single borrow entry. */
+    val renewCount: Int = 0,
 )
 
 data class LibraryBookResult(
@@ -109,6 +113,13 @@ class LibraryFirstLoginRequiredException(
 /** Thrown when a library page cannot be parsed into the expected structure. */
 class LibraryParseException(message: String) : Exception(message)
 
+data class LibrarySearchPage(
+    val query: String,
+    val page: Int,
+    val totalPages: Int,
+    val items: List<LibraryBookResult>,
+)
+
 interface LibraryRemote {
     /** Logs into WebVPN (account + WebVPN password) and OPAC (reader account + library password). */
     suspend fun login(account: String, webVpnPassword: String, opacPassword: String): LibraryWebSession
@@ -125,13 +136,33 @@ interface LibraryRemote {
     suspend fun renew(session: LibraryWebSession, loan: LibraryLoan): String
     suspend fun history(session: LibraryWebSession): List<LibraryHistoryItem>
     suspend fun search(session: LibraryWebSession, query: String): List<LibraryBookResult>
+    /**
+     * Fetches a single OPAC quick-search result page. Default implementation slices [search]
+     * into fixed-size pages so existing test fakes work without boilerplate.
+     */
+    suspend fun searchPage(session: LibraryWebSession, query: String, page: Int = 1): LibrarySearchPage {
+        val all = search(session, query)
+        val pageSize = 20
+        val totalPages = if (all.isEmpty()) 1 else ((all.size - 1) / pageSize) + 1
+        val target = page.coerceIn(1, totalPages)
+        val from = (target - 1) * pageSize
+        val to = minOf(from + pageSize, all.size)
+        return LibrarySearchPage(
+            query = query.trim(),
+            page = target,
+            totalPages = totalPages,
+            items = if (from < to) all.subList(from, to) else emptyList(),
+        )
+    }
     suspend fun book(session: LibraryWebSession, id: String): LibraryBookDetail
 }
 
-private val LIBRARY_DATE_FORMATTER: DateTimeFormatter = DateTimeFormatter.ofPattern("yyyy-MM-dd")
+private val LIBRARY_DATE_REGEX: Regex = Regex("""(\d{4})[-/.年](\d{1,2})[-/.月](\d{1,2})""")
 
 fun parseLibraryDate(raw: String): LocalDate? {
-    val value = raw.trim().take(10)
-    if (value.length != 10) return null
-    return runCatching { LocalDate.parse(value, LIBRARY_DATE_FORMATTER) }.getOrNull()
+    val match = LIBRARY_DATE_REGEX.find(raw.trim()) ?: return null
+    val year = match.groupValues[1].toIntOrNull() ?: return null
+    val month = match.groupValues[2].toIntOrNull() ?: return null
+    val day = match.groupValues[3].toIntOrNull() ?: return null
+    return runCatching { LocalDate.of(year, month, day) }.getOrNull()
 }
