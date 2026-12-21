@@ -18,6 +18,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.MenuBook
 import androidx.compose.material.icons.rounded.BrightnessAuto
 import androidx.compose.material.icons.rounded.BarChart
 import androidx.compose.material.icons.rounded.CalendarMonth
@@ -25,7 +26,6 @@ import androidx.compose.material.icons.rounded.ChevronRight
 import androidx.compose.material.icons.rounded.CreditCard
 import androidx.compose.material.icons.rounded.Flag
 import androidx.compose.material.icons.rounded.Info
-import androidx.compose.material.icons.rounded.MenuBook
 import androidx.compose.material.icons.rounded.Notifications
 import androidx.compose.material.icons.rounded.Palette
 import androidx.compose.material.icons.rounded.School
@@ -76,17 +76,20 @@ fun ProfileScreen(
     val qzxy = state.qzxy
     val xqe = state.xqe
     val ykt = state.ykt
+    val library = state.library
+    val libraryBound = library.hasSavedSession || library.sessionValid
     var showAboutDialog by remember { mutableStateOf(false) }
     var showLogoutQzxyDialog by remember { mutableStateOf(false) }
     var showLogoutXqeDialog by remember { mutableStateOf(false) }
     var showLogoutYktDialog by remember { mutableStateOf(false) }
+    var showLogoutLibraryDialog by remember { mutableStateOf(false) }
     var showLibraryGoalDialog by remember { mutableStateOf(false) }
     val displayName = qzxy.accountName?.takeIf { it.isNotBlank() }
         ?: qzxy.session?.name?.takeIf { it.isNotBlank() }
         ?: xqe.session?.name?.takeIf { it.isNotBlank() }
         ?: ykt.session?.userName?.takeIf { it.isNotBlank() }
         ?: "同学"
-    val boundServices = listOf(qzxy.isLoggedIn, xqe.isBound, ykt.isLoggedIn).count { it }
+    val boundServices = listOf(qzxy.isLoggedIn, xqe.isBound, ykt.isLoggedIn, libraryBound).count { it }
 
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
@@ -183,6 +186,41 @@ fun ProfileScreen(
                         else viewModel.openDetail(DetailRoute.BindXiqueer)
                     },
                 )
+                HorizontalDivider(
+                    modifier = Modifier.padding(horizontal = 14.dp),
+                    color = colors.outlineVariant.copy(alpha = 0.65f),
+                )
+                AccountRow(
+                    icon = Icons.AutoMirrored.Rounded.MenuBook,
+                    accent = Accent.GREEN,
+                    title = "图书馆",
+                    subtitle = when {
+                        !libraryBound -> "未登录，连接 WebVPN 后查看借阅、续借与馆藏检索"
+                        library.sessionChecked && !library.sessionValid -> listOfNotNull(
+                            library.account.takeIf { it.isNotBlank() },
+                            "登录已失效，点击重新验证",
+                        ).joinToString(" · ")
+                        library.sessionValid -> listOfNotNull(
+                            "WebVPN · OPAC",
+                            library.account.takeIf { it.isNotBlank() },
+                            "${library.loans.size} 本在借",
+                        ).joinToString(" · ")
+                        else -> listOfNotNull(
+                            "WebVPN · OPAC",
+                            library.account.takeIf { it.isNotBlank() },
+                        ).joinToString(" · ").ifBlank { "已登录" }
+                    },
+                    actionLabel = if (libraryBound) "退出" else "去登录",
+                    actionIsDestructive = libraryBound,
+                    onRowClick = {
+                        if (libraryBound) viewModel.openDetail(DetailRoute.Library)
+                        else viewModel.openDetail(DetailRoute.LibraryLogin)
+                    },
+                    onAction = {
+                        if (libraryBound) showLogoutLibraryDialog = true
+                        else viewModel.openDetail(DetailRoute.LibraryLogin)
+                    },
+                )
             }
         }
         item {
@@ -190,30 +228,6 @@ fun ProfileScreen(
         }
         item {
             CampusCard {
-                MenuRow(
-                    icon = Icons.Rounded.MenuBook,
-                    accent = Accent.BLUE,
-                    title = "图书馆借阅",
-                    subtitle = when {
-                        !state.library.hasSavedSession -> "连接学校 WebVPN，查看借阅、续借、到期提醒与馆藏检索"
-                        state.library.sessionChecked && !state.library.sessionValid -> "登录已失效，点击重新验证"
-                        state.library.sessionValid -> "${state.library.loans.size} 本当前借阅 · 续借、到期提醒与馆藏检索"
-                        else -> "正在同步借阅信息"
-                    },
-                    trailingText = when {
-                        !state.library.hasSavedSession -> "去登录"
-                        state.library.sessionChecked && !state.library.sessionValid -> "登录"
-                        else -> "打开"
-                    },
-                    onClick = {
-                        if (!state.library.hasSavedSession) viewModel.openDetail(DetailRoute.LibraryLogin)
-                        else viewModel.openDetail(DetailRoute.Library)
-                    },
-                )
-                HorizontalDivider(
-                    modifier = Modifier.padding(horizontal = 14.dp),
-                    color = colors.outlineVariant.copy(alpha = 0.65f),
-                )
                 MenuRow(
                     icon = Icons.Rounded.Flag,
                     accent = Accent.GREEN,
@@ -427,6 +441,26 @@ fun ProfileScreen(
             },
         )
     }
+    if (showLogoutLibraryDialog) {
+        AlertDialog(
+            onDismissRequest = { showLogoutLibraryDialog = false },
+            title = { Text("退出图书馆登录？") },
+            text = { Text("将清除本机加密保存的图书馆账号与密码、清理内存登录会话，并取消本机图书到期提醒；不会影响其他服务。") },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        showLogoutLibraryDialog = false
+                        viewModel.logoutLibrary()
+                    },
+                ) {
+                    Text(text = "退出登录", color = colors.error)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showLogoutLibraryDialog = false }) { Text("取消") }
+            },
+        )
+    }
 }
 
 @Composable
@@ -480,7 +514,7 @@ private fun ProfileHeroCard(
                 modifier = Modifier.fillMaxWidth().padding(vertical = 12.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                ProfileStat("已绑定服务", "$boundServices/3", Modifier.weight(1f))
+                ProfileStat("已绑定服务", "$boundServices/4", Modifier.weight(1f))
                 ProfileStat("已绑定设备", deviceCount.toString(), Modifier.weight(1f))
                 ProfileStat("服务状态", if (boundServices > 0) "在线" else "待绑定", Modifier.weight(1f))
             }
