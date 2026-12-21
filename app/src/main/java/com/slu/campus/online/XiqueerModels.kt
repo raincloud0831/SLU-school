@@ -304,10 +304,20 @@ fun parseXqeWeek(
     )
 }
 
+/**
+ * Unclamped 1-based teaching week relative to [firstMonday] (<= 0 before semester starts,
+ * > maxWeek after semester ends). Returns null when [firstMonday] is unknown.
+ */
+fun rawWeekOfTerm(firstMonday: LocalDate?, today: LocalDate): Int? {
+    if (firstMonday == null) return null
+    val days = java.time.temporal.ChronoUnit.DAYS.between(firstMonday, today)
+    return Math.floorDiv(days, 7L).toInt() + 1
+}
+
 fun weekOfTerm(firstMonday: LocalDate?, today: LocalDate, maxWeek: Int): Int {
     if (firstMonday == null || maxWeek <= 0) return 1
-    val days = Duration.between(firstMonday.atStartOfDay(), today.atStartOfDay()).toDays()
-    return (days / 7 + 1).toInt().coerceIn(1, maxWeek)
+    val raw = rawWeekOfTerm(firstMonday, today) ?: return 1
+    return raw.coerceIn(1, maxWeek)
 }
 
 fun dateForXqeWeekday(

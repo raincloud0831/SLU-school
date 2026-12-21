@@ -220,6 +220,38 @@ fun SpendingStatsScreen(
                     modifier = Modifier.padding(horizontal = 4.dp),
                 )
             }
+            if (ykt.isLoggedIn && ykt.tradesTotal > ykt.trades.size) {
+                CampusCard(contentPadding = PaddingValues(14.dp)) {
+                    InfoNote(
+                        "一卡通已加载 ${ykt.trades.size}/${ykt.tradesTotal} 笔记录（仍有 ${ykt.tradesTotal - ykt.trades.size} 笔未加载），当前合计与月度预算仅覆盖已加载数据。",
+                    )
+                    if (!ykt.tradesFromCache) {
+                        Spacer(modifier = Modifier.height(6.dp))
+                        TextButton(
+                            onClick = viewModel::loadMoreYktTrades,
+                            enabled = !yktLoading,
+                            contentPadding = PaddingValues(horizontal = 4.dp, vertical = 0.dp),
+                        ) {
+                            Text(if (yktLoading) "正在继续加载…" else "继续加载剩余账单")
+                        }
+                    }
+                }
+            }
+            if (qzxy.isLoggedIn && qzxy.projectBillErrors.isNotEmpty()) {
+                CampusCard(contentPadding = PaddingValues(14.dp)) {
+                    InfoNote(
+                        "趣智校园部分账单同步未完成：${qzxy.projectBillErrors.values.distinct().joinToString("；")}",
+                    )
+                    Spacer(modifier = Modifier.height(6.dp))
+                    TextButton(
+                        onClick = { viewModel.loadAllProjectBills(force = true) },
+                        enabled = !qzxyLoading,
+                        contentPadding = PaddingValues(horizontal = 4.dp, vertical = 0.dp),
+                    ) {
+                        Text(if (qzxyLoading) "正在重试…" else "重试同步缺失月份")
+                    }
+                }
+            }
 
             StatsHero(
                 summary = summary,

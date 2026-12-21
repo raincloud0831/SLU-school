@@ -1046,9 +1046,9 @@ class CampusViewModelTest {
         assertEquals(5000L, y.balance?.wallet0Cents)
         assertTrue(y.notice!!.contains("已重新查询余额"))
 
-        // Server reports the ¥10 arrival: the only source is the new balance response.
+        // Server reports the ¥20 arrival matching the requested ¥20 recharge.
         ykt.balanceValue = YktBalance(
-            wallet0Cents = 6000,
+            wallet0Cents = 7000,
             wallet1Cents = 0,
             wallet2Cents = 0,
             amountCents = 0,
@@ -1057,7 +1057,7 @@ class CampusViewModelTest {
         )
         viewModel.onYktAppResumed()
         y = viewModel.uiState.value.ykt
-        assertEquals(6000L, y.balance?.wallet0Cents)
+        assertEquals(7000L, y.balance?.wallet0Cents)
         assertFalse(y.awaitingPayment)
         assertNull(y.paymentUrl)
         assertNull(y.paymentChannelName)
@@ -1223,6 +1223,7 @@ class CampusViewModelTest {
         assertTrue(normalized.lowBalanceReminderEnabled)
         assertEquals(normalized, OnlineStore(app).loadReminderSettings())
 
+        org.robolectric.Shadows.shadowOf(app).grantPermissions(android.Manifest.permission.POST_NOTIFICATIONS)
         ykt.balanceValue = YktBalance(wallet0Cents = 1500, wallet1Cents = 0, wallet2Cents = 0)
         viewModel.refreshYktBalance()
         val prefs = app.getSharedPreferences("slu_reminder_prefs", 0)

@@ -130,6 +130,10 @@ data class YktUiState(
     /** Non-null while the in-app official payment WebView should be shown for this order. */
     val paymentUrl: String? = null,
     val paymentChannelName: String? = null,
+    /** Requested recharge amount in cents for the current pending order; null when no order is pending. */
+    val pendingRechargeAmountCents: Long? = null,
+    /** Confirmed server wallet0 balance before the pending recharge order was created. */
+    val pendingRechargeBaseWalletCents: Long? = null,
     val error: String? = null,
     val notice: String? = null,
     val sessionExpired: Boolean = false,
@@ -137,7 +141,10 @@ data class YktUiState(
     val trades: List<YktTrade> = emptyList(),
     val tradesTotal: Int = 0,
     val tradesLoaded: Boolean = false,
+    /** Requested window in days selected by the user. */
     val tradesDays: Int = 30,
+    /** Actual coverage window in days of the currently held [trades] list. */
+    val tradesDataDays: Int = 30,
     val tradesError: String? = null,
     val tradesUpdatedAtMs: Long? = null,
     val tradesFromCache: Boolean = false,
@@ -186,6 +193,8 @@ data class HairdryerUiState(
     val modesDeviceKey: String? = null,
     val refreshedAtMs: Long? = null,
     val busy: String? = null,
+    /** Non-null when the device is occupied by another user or ownership is not yet confirmed. */
+    val occupiedMessage: String? = null,
 )
 
 data class QzxyUiState(

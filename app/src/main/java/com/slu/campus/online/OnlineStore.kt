@@ -212,6 +212,86 @@ class OnlineStore(context: Context) {
         }
         editor.apply()
     }
+
+    /** Scoped classroom/building overrides isolated by school + userId + termCode. */
+    fun loadScopedCourseCustomRooms(scopeKey: String): Map<String, String> = runCatching {
+        val cleanScope = scopeKey.trim()
+        if (cleanScope.isBlank()) return emptyMap()
+        val raw = prefs.getString(KEY_COURSE_CUSTOM_ROOMS_SCOPED, null) ?: return emptyMap()
+        val scopeObj = JSONObject(raw).optJSONObject(cleanScope) ?: return emptyMap()
+        buildMap {
+            scopeObj.keys().forEach { key ->
+                val room = scopeObj.optString(key).trim().take(MAX_CUSTOM_ROOM_LENGTH)
+                if (key.isNotBlank() && room.isNotBlank()) put(key, room)
+            }
+        }
+    }.getOrDefault(emptyMap())
+
+    fun saveScopedCourseCustomRooms(scopeKey: String, rooms: Map<String, String>) {
+        val cleanScope = scopeKey.trim()
+        if (cleanScope.isBlank()) return
+        val cleaned = rooms.entries.mapNotNull { (k, v) ->
+            val key = k.trim()
+            val room = v.trim().take(MAX_CUSTOM_ROOM_LENGTH)
+            if (key.isBlank() || room.isBlank()) null else key to room
+        }.toMap()
+        val root = runCatching {
+            JSONObject(prefs.getString(KEY_COURSE_CUSTOM_ROOMS_SCOPED, "{}") ?: "{}")
+        }.getOrDefault(JSONObject())
+        if (cleaned.isEmpty()) {
+            root.remove(cleanScope)
+        } else {
+            root.put(cleanScope, JSONObject().apply { cleaned.forEach { (k, v) -> put(k, v) } })
+        }
+        val editor = prefs.edit()
+        if (root.length() == 0) editor.remove(KEY_COURSE_CUSTOM_ROOMS_SCOPED)
+        else editor.putString(KEY_COURSE_CUSTOM_ROOMS_SCOPED, root.toString())
+        editor.apply()
+    }
+
+    /** Scoped custom start/end clock times isolated by school + userId + termCode. */
+    fun loadScopedCourseCustomTimes(scopeKey: String): Map<String, com.slu.campus.domain.CourseTimeOverride> = runCatching {
+        val cleanScope = scopeKey.trim()
+        if (cleanScope.isBlank()) return emptyMap()
+        val raw = prefs.getString(KEY_COURSE_CUSTOM_TIMES_SCOPED, null) ?: return emptyMap()
+        val scopeObj = JSONObject(raw).optJSONObject(cleanScope) ?: return emptyMap()
+        buildMap {
+            scopeObj.keys().forEach { key ->
+                val row = scopeObj.optJSONObject(key) ?: return@forEach
+                val parsed = com.slu.campus.domain.SluBellSchedule.parseTimeOverride(
+                    row.optString("start"),
+                    row.optString("end"),
+                )
+                if (key.isNotBlank() && parsed != null) put(key, parsed)
+            }
+        }
+    }.getOrDefault(emptyMap())
+
+    fun saveScopedCourseCustomTimes(scopeKey: String, times: Map<String, com.slu.campus.domain.CourseTimeOverride>) {
+        val cleanScope = scopeKey.trim()
+        if (cleanScope.isBlank()) return
+        val cleaned = times.entries.mapNotNull { (k, v) ->
+            val key = k.trim()
+            val parsed = com.slu.campus.domain.SluBellSchedule.parseTimeOverride(v.startTime, v.endTime)
+            if (key.isBlank() || parsed == null) null else key to parsed
+        }.toMap()
+        val root = runCatching {
+            JSONObject(prefs.getString(KEY_COURSE_CUSTOM_TIMES_SCOPED, "{}") ?: "{}")
+        }.getOrDefault(JSONObject())
+        if (cleaned.isEmpty()) {
+            root.remove(cleanScope)
+        } else {
+            val scopeObj = JSONObject()
+            cleaned.forEach { (k, v) ->
+                scopeObj.put(k, JSONObject().put("start", v.startTime).put("end", v.endTime))
+            }
+            root.put(cleanScope, scopeObj)
+        }
+        val editor = prefs.edit()
+        if (root.length() == 0) editor.remove(KEY_COURSE_CUSTOM_TIMES_SCOPED)
+        else editor.putString(KEY_COURSE_CUSTOM_TIMES_SCOPED, root.toString())
+        editor.apply()
+    }
     fun loadLibraryMonthlyGoal(): Int =
         com.slu.campus.domain.normalizeLibraryMonthlyGoal(
             prefs.getInt(KEY_LIBRARY_MONTHLY_GOAL, com.slu.campus.domain.DEFAULT_LIBRARY_MONTHLY_GOAL),
@@ -591,6 +671,8 @@ class OnlineStore(context: Context) {
         const val KEY_LIBRARY_USER_AGENT = "library_webview_user_agent"
         const val KEY_COURSE_CUSTOM_ROOMS = "course_custom_rooms_json"
         const val KEY_COURSE_CUSTOM_TIMES = "course_custom_times_json"
+        const val KEY_COURSE_CUSTOM_ROOMS_SCOPED = "course_custom_rooms_scoped_json"
+        const val KEY_COURSE_CUSTOM_TIMES_SCOPED = "course_custom_times_scoped_json"
         const val KEY_LIBRARY_MONTHLY_GOAL = "library_monthly_goal"
         const val KEY_LIBRARY_GOAL_INCLUDE_UNRETURNED = "library_goal_include_unreturned"
         const val KEY_LIBRARY_SEARCH_HISTORY = "library_search_history_json"

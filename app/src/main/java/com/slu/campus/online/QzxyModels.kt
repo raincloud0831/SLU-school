@@ -325,9 +325,16 @@ data class HairdryerOrder(
     val startedAtMs: Long? = null,
     val refreshedAtMs: Long? = null,
     val confirmed: Boolean = true,
+    /** Explicit ownership flag; non-owner orders must never be treated as controllable own orders. */
+    val isOwner: Boolean = true,
+    /** Device serial number this order belongs to, verified before stopping. */
+    val deviceSnCode: String = "",
 ) {
     val isActive: Boolean
-        get() = orderNo.isNotBlank() || !confirmed || modeTimeSeconds > 0
+        get() = isOwner && (orderNo.isNotBlank() || !confirmed || modeTimeSeconds > 0)
+
+    val hasReliableEndTime: Boolean
+        get() = startedAtMs != null && modeTimeSeconds > 0
 
     fun remainingSeconds(nowMs: Long): Int {
         if (modeTimeSeconds <= 0) return 0

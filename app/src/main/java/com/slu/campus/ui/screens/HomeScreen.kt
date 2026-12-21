@@ -112,7 +112,11 @@ fun HomeScreen(
     val currentWeekLoaded = xqe.isBound && !timetableLoading && xqe.week != null &&
         xqe.week.week == xqe.currentWeek && xqe.selectedWeek == xqe.currentWeek &&
         xqe.selectedTerm?.code == currentTerm?.code
-    val todayCourses: List<XqeCourse>? = if (currentWeekLoaded) xqe.week?.coursesFor(todayWeekday) else null
+    val todayCourses: List<XqeCourse>? = if (currentWeekLoaded) {
+        xqe.week?.coursesFor(todayWeekday)?.let(com.slu.campus.domain.SluBellSchedule::sortByEffectiveStartTime)
+    } else {
+        null
+    }
     val tomorrowPreview = buildTomorrowPreview(
         today = today,
         now = now,
@@ -830,13 +834,14 @@ private fun courseTimeTag(course: XqeCourse, now: LocalTime): String? = when (co
 
 private fun pickFeaturedTodayCourse(courses: List<XqeCourse>, now: LocalTime): Pair<String, XqeCourse?> {
     if (courses.isEmpty()) return "" to null
-    val ongoing = courses.firstOrNull { courseSlotState(it, now) == CourseSlotState.ONGOING }
+    val ordered = com.slu.campus.domain.SluBellSchedule.sortByEffectiveStartTime(courses)
+    val ongoing = ordered.firstOrNull { courseSlotState(it, now) == CourseSlotState.ONGOING }
     if (ongoing != null) return "正在上课" to ongoing
-    val upcoming = courses.firstOrNull { courseSlotState(it, now) == CourseSlotState.UPCOMING }
+    val upcoming = ordered.firstOrNull { courseSlotState(it, now) == CourseSlotState.UPCOMING }
     if (upcoming != null) return "下一节" to upcoming
-    val allEnded = courses.all { courseSlotState(it, now) == CourseSlotState.ENDED }
+    val allEnded = ordered.all { courseSlotState(it, now) == CourseSlotState.ENDED }
     if (allEnded) return "已全部结束" to null
-    return "" to courses.first()
+    return "" to ordered.first()
 }
 
 @Composable

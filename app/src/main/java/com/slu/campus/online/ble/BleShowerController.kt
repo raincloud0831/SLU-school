@@ -18,7 +18,10 @@ sealed interface BleOpenOutcome {
 }
 
 sealed interface BleSettleOutcome {
-    data class Completed(val rawUpMoney: Int?) : BleSettleOutcome
+    data class Completed(
+        val rawUpMoney: Int?,
+        val writeBackConfirmed: Boolean = true,
+    ) : BleSettleOutcome
     data class PartialSettlement(val message: String) : BleSettleOutcome
     data class CloseFailed(val message: String) : BleSettleOutcome
 }
@@ -263,10 +266,12 @@ object BleShowerController {
         }
         val writeBackHex = KlcxkjCrypto.extractWriteBackHex(result.clData)
         val writeBack = writeBackHex?.let(BleFrame::fromHex)
-        if (writeBack != null && writeBack.isNotEmpty()) {
+        val writeBackConfirmed = if (writeBack != null && writeBack.isNotEmpty()) {
             ble.writeBack(writeBack)
+        } else {
+            true
         }
-        return BleSettleOutcome.Completed(result.upMoneyRaw)
+        return BleSettleOutcome.Completed(result.upMoneyRaw, writeBackConfirmed = writeBackConfirmed)
     }
 
     private suspend fun reportFail(

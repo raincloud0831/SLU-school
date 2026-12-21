@@ -1,14 +1,17 @@
 package com.slu.campus.widget
 
+import android.Manifest
 import android.app.AlarmManager
 import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.os.Build
 import androidx.core.app.NotificationCompat
 import androidx.core.app.NotificationManagerCompat
+import androidx.core.content.ContextCompat
 import com.slu.campus.MainActivity
 import com.slu.campus.R
 import com.slu.campus.domain.formatCentsYuan
@@ -134,6 +137,10 @@ object ReminderNotifications {
             navTarget = NAV_LIBRARY,
         )
 
+    fun cancelLibraryDue(context: Context) {
+        runCatching { NotificationManagerCompat.from(context).cancel(7501) }
+    }
+
     fun showTestNotification(context: Context): Boolean =
         post(
             context = context,
@@ -161,6 +168,11 @@ object ReminderNotifications {
         navTarget: String,
     ): Boolean = runCatching {
         ensureChannels(context)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+            ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
+        ) {
+            return@runCatching false
+        }
         val manager = NotificationManagerCompat.from(context)
         if (!manager.areNotificationsEnabled()) return@runCatching false
         val launch = Intent(context, MainActivity::class.java).apply {
@@ -221,6 +233,11 @@ object ReminderNotifications {
         highPriority: Boolean = false,
     ): Boolean = runCatching {
         ensureChannels(context)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+            ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
+        ) {
+            return@runCatching false
+        }
         val manager = NotificationManagerCompat.from(context)
         if (!manager.areNotificationsEnabled()) return@runCatching false
         val launch = Intent(context, MainActivity::class.java).apply {

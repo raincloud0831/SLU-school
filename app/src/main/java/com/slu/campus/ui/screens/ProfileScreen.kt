@@ -77,7 +77,7 @@ fun ProfileScreen(
     val xqe = state.xqe
     val ykt = state.ykt
     val library = state.library
-    val libraryBound = library.hasSavedSession || library.sessionValid
+    val libraryBound = library.hasSavedSession || (library.sessionValid && library.account.isNotBlank())
     var showAboutDialog by remember { mutableStateOf(false) }
     var showLogoutQzxyDialog by remember { mutableStateOf(false) }
     var showLogoutXqeDialog by remember { mutableStateOf(false) }

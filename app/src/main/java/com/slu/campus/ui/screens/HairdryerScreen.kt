@@ -264,6 +264,40 @@ fun HairdryerScreen(
                                             onClick = { viewModel.refreshHairdryer(true) },
                                             leadingIcon = Icons.Rounded.Refresh,
                                         )
+                                    } else if (!hairdryer.occupiedMessage.isNullOrBlank()) {
+                                        Row(verticalAlignment = Alignment.CenterVertically) {
+                                            Text(
+                                                text = "设备状态",
+                                                style = MaterialTheme.typography.labelMedium,
+                                                color = colors.onSurfaceVariant,
+                                                modifier = Modifier.weight(1f),
+                                            )
+                                            StatusBadge(
+                                                text = "占用中",
+                                                containerColor = colors.secondaryContainer,
+                                                contentColor = colors.onSecondaryContainer,
+                                                showDot = true,
+                                            )
+                                        }
+                                        Spacer(modifier = Modifier.height(6.dp))
+                                        Text(
+                                            text = "设备当前不可用",
+                                            style = MaterialTheme.typography.titleLarge,
+                                            color = colors.secondary,
+                                        )
+                                        Spacer(modifier = Modifier.height(4.dp))
+                                        Text(
+                                            text = hairdryer.occupiedMessage,
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = colors.onSurfaceVariant,
+                                        )
+                                        Spacer(modifier = Modifier.height(14.dp))
+                                        SecondaryActionButton(
+                                            text = if (busy == "refresh") "正在刷新…" else "刷新吹风机状态",
+                                            enabled = busy == null,
+                                            onClick = { viewModel.refreshHairdryer(true) },
+                                            leadingIcon = Icons.Rounded.Refresh,
+                                        )
                                     } else {
                                         Row(verticalAlignment = Alignment.CenterVertically) {
                                             Text(

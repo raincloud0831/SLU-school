@@ -10,13 +10,16 @@ import android.view.View
 import android.widget.RemoteViews
 import com.slu.campus.MainActivity
 import com.slu.campus.R
+import com.slu.campus.domain.CourseTimeOverride
+import com.slu.campus.domain.SluBellSchedule
 import com.slu.campus.domain.formatCentsYuan
 import com.slu.campus.domain.formatYuan
 import com.slu.campus.online.CachedXqeTimetable
 import com.slu.campus.online.OfflineCacheStore
+import com.slu.campus.online.OnlineStore
 import com.slu.campus.online.XqeCourse
 import com.slu.campus.online.formatCacheTimestamp
-import com.slu.campus.online.weekOfTerm
+import com.slu.campus.online.rawWeekOfTerm
 import com.slu.campus.online.weekdayLabel
 import java.time.LocalDate
 import java.time.LocalTime
@@ -38,6 +41,8 @@ internal object CampusWidgetFormatter {
         cache: CachedXqeTimetable?,
         today: LocalDate = LocalDate.now(),
         now: LocalTime = LocalTime.now(),
+        customRooms: Map<String, String> = emptyMap(),
+        customTimes: Map<String, CourseTimeOverride> = emptyMap(),
     ): TimetableWidgetModel {
         val dateText = "${today.monthValue}月${today.dayOfMonth}日 ${weekdayLabel(today.dayOfWeek.value)}"
         if (cache == null || cache.weeks.isEmpty()) {
@@ -54,13 +59,33 @@ internal object CampusWidgetFormatter {
             ?: cache.terms.firstOrNull { it.code == cache.selectedTermCode }
             ?: cache.terms.firstOrNull()
         val termCode = currentTerm?.code ?: cache.selectedTermCode.orEmpty()
-        val anyWeek = cache.weeks.values.firstOrNull { it.termCode == termCode } ?: cache.weeks.values.first()
+        val anyWeek = cache.weeks.values.firstOrNull { it.termCode == termCode }
+        if (anyWeek == null) {
+            return TimetableWidgetModel(
+                title = "今日课表",
+                meta = dateText,
+                badge = "需要同步",
+                primaryName = "当前学期课表尚未缓存",
+                primaryDetail = "点击打开应用自动同步最新课表",
+                extraLines = emptyList(),
+            )
+        }
         val maxWeek = maxOf(cache.maxWeek, anyWeek.maxWeek, 1)
-        val currentWeekNo = weekOfTerm(anyWeek.firstMonday, today, maxWeek)
-        val currentWeek = cache.weekFor(termCode, currentWeekNo)
-            ?: cache.weeks.values.firstOrNull { it.week == currentWeekNo }
+        val rawWeekNo = rawWeekOfTerm(anyWeek.firstMonday, today)
+        if (rawWeekNo != null && (rawWeekNo < 1 || rawWeekNo > maxWeek)) {
+            return TimetableWidgetModel(
+                title = "今日课表",
+                meta = dateText,
+                badge = "非教学周",
+                primaryName = if (rawWeekNo < 1) "本学期尚未开课" else "本学期课程已结束",
+                primaryDetail = "点击打开应用查看或切换学期",
+                extraLines = emptyList(),
+            )
+        }
+        val currentWeekNo = (rawWeekNo ?: 1).coerceIn(1, maxWeek)
+        val rawCurrentWeek = cache.weekFor(termCode, currentWeekNo)
         val meta = "$dateText · 第${currentWeekNo}周"
-        if (currentWeek == null) {
+        if (rawCurrentWeek == null) {
             return TimetableWidgetModel(
                 title = "今日课表",
                 meta = meta,
@@ -70,9 +95,14 @@ internal object CampusWidgetFormatter {
                 extraLines = emptyList(),
             )
         }
+        val currentWeek = if (customRooms.isNotEmpty() || customTimes.isNotEmpty()) {
+            SluBellSchedule.applyToWeek(rawCurrentWeek, customRooms, cache.periodTimes, customTimes)
+        } else {
+            rawCurrentWeek
+        }
 
         val todayWeekday = today.dayOfWeek.value
-        val todayCourses = currentWeek.coursesFor(todayWeekday)
+        val todayCourses = SluBellSchedule.sortByEffectiveStartTime(currentWeek.coursesFor(todayWeekday))
         val ongoing = todayCourses.firstOrNull { isOngoing(it, now) }
         val upcoming = todayCourses.filter { isUpcoming(it, now) }
 
@@ -105,8 +135,21 @@ internal object CampusWidgetFormatter {
         // All courses ended (or none today): preview tomorrow's earliest class from cache.
         val tomorrow = today.plusDays(1)
         val tomorrowWeekNo = if (todayWeekday == 7) currentWeekNo + 1 else currentWeekNo
-        val tomorrowWeek = if (todayWeekday == 7) cache.weekFor(termCode, tomorrowWeekNo) else currentWeek
-        val tomorrowCourses = tomorrowWeek?.coursesFor(tomorrow.dayOfWeek.value).orEmpty()
+        val rawTomorrowWeek = if (todayWeekday == 7) {
+            if (tomorrowWeekNo <= maxWeek) cache.weekFor(termCode, tomorrowWeekNo) else null
+        } else {
+            rawCurrentWeek
+        }
+        val tomorrowWeek = rawTomorrowWeek?.let { week ->
+            if (customRooms.isNotEmpty() || customTimes.isNotEmpty()) {
+                SluBellSchedule.applyToWeek(week, customRooms, cache.periodTimes, customTimes)
+            } else {
+                week
+            }
+        }
+        val tomorrowCourses = SluBellSchedule.sortByEffectiveStartTime(
+            tomorrowWeek?.coursesFor(tomorrow.dayOfWeek.value).orEmpty(),
+        )
         val earliestTomorrow = tomorrowCourses.firstOrNull()
         val todayStatus = if (todayCourses.isEmpty()) "今天没有课程安排" else "今日 ${todayCourses.size} 节课已全部结束"
         return if (earliestTomorrow != null) {
@@ -217,7 +260,20 @@ class TimetableAppWidgetProvider : AppWidgetProvider() {
     companion object {
         fun updateAll(context: Context, manager: AppWidgetManager, ids: IntArray) {
             val cache = OfflineCacheStore(context).loadXqeTimetable(null)
-            val model = CampusWidgetFormatter.buildTimetableModel(cache)
+            val store = OnlineStore(context)
+            val termCode = (cache?.terms?.firstOrNull { it.isCurrent }?.code ?: cache?.selectedTermCode).orEmpty()
+            val scopeKey = if (cache != null && cache.userId.isNotBlank() && termCode.isNotBlank()) {
+                SluBellSchedule.scheduleScopeKey(cache.schoolCode, cache.userId, termCode)
+            } else {
+                null
+            }
+            val customRooms = scopeKey?.let(store::loadScopedCourseCustomRooms).orEmpty()
+            val customTimes = scopeKey?.let(store::loadScopedCourseCustomTimes).orEmpty()
+            val model = CampusWidgetFormatter.buildTimetableModel(
+                cache = cache,
+                customRooms = customRooms,
+                customTimes = customTimes,
+            )
             val openTimetable = CampusWidgets.navPendingIntent(context, 9101, ReminderNotifications.NAV_TIMETABLE)
             val refreshIntent = CampusWidgets.refreshPendingIntent(context, TimetableAppWidgetProvider::class.java, 9102)
             ids.forEach { appWidgetId ->

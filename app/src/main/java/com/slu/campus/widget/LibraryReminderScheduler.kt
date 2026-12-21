@@ -26,11 +26,12 @@ data class CachedLibraryLoan(
  */
 object LibraryReminderScheduler {
     private const val PREFS = "slu_library_reminder_prefs"
+    private const val KEY_ACCOUNT = "cached_account"
     private const val KEY_LOANS = "cached_loans"
     private const val KEY_LAST_NOTIFIED_DAY = "last_notified_day"
     private const val REQUEST_CODE = 7601
 
-    fun saveCachedLoans(context: Context, loans: List<LibraryLoan>) {
+    fun saveCachedLoans(context: Context, loans: List<LibraryLoan>, account: String = "") {
         runCatching {
             val array = JSONArray()
             loans.forEach { loan ->
@@ -42,11 +43,19 @@ object LibraryReminderScheduler {
                 )
             }
             val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+            val normalizedAccount = account.trim()
             if (array.length() == 0) {
-                prefs.edit().remove(KEY_LOANS).remove(KEY_LAST_NOTIFIED_DAY).apply()
+                prefs.edit().remove(KEY_ACCOUNT).remove(KEY_LOANS).remove(KEY_LAST_NOTIFIED_DAY).apply()
                 cancel(context)
             } else {
-                prefs.edit().putString(KEY_LOANS, array.toString()).apply()
+                val previousAccount = prefs.getString(KEY_ACCOUNT, "").orEmpty().trim()
+                val editor = prefs.edit()
+                    .putString(KEY_ACCOUNT, normalizedAccount)
+                    .putString(KEY_LOANS, array.toString())
+                if (previousAccount != normalizedAccount) {
+                    editor.remove(KEY_LAST_NOTIFIED_DAY)
+                }
+                editor.apply()
                 val settings = OnlineStore(context).loadReminderSettings()
                 if (settings.libraryReminderEnabled) {
                     scheduleNext(context)
@@ -73,12 +82,18 @@ object LibraryReminderScheduler {
         runCatching {
             context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
                 .edit()
+                .remove(KEY_ACCOUNT)
                 .remove(KEY_LOANS)
                 .remove(KEY_LAST_NOTIFIED_DAY)
                 .apply()
             cancel(context)
+            ReminderNotifications.cancelLibraryDue(context)
         }
     }
+
+    fun loadCachedAccount(context: Context): String = runCatching {
+        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getString(KEY_ACCOUNT, "").orEmpty().trim()
+    }.getOrDefault("")
 
     fun restore(context: Context) {
         val settings = runCatching { OnlineStore(context).loadReminderSettings() }.getOrDefault(ReminderSettings())
@@ -106,6 +121,15 @@ object LibraryReminderScheduler {
         if (!settings.libraryReminderEnabled) {
             cancel(context)
             return
+        }
+        val cachedAccount = loadCachedAccount(context)
+        if (cachedAccount.isNotBlank()) {
+            val storedAccount = runCatching { OnlineStore(context).loadOnlineState().libraryAccount.orEmpty().trim() }
+                .getOrDefault("")
+            if (storedAccount.isBlank() || storedAccount != cachedAccount) {
+                clear(context)
+                return
+            }
         }
         val loans = loadCachedLoans(context)
         if (loans.isEmpty()) {

@@ -723,7 +723,15 @@ private fun YktBillsCard(
                     ) {
                         YktBillStat("支出", formatCentsYuan(stats.expenseCents), Modifier.weight(1f))
                         YktBillStat("充值/收入", formatCentsYuan(stats.incomeCents), Modifier.weight(1f))
-                        YktBillStat("记录", "${ykt.tradesTotal} 笔", Modifier.weight(1f))
+                        YktBillStat("记录", "${maxOf(ykt.tradesTotal, ykt.trades.size)} 笔", Modifier.weight(1f))
+                    }
+                    if (ykt.tradesDataDays < ykt.tradesDays && ykt.tradesFromCache) {
+                        Spacer(modifier = Modifier.height(8.dp))
+                        Text(
+                            text = "当前离线缓存仅覆盖近 ${ykt.tradesDataDays} 天，联网刷新后可获取近 ${ykt.tradesDays} 天完整记录",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = colors.onSurfaceVariant,
+                        )
                     }
                     if (stats.excludedTransferCount > 0) {
                         Spacer(modifier = Modifier.height(8.dp))
@@ -761,6 +769,18 @@ private fun YktBillsCard(
                                 style = MaterialTheme.typography.labelSmall,
                                 color = colors.onSurfaceVariant,
                             )
+                            if (ykt.trades.size < ykt.tradesTotal && !ykt.tradesFromCache) {
+                                TextButton(
+                                    onClick = viewModel::loadMoreYktTrades,
+                                    enabled = !ykt.tradesLoading,
+                                    contentPadding = PaddingValues(horizontal = 4.dp, vertical = 0.dp),
+                                ) {
+                                    Text(
+                                        text = if (ykt.tradesLoading) "正在继续加载…" else "继续加载剩余账单",
+                                        style = MaterialTheme.typography.labelSmall,
+                                    )
+                                }
+                            }
                         }
                     }
                     ykt.tradesError?.takeIf { it.isNotBlank() }?.let { error ->
@@ -1512,7 +1532,7 @@ private fun openWechatScanner(context: Context): Boolean {
     val intent = Intent(Intent.ACTION_VIEW).apply {
         component = ComponentName("com.tencent.mm", "com.tencent.mm.ui.LauncherUI")
         putExtra("LauncherUI.From.Scaner.Shortcut", true)
-        addFlags(0x14000000)
+        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP)
     }
     return runCatching { context.startActivity(intent) }.isSuccess
 }

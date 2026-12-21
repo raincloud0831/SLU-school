@@ -93,6 +93,7 @@ import com.slu.campus.online.DEFAULT_XQE_PERIODS
 import com.slu.campus.online.XqeCourse
 import com.slu.campus.online.XqePeriodTime
 import com.slu.campus.online.XqeTerm
+import com.slu.campus.online.XqeWeek
 import com.slu.campus.online.dateForXqeWeekday
 import com.slu.campus.online.formatCacheTimestamp
 import com.slu.campus.online.weekdayLabel
@@ -661,12 +662,20 @@ fun TimetableScreen(
                     )
                 },
         ) {
+            val gridSnapshot = TimetableGridSnapshot(
+                selectedWeek = selectedWeek,
+                termCode = selectedTerm?.code,
+                weekReady = weekReady,
+                visibleWeek = visibleWeek,
+                weekCourses = weekCourses,
+            )
             AnimatedContent(
-                targetState = Triple(selectedWeek, selectedTerm?.code, weekReady),
+                targetState = gridSnapshot,
+                contentKey = { Triple(it.selectedWeek, it.termCode, it.weekReady) },
                 transitionSpec = { CampusMotion.weekSlideTransition(weekSlideDirection) },
                 label = "timetableGrid",
                 modifier = Modifier.fillMaxSize(),
-            ) { _ ->
+            ) { snapshot ->
                 AnimatedContent(
                     targetState = timetableStyle.viewMode,
                     transitionSpec = { CampusMotion.stateCrossfade() },
@@ -675,9 +684,9 @@ fun TimetableScreen(
                 ) { viewMode ->
                     if (viewMode == TimetableViewMode.DAY_AGENDA) {
                         DayAgendaContent(
-                            weekCourses = weekCourses,
-                            selectedWeek = selectedWeek,
-                            firstMonday = visibleWeek?.firstMonday,
+                            weekCourses = snapshot.weekCourses,
+                            selectedWeek = snapshot.selectedWeek,
+                            firstMonday = snapshot.visibleWeek?.firstMonday,
                             displayDay = agendaDay,
                             style = timetableStyle,
                             scrollState = agendaScrollState,
@@ -762,8 +771,8 @@ fun TimetableScreen(
 
                         // Seven day columns with absolutely placed course cards
                         for (day in visibleDays) {
-                            val clusters = remember(weekCourses, day) {
-                                clusterDayCourses(weekCourses[day].orEmpty())
+                            val clusters = remember(snapshot.weekCourses, day) {
+                                clusterDayCourses(snapshot.weekCourses[day].orEmpty())
                             }
                             val highlightNowRow = activeSection != null && isViewingCurrentWeek && day == todayWeekday
                             Box(
@@ -772,7 +781,7 @@ fun TimetableScreen(
                                     .height(gridHeight)
                                     .drawBehind {
                                         val rowHeight = cellHeight.toPx()
-                                        if (weekReady && day == selectedDay) {
+                                        if (snapshot.weekReady && day == selectedDay) {
                                             drawRect(color = selectedColumnColor, size = size)
                                         }
                                         if (highlightNowRow && activeSection != null) {
@@ -2142,3 +2151,11 @@ private fun XqeCourseSheet(
         )
     }
 }
+
+private data class TimetableGridSnapshot(
+    val selectedWeek: Int,
+    val termCode: String?,
+    val weekReady: Boolean,
+    val visibleWeek: XqeWeek?,
+    val weekCourses: Map<Int, List<XqeCourse>>,
+)

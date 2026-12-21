@@ -16,7 +16,10 @@ import com.slu.campus.online.weekOfTerm
 import com.slu.campus.ui.XqeUiState
 import com.slu.campus.widget.CampusWidgets
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.launch
 import java.time.LocalDate
@@ -31,37 +34,91 @@ internal class XqeFeatureController(
     private val xqeRemote: XqeRemote,
 ) {
     var xqePassword: String? = null
+    private var authGeneration: Long = 0L
+    private var termsSyncedOnline: Boolean = false
     private var nextWeekPrefetchKey: String? = null
     private var rawCurrentWeek: XqeWeek? = null
     private var rawNextWeek: XqeWeek? = null
+    private val inFlightJobs = mutableSetOf<Job>()
+
+    private fun launchTracked(block: suspend () -> Unit): Job {
+        val job = host.scope.launch(start = CoroutineStart.LAZY) {
+            block()
+        }
+        synchronized(inFlightJobs) { inFlightJobs.add(job) }
+        job.invokeOnCompletion {
+            synchronized(inFlightJobs) { inFlightJobs.remove(job) }
+        }
+        job.start()
+        return job
+    }
+
+    private fun cancelInFlightJobs() {
+        val snapshot = synchronized(inFlightJobs) {
+            inFlightJobs.toList().also { inFlightJobs.clear() }
+        }
+        snapshot.forEach { it.cancel() }
+    }
+
+    private fun isSameAuth(generation: Long, session: XqeSession): Boolean {
+        val current = host.state.xqe.session ?: return false
+        return authGeneration == generation &&
+            current.userId == session.userId &&
+            current.account == session.account &&
+            current.schoolCode == session.schoolCode
+    }
+
+    private fun scopeKeyFor(session: XqeSession?, termCode: String?): String? {
+        if (session == null) return null
+        val term = termCode?.trim().orEmpty()
+        if (session.userId.isBlank() || term.isBlank()) return null
+        return SluBellSchedule.scheduleScopeKey(session.schoolCode, session.userId, term)
+    }
+
+    private fun loadScopedOverrides(session: XqeSession?, termCode: String?): Pair<Map<String, String>, Map<String, CourseTimeOverride>> {
+        val scope = scopeKeyFor(session, termCode) ?: return emptyMap<String, String>() to emptyMap()
+        return host.store.loadScopedCourseCustomRooms(scope) to host.store.loadScopedCourseCustomTimes(scope)
+    }
 
     fun seedInitialWeeks(week: XqeWeek?, nextWeek: XqeWeek?) {
         rawCurrentWeek = week
         rawNextWeek = nextWeek
     }
 
-    private fun resolveWeek(raw: XqeWeek, periods: Map<Int, XqePeriodTime>): XqeWeek =
+    private fun resolveWeek(
+        raw: XqeWeek,
+        periods: Map<Int, XqePeriodTime>,
+        customRooms: Map<String, String> = host.state.xqe.courseCustomRooms,
+        customTimes: Map<String, CourseTimeOverride> = host.state.xqe.courseCustomTimes,
+    ): XqeWeek =
         SluBellSchedule.applyToWeek(
             week = raw,
-            customRooms = host.state.xqe.courseCustomRooms,
+            customRooms = customRooms,
             fallbackPeriods = periods,
-            customTimes = host.state.xqe.courseCustomTimes,
+            customTimes = customTimes,
         )
 
     private fun saveTimetableCache() {
         val xqe = host.state.xqe
         val session = xqe.session ?: return
-        if (xqe.terms.isEmpty() && xqe.week == null) return
+        val rawWeekToSave = rawCurrentWeek?.takeIf {
+            xqe.week == null || (it.termCode == xqe.week.termCode && it.week == xqe.week.week)
+        } ?: xqe.week
+        val rawNextToSave = rawNextWeek?.takeIf {
+            xqe.nextWeekCache == null || (it.termCode == xqe.nextWeekCache.termCode && it.week == xqe.nextWeekCache.week)
+        } ?: xqe.nextWeekCache
+        if (xqe.terms.isEmpty() && rawWeekToSave == null) return
         val ts = xqe.timetableUpdatedAtMs ?: System.currentTimeMillis()
         host.offlineCache.saveXqeTimetable(
             userId = session.userId,
             terms = xqe.terms,
             selectedTermCode = xqe.selectedTerm?.code,
             periodTimes = xqe.periodTimes,
-            week = xqe.week,
-            nextWeek = xqe.nextWeekCache,
+            week = rawWeekToSave,
+            nextWeek = rawNextToSave,
             maxWeek = xqe.maxWeek,
             updatedAtMs = ts,
+            schoolCode = session.schoolCode,
         )
         CampusWidgets.refreshAll(host.appContext)
     }
@@ -116,16 +173,20 @@ internal class XqeFeatureController(
             return
         }
         if ("bind" in current.loading) return
+        val bindGen = ++authGeneration
+        cancelInFlightJobs()
         host.updateXqe { it.copy(loading = it.loading + "bind", bindError = null) }
-        host.scope.launch {
+        launchTracked {
             try {
                 val rawSession = xqeRemote.login(school.code, account, password)
+                if (authGeneration != bindGen) return@launchTracked
                 val session = if (rawSession.schoolName.isBlank()) rawSession.copy(schoolName = school.name) else rawSession
                 val (terms, periods) = coroutineScope {
                     val termsDeferred = async { xqeRemote.terms(session) }
                     val periodsDeferred = async { xqeRemote.periodTimes(session) }
                     termsDeferred.await() to periodsDeferred.await()
                 }
+                if (authGeneration != bindGen) return@launchTracked
                 if (terms.isEmpty()) throw OnlineException("未获取到学期列表，请确认账号已绑定教务课表")
                 val selectedTerm = terms.firstOrNull { it.isCurrent } ?: terms.first()
                 val firstWeek = xqeRemote.weekTimetable(session, selectedTerm.code, 1, periods)
@@ -133,8 +194,11 @@ internal class XqeFeatureController(
                 val currentWeek = weekOfTerm(firstWeek.firstMonday, LocalDate.now(), maxWeek)
                 val targetWeek = if (selectedTerm.isCurrent) currentWeek else 1
                 val rawWeek = if (targetWeek == 1) firstWeek else xqeRemote.weekTimetable(session, selectedTerm.code, targetWeek, periods)
-                val week = resolveWeek(rawWeek, periods)
+                if (authGeneration != bindGen) return@launchTracked
+                val (scopedRooms, scopedTimes) = loadScopedOverrides(session, selectedTerm.code)
+                val week = resolveWeek(rawWeek, periods, scopedRooms, scopedTimes)
                 xqePassword = password
+                termsSyncedOnline = true
                 nextWeekPrefetchKey = null
                 rawCurrentWeek = rawWeek
                 rawNextWeek = null
@@ -159,6 +223,8 @@ internal class XqeFeatureController(
                             periodTimes = periods,
                             timetableUpdatedAtMs = now,
                             timetableFromCache = false,
+                            courseCustomRooms = scopedRooms,
+                            courseCustomTimes = scopedTimes,
                         ),
                     )
                 }
@@ -167,6 +233,7 @@ internal class XqeFeatureController(
                 host.emitMessage("喜鹊儿课表已同步")
             } catch (e: Throwable) {
                 if (e is CancellationException) throw e
+                if (authGeneration != bindGen) return@launchTracked
                 host.updateXqe {
                     it.copy(
                         loading = it.loading - "bind",
@@ -177,12 +244,14 @@ internal class XqeFeatureController(
         }
     }
 
-    private suspend fun <T> withRelogin(block: suspend (XqeSession) -> T): T {
+    private suspend fun <T> withRelogin(expectedGeneration: Long, block: suspend (XqeSession) -> T): T {
         val current = host.state.xqe.session ?: throw OnlineException("请先绑定喜鹊儿")
+        if (authGeneration != expectedGeneration) throw CancellationException("XQE auth batch invalidated")
         val result = try {
             block(current)
         } catch (e: OnlineException) {
             if (!e.sessionExpired) throw e
+            if (!isSameAuth(expectedGeneration, current)) throw CancellationException("XQE unbound before relogin")
             val password = xqePassword
             if (password.isNullOrEmpty()) throw e
             val renewed = try {
@@ -192,16 +261,26 @@ internal class XqeFeatureController(
             } catch (_: Throwable) {
                 throw OnlineException("喜鹊儿登录已过期，请重新绑定", sessionExpired = true)
             }
+            if (!isSameAuth(expectedGeneration, current)) {
+                throw CancellationException("XQE unbound during relogin")
+            }
             val updated = if (renewed.schoolName.isBlank()) renewed.copy(schoolName = current.schoolName) else renewed
-            host.updateXqe { it.copy(session = updated) }
+            host.updateXqe { state ->
+                if (!isSameAuth(expectedGeneration, current)) state else state.copy(session = updated)
+            }
+            if (!isSameAuth(expectedGeneration, current)) {
+                throw CancellationException("XQE unbound before persist")
+            }
             host.persistOnline()
             block(updated)
         }
-        host.state.xqe.session?.let { latest ->
-            runCatching { xqeRemote.refreshedCacheMd5(latest) }.getOrNull()?.let { md5 ->
-                if (md5 != latest.cacheMd5) {
-                    host.updateXqe { it.copy(session = it.session?.copy(cacheMd5 = md5)) }
-                    host.persistOnline()
+        if (isSameAuth(expectedGeneration, current)) {
+            host.state.xqe.session?.let { latest ->
+                runCatching { xqeRemote.refreshedCacheMd5(latest) }.getOrNull()?.let { md5 ->
+                    if (md5 != latest.cacheMd5 && isSameAuth(expectedGeneration, current)) {
+                        host.updateXqe { it.copy(session = it.session?.copy(cacheMd5 = md5)) }
+                        host.persistOnline()
+                    }
                 }
             }
         }
@@ -209,7 +288,10 @@ internal class XqeFeatureController(
     }
 
     private fun expireSession() {
+        authGeneration++
+        cancelInFlightJobs()
         xqePassword = null
+        termsSyncedOnline = false
         nextWeekPrefetchKey = null
         rawCurrentWeek = null
         rawNextWeek = null
@@ -230,6 +312,8 @@ internal class XqeFeatureController(
                 timetableFromCache = false,
                 sessionExpired = true,
                 bindError = null,
+                courseCustomRooms = emptyMap(),
+                courseCustomTimes = emptyMap(),
             )
         }
         host.offlineCache.clearXqeTimetable()
@@ -239,41 +323,67 @@ internal class XqeFeatureController(
 
     fun refreshTimetable(announce: Boolean = true) {
         val current = host.state.xqe
-        if (current.session == null) return
+        val session = current.session ?: return
         if ("timetable" in current.loading) return
+        val gen = authGeneration
         host.updateXqe { it.copy(loading = it.loading + "timetable") }
-        host.scope.launch {
+        launchTracked {
             try {
                 val snapshot = host.state.xqe
-                val result = withRelogin { session ->
+                val shouldRefreshMeta = announce || !termsSyncedOnline || snapshot.timetableFromCache ||
+                    snapshot.terms.isEmpty() || snapshot.periodTimes.isEmpty()
+                val result = withRelogin(gen) { activeSession ->
                     val (terms, periods) = coroutineScope {
-                        val termsDeferred = async { snapshot.terms.ifEmpty { xqeRemote.terms(session) } }
-                        val periodsDeferred = async { snapshot.periodTimes.ifEmpty { xqeRemote.periodTimes(session) } }
+                        val termsDeferred = async {
+                            if (shouldRefreshMeta) {
+                                xqeRemote.terms(activeSession).ifEmpty { snapshot.terms }
+                            } else {
+                                snapshot.terms
+                            }
+                        }
+                        val periodsDeferred = async {
+                            if (shouldRefreshMeta) {
+                                xqeRemote.periodTimes(activeSession).ifEmpty { snapshot.periodTimes }
+                            } else {
+                                snapshot.periodTimes
+                            }
+                        }
                         termsDeferred.await() to periodsDeferred.await()
                     }
-                    val currentTerm = terms.firstOrNull { it.isCurrent } ?: terms.firstOrNull()
-                    val selectedTerm = snapshot.selectedTerm ?: currentTerm
-                        ?: throw OnlineException("未获取到学期列表")
-                    val initialCurrentLoad = snapshot.selectedTerm == null || snapshot.week == null
+                    val newCurrentTerm = terms.firstOrNull { it.isCurrent } ?: terms.firstOrNull()
+                    val oldCurrentTerm = snapshot.terms.firstOrNull { it.isCurrent }
+                    val wasOnOldCurrent = snapshot.selectedTerm == null ||
+                        snapshot.selectedTerm.code == oldCurrentTerm?.code ||
+                        terms.none { it.code == snapshot.selectedTerm.code }
+                    val selectedTerm = when {
+                        wasOnOldCurrent && newCurrentTerm != null -> newCurrentTerm
+                        snapshot.selectedTerm != null -> terms.firstOrNull { it.code == snapshot.selectedTerm.code } ?: newCurrentTerm
+                        else -> newCurrentTerm
+                    } ?: throw OnlineException("未获取到学期列表")
+                    val termChanged = snapshot.selectedTerm?.code != selectedTerm.code
+                    val initialCurrentLoad = termChanged || snapshot.week == null
                     val week = if (initialCurrentLoad) {
-                        val first = xqeRemote.weekTimetable(session, selectedTerm.code, 1, periods)
+                        val first = xqeRemote.weekTimetable(activeSession, selectedTerm.code, 1, periods)
                         val maxWeek = first.maxWeek.coerceAtLeast(1)
                         val currentWeek = weekOfTerm(first.firstMonday, LocalDate.now(), maxWeek)
                         if (currentWeek == 1) {
                             first
                         } else {
-                            xqeRemote.weekTimetable(session, selectedTerm.code, currentWeek, periods)
+                            xqeRemote.weekTimetable(activeSession, selectedTerm.code, currentWeek, periods)
                         }
                     } else {
                         val maxWeek = snapshot.maxWeek.coerceAtLeast(1)
                         val weekNo = snapshot.selectedWeek.coerceIn(1, maxWeek)
-                        xqeRemote.weekTimetable(session, selectedTerm.code, weekNo, periods)
+                        xqeRemote.weekTimetable(activeSession, selectedTerm.code, weekNo, periods)
                     }
                     XqeRefreshResult(terms, periods, selectedTerm, week)
                 }
-                if (host.state.xqe.session == null) return@launch
+                if (!isSameAuth(gen, session)) return@launchTracked
+                val activeSession = host.state.xqe.session ?: return@launchTracked
+                val (scopedRooms, scopedTimes) = loadScopedOverrides(activeSession, result.term.code)
+                termsSyncedOnline = true
                 rawCurrentWeek = result.week
-                val resolvedWeek = resolveWeek(result.week, result.periods)
+                val resolvedWeek = resolveWeek(result.week, result.periods, scopedRooms, scopedTimes)
                 val now = System.currentTimeMillis()
                 host.updateXqe { state ->
                     state.copy(
@@ -284,8 +394,11 @@ internal class XqeFeatureController(
                         selectedWeek = resolvedWeek.week,
                         maxWeek = resolvedWeek.maxWeek.coerceAtLeast(1),
                         currentWeek = weekOfTerm(resolvedWeek.firstMonday, LocalDate.now(), resolvedWeek.maxWeek.coerceAtLeast(1)),
+                        nextWeekCache = state.nextWeekCache?.takeIf { it.termCode == result.term.code },
                         timetableUpdatedAtMs = now,
                         timetableFromCache = false,
+                        courseCustomRooms = scopedRooms,
+                        courseCustomTimes = scopedTimes,
                     )
                 }
                 saveTimetableCache()
@@ -295,6 +408,7 @@ internal class XqeFeatureController(
                 if (announce) host.emitMessage("课表已刷新")
             } catch (e: Throwable) {
                 if (e is CancellationException) throw e
+                if (!isSameAuth(gen, session)) return@launchTracked
                 if (host.isSessionExpired(e)) {
                     expireSession()
                     host.emitMessage("喜鹊儿登录已过期，请重新绑定")
@@ -305,7 +419,9 @@ internal class XqeFeatureController(
                     }
                 }
             } finally {
-                host.updateXqe { it.copy(loading = it.loading - "timetable") }
+                if (authGeneration == gen) {
+                    host.updateXqe { it.copy(loading = it.loading - "timetable") }
+                }
             }
         }
     }
@@ -329,11 +445,12 @@ internal class XqeFeatureController(
         if (nextWeekPrefetchKey == key) return
         nextWeekPrefetchKey = key
         val periods = state.periodTimes
-        host.scope.launch {
+        val gen = authGeneration
+        launchTracked {
             try {
-                val rawNext = withRelogin { s -> xqeRemote.weekTimetable(s, term.code, targetWeek, periods) }
+                val rawNext = withRelogin(gen) { s -> xqeRemote.weekTimetable(s, term.code, targetWeek, periods) }
                 val latest = host.state.xqe
-                if (latest.session?.userId == session.userId && latest.selectedTerm?.code == term.code) {
+                if (isSameAuth(gen, session) && latest.selectedTerm?.code == term.code) {
                     rawNextWeek = rawNext
                     host.updateXqe { it.copy(nextWeekCache = resolveWeek(rawNext, periods)) }
                     saveTimetableCache()
@@ -381,35 +498,42 @@ internal class XqeFeatureController(
                 weekOfTerm(it, LocalDate.now(), current.maxWeek.coerceAtLeast(1))
             } ?: current.currentWeek
             ).coerceIn(1, current.maxWeek.coerceAtLeast(1))
+        if (current.currentWeek != targetWeek) {
+            host.updateXqe { it.copy(currentWeek = targetWeek) }
+        }
         if (current.selectedWeek != targetWeek) {
             selectWeek(targetWeek)
             return
         }
-        if (current.week?.termCode != currentTerm.code || current.week?.week != targetWeek || current.timetableFromCache) {
+        if (current.week?.termCode != currentTerm.code || current.week.week != targetWeek || current.timetableFromCache) {
             refreshTimetable(announce = false)
         }
     }
 
     fun selectTerm(term: XqeTerm, preferCurrentWeek: Boolean = false) {
         val current = host.state.xqe
-        if (current.session == null || "timetable" in current.loading) return
+        val session = current.session ?: return
+        if ("timetable" in current.loading) return
         val before = current
         val beforeRaw = rawCurrentWeek
+        val gen = authGeneration
         host.updateXqe { it.copy(selectedTerm = term, week = null, loading = it.loading + "timetable") }
-        host.scope.launch {
+        launchTracked {
             try {
-                val result = withRelogin { session ->
-                    val periods = before.periodTimes.ifEmpty { xqeRemote.periodTimes(session) }
-                    val first = xqeRemote.weekTimetable(session, term.code, 1, periods)
+                val result = withRelogin(gen) { activeSession ->
+                    val periods = before.periodTimes.ifEmpty { xqeRemote.periodTimes(activeSession) }
+                    val first = xqeRemote.weekTimetable(activeSession, term.code, 1, periods)
                     val maxWeek = first.maxWeek.coerceAtLeast(1)
                     val currentWeek = weekOfTerm(first.firstMonday, LocalDate.now(), maxWeek)
                     val targetWeek = if (term.isCurrent || preferCurrentWeek) currentWeek else 1
-                    val week = if (targetWeek == 1) first else xqeRemote.weekTimetable(session, term.code, targetWeek, periods)
+                    val week = if (targetWeek == 1) first else xqeRemote.weekTimetable(activeSession, term.code, targetWeek, periods)
                     XqeTermResult(periods, week, currentWeek, maxWeek, targetWeek)
                 }
-                if (host.state.xqe.session == null) return@launch
+                if (!isSameAuth(gen, session)) return@launchTracked
+                val activeSession = host.state.xqe.session ?: return@launchTracked
+                val (scopedRooms, scopedTimes) = loadScopedOverrides(activeSession, term.code)
                 rawCurrentWeek = result.week
-                val resolvedWeek = resolveWeek(result.week, result.periods)
+                val resolvedWeek = resolveWeek(result.week, result.periods, scopedRooms, scopedTimes)
                 val now = System.currentTimeMillis()
                 host.updateXqe { state ->
                     state.copy(
@@ -422,6 +546,8 @@ internal class XqeFeatureController(
                         nextWeekCache = state.nextWeekCache?.takeIf { it.termCode == term.code },
                         timetableUpdatedAtMs = now,
                         timetableFromCache = false,
+                        courseCustomRooms = scopedRooms,
+                        courseCustomTimes = scopedTimes,
                     )
                 }
                 saveTimetableCache()
@@ -430,7 +556,7 @@ internal class XqeFeatureController(
                 prefetchNextWeekForPreview()
             } catch (e: Throwable) {
                 if (e is CancellationException) throw e
-                if (host.state.xqe.session == null) return@launch
+                if (!isSameAuth(gen, session)) return@launchTracked
                 rawCurrentWeek = beforeRaw
                 host.updateXqe {
                     it.copy(
@@ -439,6 +565,8 @@ internal class XqeFeatureController(
                         selectedWeek = before.selectedWeek,
                         currentWeek = before.currentWeek,
                         maxWeek = before.maxWeek,
+                        courseCustomRooms = before.courseCustomRooms,
+                        courseCustomTimes = before.courseCustomTimes,
                     )
                 }
                 if (host.isSessionExpired(e)) {
@@ -448,7 +576,9 @@ internal class XqeFeatureController(
                     host.emitMessage("切换学期失败：${e.userMessage()}")
                 }
             } finally {
-                host.updateXqe { it.copy(loading = it.loading - "timetable") }
+                if (authGeneration == gen) {
+                    host.updateXqe { it.copy(loading = it.loading - "timetable") }
+                }
             }
         }
     }
@@ -459,10 +589,19 @@ internal class XqeFeatureController(
         val term = current.selectedTerm ?: return
         if ("timetable" in current.loading) return
         val target = week.coerceIn(1, current.maxWeek.coerceAtLeast(1))
-        if (target == current.selectedWeek && current.week?.week == target && current.week?.termCode == term.code) return
+        if (target == current.selectedWeek && current.week?.week == target && current.week.termCode == term.code) {
+            val recomputed = current.week.firstMonday?.let {
+                weekOfTerm(it, LocalDate.now(), current.maxWeek.coerceAtLeast(1))
+            }
+            if (recomputed != null && recomputed != current.currentWeek) {
+                host.updateXqe { it.copy(currentWeek = recomputed) }
+            }
+            return
+        }
         val previousWeek = current.selectedWeek
         val previousData = current.week
         val previousRaw = rawCurrentWeek
+        val gen = authGeneration
         host.updateXqe {
             it.copy(
                 selectedWeek = target,
@@ -471,31 +610,34 @@ internal class XqeFeatureController(
                 selectedTerm = term,
             )
         }
-        host.scope.launch {
+        launchTracked {
             try {
                 val periodTimes = current.periodTimes
-                val rawWeekData = withRelogin { s -> xqeRemote.weekTimetable(s, term.code, target, periodTimes) }
-                if (host.state.xqe.session == null) return@launch
+                val rawWeekData = withRelogin(gen) { s -> xqeRemote.weekTimetable(s, term.code, target, periodTimes) }
+                if (!isSameAuth(gen, session)) return@launchTracked
                 rawCurrentWeek = rawWeekData
                 val weekData = resolveWeek(rawWeekData, periodTimes)
+                val computedMax = weekData.maxWeek.coerceAtLeast(1)
+                val computedCurrent = weekOfTerm(weekData.firstMonday, LocalDate.now(), computedMax)
                 val now = System.currentTimeMillis()
                 host.updateXqe { state ->
                     state.copy(
                         week = weekData,
                         selectedWeek = target,
-                        maxWeek = weekData.maxWeek.coerceAtLeast(1),
+                        currentWeek = computedCurrent,
+                        maxWeek = computedMax,
                         timetableUpdatedAtMs = now,
                         timetableFromCache = false,
                     )
                 }
                 saveTimetableCache()
-                if (target == host.state.xqe.currentWeek) {
+                if (target == computedCurrent) {
                     nextWeekPrefetchKey = null
                     prefetchNextWeekForPreview()
                 }
             } catch (e: Throwable) {
                 if (e is CancellationException) throw e
-                if (host.state.xqe.session == null) return@launch
+                if (!isSameAuth(gen, session)) return@launchTracked
                 if (host.isSessionExpired(e)) {
                     rawCurrentWeek = previousRaw
                     host.updateXqe { it.copy(selectedWeek = previousWeek, week = previousData) }
@@ -505,9 +647,13 @@ internal class XqeFeatureController(
                     val cachedTarget = host.offlineCache.loadXqeTimetable(session.userId)?.weekFor(term.code, target)
                     if (cachedTarget != null) {
                         rawCurrentWeek = cachedTarget
+                        val computedMax = cachedTarget.maxWeek.coerceAtLeast(1)
+                        val computedCurrent = weekOfTerm(cachedTarget.firstMonday, LocalDate.now(), computedMax)
                         host.updateXqe {
                             it.copy(
                                 selectedWeek = target,
+                                currentWeek = computedCurrent,
+                                maxWeek = computedMax,
                                 week = resolveWeek(cachedTarget, it.periodTimes),
                                 timetableFromCache = true,
                             )
@@ -520,7 +666,9 @@ internal class XqeFeatureController(
                     }
                 }
             } finally {
-                host.updateXqe { it.copy(loading = it.loading - "timetable") }
+                if (authGeneration == gen) {
+                    host.updateXqe { it.copy(loading = it.loading - "timetable") }
+                }
             }
         }
     }
@@ -580,8 +728,15 @@ internal class XqeFeatureController(
         val nextTimes = host.state.xqe.courseCustomTimes.toMutableMap()
         if (customTime == null) nextTimes.remove(key) else nextTimes[key] = customTime
 
-        host.store.saveCourseCustomRooms(nextRooms)
-        host.store.saveCourseCustomTimes(nextTimes)
+        val xqe = host.state.xqe
+        val scope = scopeKeyFor(xqe.session, xqe.selectedTerm?.code ?: xqe.week?.termCode)
+        if (scope != null) {
+            host.store.saveScopedCourseCustomRooms(scope, nextRooms)
+            host.store.saveScopedCourseCustomTimes(scope, nextTimes)
+        } else {
+            host.store.saveCourseCustomRooms(nextRooms)
+            host.store.saveCourseCustomTimes(nextTimes)
+        }
         host.updateXqe { state ->
             val periods = state.periodTimes
             val baseWeek = rawCurrentWeek ?: state.week
@@ -615,7 +770,10 @@ internal class XqeFeatureController(
     }
 
     fun logout() {
+        authGeneration++
+        cancelInFlightJobs()
         xqePassword = null
+        termsSyncedOnline = false
         nextWeekPrefetchKey = null
         rawCurrentWeek = null
         rawNextWeek = null
@@ -625,8 +783,8 @@ internal class XqeFeatureController(
                 schoolQuery = "",
                 selectedSchool = null,
                 selectedDay = LocalDate.now().dayOfWeek.value,
-                courseCustomRooms = state.courseCustomRooms,
-                courseCustomTimes = state.courseCustomTimes,
+                courseCustomRooms = emptyMap(),
+                courseCustomTimes = emptyMap(),
             )
         }
         host.offlineCache.clearXqeTimetable()

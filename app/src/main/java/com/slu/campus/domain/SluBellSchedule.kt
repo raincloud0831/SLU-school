@@ -4,6 +4,8 @@ import com.slu.campus.online.DEFAULT_XQE_PERIODS
 import com.slu.campus.online.XqeCourse
 import com.slu.campus.online.XqePeriodTime
 import com.slu.campus.online.XqeWeek
+import java.time.LocalTime
+import java.time.format.DateTimeFormatter
 
 enum class BuildingScheduleGroup(
     val label: String,
@@ -209,6 +211,33 @@ object SluBellSchedule {
     fun courseRoomKey(course: XqeCourse): String {
         val identity = course.courseCode.trim().ifBlank { course.name.trim() }
         return "$identity|${course.weekday}|${course.startSection}-${course.endSection}"
+    }
+
+    /** 将自定义地点/时间隔离到「学校 + 账号 + 学期」作用域，避免换账号或跨学期串用。 */
+    fun scheduleScopeKey(schoolCode: String, userId: String, termCode: String): String =
+        listOf(schoolCode.trim(), userId.trim(), termCode.trim()).joinToString("|")
+
+    private val SORT_CLOCK_FMT: DateTimeFormatter = DateTimeFormatter.ofPattern("H:mm")
+
+    private fun parseSortClock(raw: String): LocalTime? =
+        raw.trim().takeIf { it.isNotBlank() }?.let { runCatching { LocalTime.parse(it, SORT_CLOCK_FMT) }.getOrNull() }
+
+    /**
+     * 按合并自定义时间后的实际开始时间排序（稳定保留原节次与列表顺序作为次级排序），
+     * 无有效开始时间的课程排在后面。用于首页/小组件选择「下一节」与「明日早课」。
+     */
+    fun sortByEffectiveStartTime(courses: List<XqeCourse>): List<XqeCourse> {
+        if (courses.size <= 1) return courses
+        return courses.withIndex()
+            .sortedWith(
+                compareBy<IndexedValue<XqeCourse>>(
+                    { parseSortClock(it.value.startTime) == null },
+                    { parseSortClock(it.value.startTime) },
+                    { it.value.startSection },
+                    { it.index },
+                ),
+            )
+            .map { it.value }
     }
 
     fun resolveCourse(

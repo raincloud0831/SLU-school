@@ -15,10 +15,14 @@ import com.slu.campus.ui.DetailRoute
 import com.slu.campus.ui.LibraryUiState
 import com.slu.campus.widget.LibraryReminderScheduler
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.launch
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicInteger
 
 /**
  * Domain controller for 图书馆 (WebVPN + OPAC): native login & first-login password change,
@@ -32,6 +36,28 @@ internal class LibraryFeatureController(
     var webVpnPassword: String? = null
     var opacPassword: String? = null
     private var pendingFirstLogin: PendingLibraryFirstLogin? = null
+    private var authGeneration: Long = 0L
+    private var bookRequestSeq: Long = 0L
+    private val inFlightJobs = mutableSetOf<Job>()
+
+    private fun launchTracked(block: suspend () -> Unit): Job {
+        val job = host.scope.launch(start = CoroutineStart.LAZY) {
+            block()
+        }
+        synchronized(inFlightJobs) { inFlightJobs.add(job) }
+        job.invokeOnCompletion {
+            synchronized(inFlightJobs) { inFlightJobs.remove(job) }
+        }
+        job.start()
+        return job
+    }
+
+    private fun cancelInFlightJobs() {
+        val snapshot = synchronized(inFlightJobs) {
+            inFlightJobs.toList().also { inFlightJobs.clear() }
+        }
+        snapshot.forEach { it.cancel() }
+    }
 
     private data class PendingLibraryFirstLogin(
         val challenge: LibraryFirstLoginChallenge,
@@ -52,10 +78,13 @@ internal class LibraryFeatureController(
         return "检测到可能需要先完成首次登录或修改默认密码。请先在手机浏览器中登录学校图书馆官网 WebVPN 并修改默认密码，再回到应用内登录。\n\n服务器提示：$raw"
     }
 
-    private fun isCurrentSession(account: String): Boolean {
+    private fun isCurrentSession(account: String, generation: Long = authGeneration): Boolean {
         val library = host.state.library
-        return library.account == account && library.sessionValid
+        return authGeneration == generation && library.account == account && library.sessionValid
     }
+
+    private fun isSameAuthAccount(account: String, generation: Long): Boolean =
+        authGeneration == generation && host.state.library.account == account
 
     fun setMonthlyBorrowGoal(goal: Int) {
         val normalized = normalizeLibraryMonthlyGoal(goal)
@@ -109,6 +138,9 @@ internal class LibraryFeatureController(
             return
         }
         if (host.state.library.loggingIn) return
+        val previousAccount = host.state.library.account
+        val loginGen = ++authGeneration
+        cancelInFlightJobs()
         pendingFirstLogin = null
         host.updateState {
             it.copy(
@@ -120,12 +152,19 @@ internal class LibraryFeatureController(
                 ),
             )
         }
-        host.scope.launch {
+        launchTracked {
             try {
                 val session = libraryRemote.login(loginAccount, webPwd, opacPwd)
+                if (authGeneration != loginGen) return@launchTracked
                 webVpnPassword = webPwd
                 opacPassword = opacPwd
+                val accountChanged = previousAccount.isNotBlank() && previousAccount != loginAccount
+                if (accountChanged || !host.state.library.sessionValid) {
+                    LibraryReminderScheduler.clear(host.appContext)
+                    if (accountChanged) host.offlineCache.clearLibraryLoans()
+                }
                 host.updateState { state ->
+                    val shouldResetData = accountChanged || state.library.loansFromCache || !state.library.sessionValid
                     state.copy(
                         library = state.library.copy(
                             account = loginAccount,
@@ -134,17 +173,36 @@ internal class LibraryFeatureController(
                             loginError = null,
                             sessionValid = true,
                             sessionChecked = true,
+                            loading = emptySet(),
+                            renewingLoanKey = null,
+                            loans = if (shouldResetData) emptyList() else state.library.loans,
+                            loansLoaded = if (shouldResetData) false else state.library.loansLoaded,
+                            loansUpdatedAtMs = if (shouldResetData) null else state.library.loansUpdatedAtMs,
+                            loansFromCache = if (shouldResetData) false else state.library.loansFromCache,
                             loansError = null,
+                            history = if (shouldResetData) emptyList() else state.library.history,
+                            historyLoaded = if (shouldResetData) false else state.library.historyLoaded,
                             historyError = null,
+                            searchResults = if (accountChanged) emptyList() else state.library.searchResults,
+                            searchPage = if (accountChanged) 1 else state.library.searchPage,
+                            searchTotalPages = if (accountChanged) 1 else state.library.searchTotalPages,
+                            searchPerformed = if (accountChanged) false else state.library.searchPerformed,
+                            searchError = null,
+                            selectedBookId = if (accountChanged) null else state.library.selectedBookId,
+                            selectedBook = if (accountChanged) null else state.library.selectedBook,
+                            bookError = null,
+                            bookAvailability = if (accountChanged) emptyMap() else state.library.bookAvailability,
+                            checkingAvailability = false,
                         ),
                     )
                 }
                 host.persistOnline()
                 if (host.state.detail == DetailRoute.LibraryLogin) host.closeDetail()
                 host.emitMessage("图书馆登录成功")
-                launchLoansRequest(session, loginAccount, announce = false)
+                launchLoansRequest(session, loginAccount, loginGen, announce = false)
             } catch (e: Throwable) {
                 if (e is CancellationException) throw e
+                if (authGeneration != loginGen) return@launchTracked
                 if (e is LibraryFirstLoginRequiredException) {
                     pendingFirstLogin = PendingLibraryFirstLogin(e.challenge, loginAccount, opacPwd)
                     host.updateState { state ->
@@ -159,7 +217,7 @@ internal class LibraryFeatureController(
                             ),
                         )
                     }
-                    return@launch
+                    return@launchTracked
                 }
                 val message = enrichLoginError(errorMessage(e, "图书馆登录失败"))
                 host.updateState { state ->
@@ -223,18 +281,25 @@ internal class LibraryFeatureController(
             return
         }
         if (host.state.library.loggingIn) return
+        val previousAccount = host.state.library.account
+        val changeGen = ++authGeneration
+        cancelInFlightJobs()
         host.updateState {
             it.copy(library = it.library.copy(loggingIn = true, loginError = null, sessionChecked = true))
         }
-        host.scope.launch {
+        launchTracked {
             var passwordChanged = false
             try {
                 libraryRemote.changeFirstLoginPassword(pending.challenge, oldPassword, newPassword)
                 passwordChanged = true
                 val session = libraryRemote.login(pending.account, newPassword, pending.opacPassword)
+                if (authGeneration != changeGen) return@launchTracked
                 pendingFirstLogin = null
                 webVpnPassword = newPassword
                 opacPassword = pending.opacPassword
+                val accountChanged = previousAccount.isNotBlank() && previousAccount != pending.account
+                LibraryReminderScheduler.clear(host.appContext)
+                if (accountChanged) host.offlineCache.clearLibraryLoans()
                 host.updateState { state ->
                     state.copy(
                         library = state.library.copy(
@@ -245,21 +310,38 @@ internal class LibraryFeatureController(
                             firstLoginPasswordChangeRequired = false,
                             sessionValid = true,
                             sessionChecked = true,
+                            loading = emptySet(),
+                            renewingLoanKey = null,
+                            loans = emptyList(),
+                            loansLoaded = false,
+                            loansUpdatedAtMs = null,
+                            loansFromCache = false,
                             loansError = null,
+                            history = emptyList(),
+                            historyLoaded = false,
                             historyError = null,
+                            searchResults = if (accountChanged) emptyList() else state.library.searchResults,
+                            searchPerformed = if (accountChanged) false else state.library.searchPerformed,
+                            selectedBookId = if (accountChanged) null else state.library.selectedBookId,
+                            selectedBook = if (accountChanged) null else state.library.selectedBook,
+                            bookAvailability = if (accountChanged) emptyMap() else state.library.bookAvailability,
+                            checkingAvailability = false,
                         ),
                     )
                 }
                 host.persistOnline()
                 if (host.state.detail == DetailRoute.LibraryLogin) host.closeDetail()
                 host.emitMessage("WebVPN 密码修改成功，已登录图书馆")
-                launchLoansRequest(session, pending.account, announce = false)
+                launchLoansRequest(session, pending.account, changeGen, announce = false)
             } catch (e: Throwable) {
                 if (e is CancellationException) throw e
+                if (authGeneration != changeGen) return@launchTracked
                 if (passwordChanged) {
                     pendingFirstLogin = null
                     webVpnPassword = newPassword
                     opacPassword = pending.opacPassword
+                    LibraryReminderScheduler.clear(host.appContext)
+                    host.offlineCache.clearLibraryLoans()
                     val message = "WebVPN 新密码已修改并保存，但图书馆登录/借阅同步未完成：${errorMessage(e, "请检查图书馆密码后重新登录")}"
                     host.updateState { state ->
                         state.copy(
@@ -269,6 +351,11 @@ internal class LibraryFeatureController(
                                 loggingIn = false,
                                 firstLoginPasswordChangeRequired = false,
                                 sessionValid = false,
+                                loans = emptyList(),
+                                loansLoaded = false,
+                                loansFromCache = false,
+                                history = emptyList(),
+                                historyLoaded = false,
                                 loginError = message,
                                 sessionChecked = true,
                             ),
@@ -294,8 +381,11 @@ internal class LibraryFeatureController(
         }
     }
 
-    private suspend fun ensureSession(): LibraryWebSession {
+    private suspend fun ensureSession(expectedGeneration: Long, expectedAccount: String): LibraryWebSession {
         val current = host.state.library
+        if (authGeneration != expectedGeneration || current.account != expectedAccount || !current.hasSavedSession) {
+            throw CancellationException("Library session changed")
+        }
         if (current.sessionValid) return LibraryWebSession()
         val account = current.account
         val webPwd = webVpnPassword
@@ -304,13 +394,23 @@ internal class LibraryFeatureController(
             throw LibraryAuthRequiredException("请先登录图书馆")
         }
         val session = libraryRemote.login(account, webPwd, opacPwd)
+        val latest = host.state.library
+        if (authGeneration != expectedGeneration || latest.account != expectedAccount || !latest.hasSavedSession) {
+            throw CancellationException("Library session logged out during silent login")
+        }
         host.updateState { state ->
-            state.copy(library = state.library.copy(sessionValid = true, sessionChecked = true, loginError = null))
+            if (authGeneration != expectedGeneration || state.library.account != expectedAccount || !state.library.hasSavedSession) {
+                state
+            } else {
+                state.copy(library = state.library.copy(sessionValid = true, sessionChecked = true, loginError = null))
+            }
         }
         return session
     }
 
     fun logout() {
+        authGeneration++
+        cancelInFlightJobs()
         libraryRemote.clearSession()
         pendingFirstLogin = null
         webVpnPassword = null
@@ -335,6 +435,7 @@ internal class LibraryFeatureController(
     }
 
     private fun markLoginRequired(announce: Boolean, errorMessage: String? = null) {
+        LibraryReminderScheduler.clear(host.appContext)
         host.offlineCache.clearLibraryLoans()
         host.updateState { state ->
             state.copy(
@@ -361,6 +462,7 @@ internal class LibraryFeatureController(
                     selectedBookId = null,
                     selectedBook = null,
                     bookError = null,
+                    bookAvailability = emptyMap(),
                     checkingAvailability = false,
                 ),
             )
@@ -370,9 +472,8 @@ internal class LibraryFeatureController(
 
     private fun expireSession(announce: Boolean) = markLoginRequired(announce)
 
-    private fun applyLoans(loans: List<LibraryLoan>) {
+    private fun applyLoans(loans: List<LibraryLoan>, account: String) {
         val now = System.currentTimeMillis()
-        val account = host.state.library.account
         host.updateState { state ->
             val refreshedHistory = if (state.library.history.isNotEmpty()) {
                 normalizeLibraryHistory(state.library.history, loans)
@@ -394,7 +495,7 @@ internal class LibraryFeatureController(
             )
         }
         host.offlineCache.saveLibraryLoans(account, loans, now)
-        runCatching { LibraryReminderScheduler.saveCachedLoans(host.appContext, loans) }
+        runCatching { LibraryReminderScheduler.saveCachedLoans(host.appContext, loans, account) }
     }
 
     fun loadLoans(force: Boolean = false, announce: Boolean = true) {
@@ -407,15 +508,16 @@ internal class LibraryFeatureController(
         }
         if (!force && current.loansLoaded && current.sessionValid) return
         val requestAccount = current.account
+        val requestGen = authGeneration
         host.updateState { it.copy(library = it.library.copy(loading = it.library.loading + "loans", loansError = null)) }
-        host.scope.launch {
+        launchTracked {
             try {
-                val session = ensureSession()
-                if (!isCurrentSession(requestAccount)) return@launch
-                launchLoansRequest(session, requestAccount, announce, alreadyMarkedLoading = true)
+                val session = ensureSession(requestGen, requestAccount)
+                if (!isCurrentSession(requestAccount, requestGen)) return@launchTracked
+                launchLoansRequest(session, requestAccount, requestGen, announce, alreadyMarkedLoading = true)
             } catch (e: Throwable) {
                 if (e is CancellationException) throw e
-                if (host.state.library.account != requestAccount) return@launch
+                if (!isSameAuthAccount(requestAccount, requestGen)) return@launchTracked
                 if (e is LibraryFirstLoginRequiredException) {
                     pendingFirstLogin = PendingLibraryFirstLogin(
                         challenge = e.challenge,
@@ -433,7 +535,7 @@ internal class LibraryFeatureController(
                         )
                     }
                     if (announce) host.emitMessage(e.message ?: "首次登录，请先修改 WebVPN 默认密码")
-                    return@launch
+                    return@launchTracked
                 }
                 if (e is LibraryAuthRequiredException || e is LibraryLoginException) {
                     val message = if (e is LibraryLoginException) {
@@ -464,6 +566,7 @@ internal class LibraryFeatureController(
     private fun launchLoansRequest(
         session: LibraryWebSession,
         requestAccount: String,
+        requestGen: Long,
         announce: Boolean,
         alreadyMarkedLoading: Boolean = false,
     ) {
@@ -472,15 +575,15 @@ internal class LibraryFeatureController(
                 it.copy(library = it.library.copy(loading = it.library.loading + "loans", loansError = null))
             }
         }
-        host.scope.launch {
+        launchTracked {
             try {
                 val loans = libraryRemote.loans(session)
-                if (!isCurrentSession(requestAccount)) return@launch
-                applyLoans(loans)
+                if (!isCurrentSession(requestAccount, requestGen)) return@launchTracked
+                applyLoans(loans, requestAccount)
                 if (announce) host.emitMessage("借阅信息已更新")
             } catch (e: Throwable) {
                 if (e is CancellationException) throw e
-                if (host.state.library.account != requestAccount) return@launch
+                if (!isSameAuthAccount(requestAccount, requestGen)) return@launchTracked
                 if (e is LibraryAuthRequiredException) {
                     expireSession(announce)
                 } else {
@@ -502,6 +605,7 @@ internal class LibraryFeatureController(
     fun loadHistory(force: Boolean = false, announce: Boolean = false) {
         val current = host.state.library
         val requestAccount = current.account
+        val requestGen = authGeneration
         if ("history" in current.loading) return
         val session = current.session
         if (session == null || !current.sessionValid) {
@@ -510,9 +614,10 @@ internal class LibraryFeatureController(
         }
         if (!force && current.historyLoaded) return
         host.updateState { it.copy(library = it.library.copy(loading = it.library.loading + "history", historyError = null)) }
-        host.scope.launch {
+        launchTracked {
             try {
                 val rawHistory = libraryRemote.history(session)
+                if (!isCurrentSession(requestAccount, requestGen)) return@launchTracked
                 val knownLoans = host.state.library.loans
                 val activeLoans = if (host.state.library.loansLoaded) {
                     knownLoans
@@ -520,7 +625,7 @@ internal class LibraryFeatureController(
                     runCatching { libraryRemote.loans(session) }.getOrDefault(knownLoans)
                 }
                 val history = normalizeLibraryHistory(rawHistory, activeLoans)
-                if (!isCurrentSession(requestAccount)) return@launch
+                if (!isCurrentSession(requestAccount, requestGen)) return@launchTracked
                 host.updateState { state ->
                     state.copy(
                         library = state.library.copy(
@@ -535,7 +640,7 @@ internal class LibraryFeatureController(
                 if (announce) host.emitMessage("借阅历史已更新")
             } catch (e: Throwable) {
                 if (e is CancellationException) throw e
-                if (!isCurrentSession(requestAccount)) return@launch
+                if (!isCurrentSession(requestAccount, requestGen)) return@launchTracked
                 if (e is LibraryAuthRequiredException) {
                     expireSession(announce = true)
                 } else {
@@ -555,6 +660,7 @@ internal class LibraryFeatureController(
     fun renewLoan(loan: LibraryLoan) {
         val current = host.state.library
         val requestAccount = current.account
+        val requestGen = authGeneration
         if (current.renewingLoanKey != null) return
         if (!loan.renewable || loan.checkboxName.isNullOrBlank()) {
             host.emitMessage("该图书当前不可续借")
@@ -568,10 +674,10 @@ internal class LibraryFeatureController(
         host.updateState {
             it.copy(library = it.library.copy(renewingLoanKey = loan.key, loansError = null))
         }
-        host.scope.launch {
+        launchTracked {
             try {
                 val alert = libraryRemote.renew(session, loan)
-                if (!isCurrentSession(requestAccount)) return@launch
+                if (!isCurrentSession(requestAccount, requestGen)) return@launchTracked
                 var refreshed: List<LibraryLoan>? = null
                 var refreshError: String? = null
                 try {
@@ -581,14 +687,14 @@ internal class LibraryFeatureController(
                     if (e is LibraryAuthRequiredException) throw e
                     refreshError = errorMessage(e, "续借后刷新借阅信息失败")
                 }
-                if (!isCurrentSession(requestAccount)) return@launch
+                if (!isCurrentSession(requestAccount, requestGen)) return@launchTracked
                 val beforeLoan = current.loans.firstOrNull { it.key == loan.key }
                 val afterLoan = refreshed?.firstOrNull { it.key == loan.key }
                 val changed = afterLoan != null && beforeLoan != null && (
                     afterLoan.dueDate != beforeLoan.dueDate ||
                         afterLoan.renewCount != beforeLoan.renewCount
                     )
-                if (refreshed != null) applyLoans(refreshed)
+                if (refreshed != null) applyLoans(refreshed, requestAccount)
                 host.updateState { state ->
                     state.copy(
                         library = state.library.copy(
@@ -598,8 +704,8 @@ internal class LibraryFeatureController(
                     )
                 }
                 val message = when {
-                    changed && afterLoan?.dueDate.orEmpty().isNotBlank() ->
-                        alert.ifBlank { "续借成功，应还日期已更新为 ${afterLoan?.dueDate}" }
+                    changed && afterLoan.dueDate.isNotBlank() ->
+                        alert.ifBlank { "续借成功，应还日期已更新为 ${afterLoan.dueDate}" }
                     alert.isNotBlank() -> alert
                     changed -> "续借成功"
                     refreshError != null -> "已提交续借请求，但刷新借阅信息失败：$refreshError"
@@ -608,7 +714,7 @@ internal class LibraryFeatureController(
                 host.emitMessage(message)
             } catch (e: Throwable) {
                 if (e is CancellationException) throw e
-                if (!isCurrentSession(requestAccount)) return@launch
+                if (!isCurrentSession(requestAccount, requestGen)) return@launchTracked
                 host.updateState { it.copy(library = it.library.copy(renewingLoanKey = null)) }
                 if (e is LibraryAuthRequiredException) {
                     expireSession(announce = true)
@@ -638,6 +744,7 @@ internal class LibraryFeatureController(
         }
         val current = host.state.library
         val requestAccount = current.account
+        val requestGen = authGeneration
         if ("search" in current.loading) return
         val session = current.session
         if (session == null || !current.sessionValid) {
@@ -657,10 +764,10 @@ internal class LibraryFeatureController(
                 ),
             )
         }
-        host.scope.launch {
+        launchTracked {
             try {
                 val pageResult = libraryRemote.searchPage(session, keyword, 1)
-                if (!isCurrentSession(requestAccount)) return@launch
+                if (!isCurrentSession(requestAccount, requestGen)) return@launchTracked
                 host.updateState { state ->
                     state.copy(
                         library = state.library.copy(
@@ -676,7 +783,7 @@ internal class LibraryFeatureController(
                 }
             } catch (e: Throwable) {
                 if (e is CancellationException) throw e
-                if (!isCurrentSession(requestAccount)) return@launch
+                if (!isCurrentSession(requestAccount, requestGen)) return@launchTracked
                 if (e is LibraryAuthRequiredException) {
                     expireSession(announce = true)
                 } else {
@@ -704,6 +811,7 @@ internal class LibraryFeatureController(
         val targetPage = page.coerceIn(1, current.searchTotalPages.coerceAtLeast(1))
         if (targetPage == current.searchPage && current.searchPerformed && current.searchError == null) return
         val requestAccount = current.account
+        val requestGen = authGeneration
         val session = current.session
         if (session == null || !current.sessionValid) {
             host.updateState {
@@ -712,11 +820,11 @@ internal class LibraryFeatureController(
             return
         }
         host.updateState { it.copy(library = it.library.copy(loading = it.library.loading + "search", searchError = null)) }
-        host.scope.launch {
+        launchTracked {
             try {
                 val pageResult = libraryRemote.searchPage(session, keyword, targetPage)
-                if (!isCurrentSession(requestAccount)) return@launch
-                if (host.state.library.searchQuery.trim() != keyword) return@launch
+                if (!isCurrentSession(requestAccount, requestGen)) return@launchTracked
+                if (host.state.library.searchQuery.trim() != keyword) return@launchTracked
                 host.updateState { state ->
                     state.copy(
                         library = state.library.copy(
@@ -731,7 +839,7 @@ internal class LibraryFeatureController(
                 }
             } catch (e: Throwable) {
                 if (e is CancellationException) throw e
-                if (!isCurrentSession(requestAccount)) return@launch
+                if (!isCurrentSession(requestAccount, requestGen)) return@launchTracked
                 if (e is LibraryAuthRequiredException) {
                     expireSession(announce = true)
                 } else {
@@ -755,21 +863,37 @@ internal class LibraryFeatureController(
         val session = current.session ?: return
         if (!current.sessionValid) return
         val requestAccount = current.account
+        val requestGen = authGeneration
         val pendingIds = current.searchResults.map { it.id }.filter { it !in current.bookAvailability }
         if (pendingIds.isEmpty()) return
         host.updateState { it.copy(library = it.library.copy(checkingAvailability = true)) }
-        host.scope.launch {
+        launchTracked {
+            val authExpired = AtomicBoolean(false)
+            val failedCount = AtomicInteger(0)
             try {
                 val results = coroutineScope {
                     pendingIds.map { id ->
                         async {
-                            runCatching { libraryRemote.book(session, id) }
-                                .getOrNull()
-                                ?.let { detail -> id to (detail.availableCount to detail.holdings.size) }
+                            try {
+                                val detail = libraryRemote.book(session, id)
+                                id to (detail.availableCount to detail.holdings.size)
+                            } catch (e: CancellationException) {
+                                throw e
+                            } catch (_: LibraryAuthRequiredException) {
+                                authExpired.set(true)
+                                null
+                            } catch (_: Throwable) {
+                                failedCount.incrementAndGet()
+                                null
+                            }
                         }
                     }.awaitAll().filterNotNull().toMap()
                 }
-                if (!isCurrentSession(requestAccount)) return@launch
+                if (!isCurrentSession(requestAccount, requestGen)) return@launchTracked
+                if (authExpired.get()) {
+                    expireSession(announce = true)
+                    return@launchTracked
+                }
                 host.updateState { state ->
                     state.copy(
                         library = state.library.copy(
@@ -778,9 +902,22 @@ internal class LibraryFeatureController(
                         ),
                     )
                 }
+                val failed = failedCount.get()
+                if (failed > 0) {
+                    host.emitMessage(
+                        if (results.isEmpty()) "在馆状态查询失败，请重试"
+                        else "已查询 ${results.size} 本在馆状态，另有 $failed 本查询失败，可点击重试",
+                    )
+                }
             } catch (e: Throwable) {
                 if (e is CancellationException) throw e
-                host.updateState { it.copy(library = it.library.copy(checkingAvailability = false)) }
+                if (!isCurrentSession(requestAccount, requestGen)) return@launchTracked
+                if (e is LibraryAuthRequiredException) {
+                    expireSession(announce = true)
+                } else {
+                    host.updateState { it.copy(library = it.library.copy(checkingAvailability = false)) }
+                    host.emitMessage(errorMessage(e, "在馆状态查询失败"))
+                }
             }
         }
     }
@@ -790,6 +927,8 @@ internal class LibraryFeatureController(
         if (cleanId.isBlank()) return
         val current = host.state.library
         val requestAccount = current.account
+        val requestGen = authGeneration
+        val requestSeq = ++bookRequestSeq
         val session = current.session
         host.updateState {
             it.copy(
@@ -805,11 +944,11 @@ internal class LibraryFeatureController(
             return
         }
         host.updateState { it.copy(library = it.library.copy(loading = it.library.loading + "book", bookError = null)) }
-        host.scope.launch {
+        launchTracked {
             try {
                 val detail = libraryRemote.book(session, cleanId)
-                if (!isCurrentSession(requestAccount)) return@launch
-                if (host.state.library.selectedBookId != cleanId) return@launch
+                if (!isCurrentSession(requestAccount, requestGen)) return@launchTracked
+                if (bookRequestSeq != requestSeq || host.state.library.selectedBookId != cleanId) return@launchTracked
                 host.updateState { state ->
                     state.copy(
                         library = state.library.copy(
@@ -822,10 +961,10 @@ internal class LibraryFeatureController(
                 }
             } catch (e: Throwable) {
                 if (e is CancellationException) throw e
-                if (!isCurrentSession(requestAccount)) return@launch
+                if (!isCurrentSession(requestAccount, requestGen)) return@launchTracked
                 if (e is LibraryAuthRequiredException) {
                     expireSession(announce = true)
-                } else {
+                } else if (bookRequestSeq == requestSeq && host.state.library.selectedBookId == cleanId) {
                     host.updateState { state ->
                         state.copy(
                             library = state.library.copy(

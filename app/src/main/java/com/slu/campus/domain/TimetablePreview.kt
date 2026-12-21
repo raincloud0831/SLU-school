@@ -75,9 +75,7 @@ fun buildTomorrowPreview(
         notLoaded = false
     }
 
-    val ordered = rawCourses.sortedWith(
-        compareBy<XqeCourse>({ it.startSection }, { it.startTime }, { it.name }),
-    )
+    val ordered = SluBellSchedule.sortByEffectiveStartTime(rawCourses)
     if (!notLoaded && ordered.isEmpty()) return null
 
     return TomorrowPreview(

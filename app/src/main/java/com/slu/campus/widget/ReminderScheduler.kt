@@ -101,7 +101,16 @@ object ReminderScheduler {
         }
     }
 
-    fun scheduleDeviceReminder(context: Context, settings: ReminderSettings, kind: DeviceKind, endAtMs: Long, modeName: String) {
+    fun scheduleDeviceReminder(
+        context: Context,
+        settings: ReminderSettings,
+        kind: DeviceKind,
+        endAtMs: Long,
+        modeName: String,
+        accountId: String = "",
+        deviceSn: String = "",
+        orderId: String = "",
+    ) {
         runCatching {
             ReminderNotifications.ensureChannels(context)
             val alarmManager = context.getSystemService(AlarmManager::class.java) ?: return
@@ -109,10 +118,15 @@ object ReminderScheduler {
                 cancelDeviceReminder(context, kind)
                 return
             }
-            val triggerAt = maxOf(endAtMs, System.currentTimeMillis() + 1_500L)
+            val now = System.currentTimeMillis()
+            if (endAtMs <= now) {
+                cancelDeviceReminder(context, kind)
+                return
+            }
+            val triggerAt = maxOf(endAtMs, now + 1_500L)
             val pending = devicePendingIntent(context, kind, modeName)
             scheduleAlarm(alarmManager, triggerAt, pending)
-            saveDevicePlan(context, kind, triggerAt, modeName)
+            saveDevicePlan(context, kind, triggerAt, modeName, accountId, deviceSn, orderId)
         }
     }
 
@@ -249,7 +263,15 @@ object ReminderScheduler {
         }
     }
 
-    private fun saveDevicePlan(context: Context, kind: DeviceKind, triggerAtMs: Long, modeName: String) {
+    private fun saveDevicePlan(
+        context: Context,
+        kind: DeviceKind,
+        triggerAtMs: Long,
+        modeName: String,
+        accountId: String = "",
+        deviceSn: String = "",
+        orderId: String = "",
+    ) {
         val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
         val root = runCatching { JSONObject(prefs.getString(KEY_DEVICE_PLANS, "{}") ?: "{}") }
             .getOrDefault(JSONObject())
@@ -257,7 +279,10 @@ object ReminderScheduler {
             kind.key,
             JSONObject()
                 .put("triggerAtMs", triggerAtMs)
-                .put("modeName", modeName),
+                .put("modeName", modeName)
+                .put("accountId", accountId)
+                .put("deviceSn", deviceSn)
+                .put("orderId", orderId),
         )
         prefs.edit().putString(KEY_DEVICE_PLANS, root.toString()).apply()
     }

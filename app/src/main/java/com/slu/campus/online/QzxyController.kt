@@ -20,6 +20,8 @@ data class HairdryerSnapshot(
     val order: HairdryerOrder? = null,
     val completedConsume: QzxyConsumeResult? = null,
     val message: String? = null,
+    val occupiedByOthers: Boolean = false,
+    val ownershipUncertain: Boolean = false,
 )
 
 data class HairdryerStartOutcome(
@@ -246,7 +248,36 @@ object QzxyController {
                 if (e.sessionExpired) throw e
             }
         }
-        val orderNo = down?.orderNo?.takeIf { it.isNotBlank() } ?: using?.orderNo?.takeIf { it.isNotBlank() }
+        val downOrderNo = down?.orderNo?.takeIf { it.isNotBlank() }
+        val downDeviceMatches = down == null || down.deviceSnCode.isNullOrBlank() || down.deviceSnCode == device.snCode
+        val usingOrderNo = using?.orderNo?.takeIf { it.isNotBlank() }
+        val usingDeviceMatches = using == null || using.snCode.isNullOrBlank() || using.snCode == device.snCode
+        if (downOrderNo == null && using != null) {
+            if (using.isOwner == false) {
+                return HairdryerSnapshot(
+                    order = null,
+                    occupiedByOthers = true,
+                    message = "该吹风机正在被他人使用",
+                )
+            }
+            if (using.isOwner != true || !usingDeviceMatches) {
+                return HairdryerSnapshot(
+                    order = null,
+                    ownershipUncertain = true,
+                    message = "吹风机使用中，订单归属待确认，请稍后刷新",
+                )
+            }
+        }
+        val orderNo = when {
+            downOrderNo != null && downDeviceMatches -> downOrderNo
+            downOrderNo != null -> return HairdryerSnapshot(
+                order = null,
+                ownershipUncertain = true,
+                message = "返回订单与当前设备不一致，请刷新核对",
+            )
+            usingOrderNo != null && using.isOwner == true && usingDeviceMatches -> usingOrderNo
+            else -> null
+        }
         if (orderNo == null) return HairdryerSnapshot()
         val consume = try {
             remote.consumeResult(session, device.snCode, orderNo)
@@ -257,8 +288,11 @@ object QzxyController {
         if (consume != null) {
             return HairdryerSnapshot(order = null, completedConsume = consume)
         }
-        val kept = existing?.takeIf { it.orderNo == orderNo }
-        val order = kept?.copy(confirmed = true) ?: HairdryerOrder(
+        val kept = existing?.takeIf {
+            it.orderNo == orderNo && it.isOwner &&
+                (it.deviceSnCode.isBlank() || it.deviceSnCode == device.snCode)
+        }
+        val order = kept?.copy(confirmed = true, isOwner = true, deviceSnCode = device.snCode) ?: HairdryerOrder(
             orderNo = orderNo,
             modeName = down?.modeName?.takeIf { it.isNotBlank() }
                 ?: existing?.modeName?.takeIf { it.isNotBlank() }
@@ -266,6 +300,8 @@ object QzxyController {
             startedAtMs = null,
             refreshedAtMs = nowMs,
             confirmed = true,
+            isOwner = true,
+            deviceSnCode = device.snCode,
         )
         return HairdryerSnapshot(order = order)
     }

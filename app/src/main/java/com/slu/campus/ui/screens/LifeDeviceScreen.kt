@@ -303,10 +303,11 @@ fun LifeDeviceScreen(
                         contentPadding = PaddingValues(18.dp),
                     ) {
                         AnimatedContent(
-                            targetState = usage::class,
+                            targetState = usage,
+                            contentKey = { it::class },
                             transitionSpec = { CampusMotion.stateCrossfade() },
                             label = "lifeUsageState",
-                        ) { _ ->
+                        ) { currentUsage ->
                             Column(modifier = Modifier.fillMaxWidth()) {
                                 Row(verticalAlignment = Alignment.CenterVertically) {
                                     Text(
@@ -315,7 +316,7 @@ fun LifeDeviceScreen(
                                         color = colors.onSurfaceVariant,
                                         modifier = Modifier.weight(1f),
                                     )
-                                    when (usage) {
+                                    when (currentUsage) {
                                         is LifeUsageState.Idle -> StatusBadge(
                                             text = "空闲",
                                             containerColor = colors.tertiaryContainer,
@@ -338,7 +339,7 @@ fun LifeDeviceScreen(
                                     }
                                 }
                                 Spacer(modifier = Modifier.height(6.dp))
-                                when (usage) {
+                                when (currentUsage) {
                                     LifeUsageState.Unknown -> {
                                         Text(
                                             text = if (bleBusy || loadingUsage) {
@@ -377,7 +378,7 @@ fun LifeDeviceScreen(
                                         )
                                         Spacer(modifier = Modifier.height(4.dp))
                                         Text(
-                                            text = usage.message + "，请稍后再来。",
+                                            text = currentUsage.message + "，请稍后再来。",
                                             style = MaterialTheme.typography.bodySmall,
                                             color = colors.onSurfaceVariant,
                                         )
@@ -390,13 +391,13 @@ fun LifeDeviceScreen(
                                             fontWeight = FontWeight.Bold,
                                         )
                                         Spacer(modifier = Modifier.height(4.dp))
-                                        val startedAt = usage.startedAtMs
+                                        val startedAt = currentUsage.startedAtMs
                                         val elapsed = startedAt?.let { ((nowMs - it) / 1000L).toInt().coerceAtLeast(0) }
-                                        val remaining = usage.autoDisConSeconds?.let { auto ->
+                                        val remaining = currentUsage.autoDisConSeconds?.let { auto ->
                                             (auto - (elapsed ?: 0)).coerceAtLeast(0)
                                         }
                                         Text(
-                                            text = "订单号 ${usage.order.orderNo ?: "—"}",
+                                            text = "订单号 ${currentUsage.order.orderNo ?: "—"}",
                                             style = MaterialTheme.typography.bodySmall,
                                             color = colors.onSurfaceVariant,
                                             maxLines = 1,
@@ -427,7 +428,7 @@ fun LifeDeviceScreen(
                                 }
                                 Spacer(modifier = Modifier.height(16.dp))
 
-                                when (usage) {
+                                when (currentUsage) {
                                     is LifeUsageState.Idle -> {
                                         PrimaryActionButton(
                                             text = if (busyStart) "正在开阀并确认…" else lifeCategoryActionLabel(category),

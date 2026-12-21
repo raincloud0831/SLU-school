@@ -185,14 +185,17 @@ class CampusViewModel @JvmOverloads constructor(
         val cachedYkt = persisted.yktSession?.let { offlineCache.loadYktBalance(it.workNo) }
         val cachedYktTrades = persisted.yktSession?.let { offlineCache.loadYktTrades(it.workNo) }
 
-        val customCourseRooms = store.loadCourseCustomRooms()
-        val customCourseTimes = store.loadCourseCustomTimes()
         val cachedXqe = persisted.xqeSession?.let { offlineCache.loadXqeTimetable(it.userId) }
         val cachedTerms = cachedXqe?.terms.orEmpty()
         val cachedSelectedTerm = cachedTerms.firstOrNull { it.isCurrent }
             ?: cachedTerms.firstOrNull { it.code == cachedXqe?.selectedTermCode }
             ?: cachedTerms.firstOrNull()
         val cachedTermCode = cachedSelectedTerm?.code ?: cachedXqe?.selectedTermCode.orEmpty()
+        val scopeKey = persisted.xqeSession?.takeIf { it.userId.isNotBlank() && cachedTermCode.isNotBlank() }?.let {
+            SluBellSchedule.scheduleScopeKey(it.schoolCode, it.userId, cachedTermCode)
+        }
+        val customCourseRooms = scopeKey?.let(store::loadScopedCourseCustomRooms).orEmpty()
+        val customCourseTimes = scopeKey?.let(store::loadScopedCourseCustomTimes).orEmpty()
         val cachedAnyWeek = cachedXqe?.weeks?.values?.firstOrNull { it.termCode == cachedTermCode }
             ?: cachedXqe?.weeks?.values?.firstOrNull()
         val cachedMaxWeek = maxOf(cachedXqe?.maxWeek ?: 20, cachedAnyWeek?.maxWeek ?: 1).coerceAtLeast(1)
@@ -276,6 +279,7 @@ class CampusViewModel @JvmOverloads constructor(
                 trades = cachedYktTrades?.trades.orEmpty(),
                 tradesTotal = cachedYktTrades?.total ?: 0,
                 tradesDays = cachedYktTrades?.days ?: 30,
+                tradesDataDays = cachedYktTrades?.days ?: 30,
                 tradesUpdatedAtMs = cachedYktTrades?.updatedAtMs,
                 tradesFromCache = cachedYktTrades != null,
             ),
@@ -506,11 +510,39 @@ class CampusViewModel @JvmOverloads constructor(
         )
     }
 
+    private fun resolveActualCurrentWeekForReminders(state: CampusUiState): XqeWeek? {
+        val xqe = state.xqe
+        val session = xqe.session ?: return null
+        val currentTerm = xqe.terms.firstOrNull { it.isCurrent } ?: xqe.selectedTerm
+        val termCode = currentTerm?.code ?: xqe.week?.termCode ?: return null
+        val today = LocalDate.now()
+        val inMemoryCurrent = xqe.week?.takeIf { week ->
+            week.termCode == termCode &&
+                week.week == weekOfTerm(week.firstMonday, today, week.maxWeek.coerceAtLeast(1))
+        }
+        if (inMemoryCurrent != null) return inMemoryCurrent
+        val cached = offlineCache.loadXqeTimetable(session.userId) ?: return null
+        val anchor = cached.weeks.values.firstOrNull { it.termCode == termCode } ?: return null
+        val maxWeek = maxOf(cached.maxWeek, anchor.maxWeek, 1)
+        val actualWeekNo = weekOfTerm(anchor.firstMonday, today, maxWeek)
+        val rawWeek = cached.weekFor(termCode, actualWeekNo) ?: return null
+        val scope = SluBellSchedule.scheduleScopeKey(session.schoolCode, session.userId, termCode)
+        val rooms = store.loadScopedCourseCustomRooms(scope)
+        val times = store.loadScopedCourseCustomTimes(scope)
+        return SluBellSchedule.applyToWeek(rawWeek, rooms, xqe.periodTimes.ifEmpty { cached.periodTimes }, times)
+    }
+
     fun syncPeriodicFeatures() {
         val state = _uiState.value
         runCatching {
-            val currentWeek = state.xqe.week?.takeIf { it.week == state.xqe.currentWeek }
-            ReminderScheduler.applyClassReminders(appContext, state.reminders, currentWeek, state.xqe.periodTimes)
+            if (!state.reminders.classReminderEnabled || !state.xqe.isBound) {
+                ReminderScheduler.applyClassReminders(appContext, state.reminders, null, emptyMap())
+            } else {
+                val actualCurrentWeek = resolveActualCurrentWeekForReminders(state)
+                if (actualCurrentWeek != null) {
+                    ReminderScheduler.applyClassReminders(appContext, state.reminders, actualCurrentWeek, state.xqe.periodTimes)
+                }
+            }
         }
         runCatching { LibraryReminderScheduler.syncWithSettings(appContext, state.reminders) }
         syncDeviceReminders()
@@ -521,57 +553,101 @@ class CampusViewModel @JvmOverloads constructor(
         val state = _uiState.value
         runCatching {
             val settings = state.reminders
-            val washer = state.qzxy.washer.ownStatus?.takeIf { it.isRunning }
-            val washerDevice = state.qzxy.selectedDevice(LifeCategory.WASHER)
+            val qzxy = state.qzxy
+            val accountId = qzxy.session?.userId.orEmpty()
+            val washer = qzxy.washer.ownStatus?.takeIf { it.isRunning }
+            val washerDevice = qzxy.selectedDevice(LifeCategory.WASHER)
+            val washerStateKnown = !qzxy.isLoggedIn || washerDevice == null || qzxy.washer.refreshedAtMs != null
             if (settings.deviceReminderEnabled && washer != null) {
                 val now = System.currentTimeMillis()
                 val remSec = washer.remainingSeconds.coerceAtLeast(0)
-                val endAt = (state.qzxy.washer.refreshedAtMs ?: now) + remSec * 1000L
+                val endAt = (qzxy.washer.refreshedAtMs ?: now) + remSec * 1000L
                 val modeName = washer.modeName ?: "洗衣"
-                ReminderScheduler.scheduleDeviceReminder(appContext, settings, DeviceKind.WASHER, endAt, modeName)
+                if (endAt > now) {
+                    ReminderScheduler.scheduleDeviceReminder(
+                        context = appContext,
+                        settings = settings,
+                        kind = DeviceKind.WASHER,
+                        endAtMs = endAt,
+                        modeName = modeName,
+                        accountId = accountId,
+                        deviceSn = washerDevice?.snCode.orEmpty(),
+                        orderId = washer.orderKey,
+                    )
+                }
                 ReminderNotifications.showOngoingDeviceStatus(
                     context = appContext,
                     kind = DeviceKind.WASHER,
                     title = "洗衣机运行中 · $modeName",
-                    subtitle = washerDevice?.let { state.qzxy.deviceLabel(it) }.orEmpty().ifBlank { "点击查看剩余时间与状态" },
+                    subtitle = washerDevice?.let { qzxy.deviceLabel(it) }.orEmpty().ifBlank { "点击查看剩余时间与状态" },
                     anchorTimeMs = endAt,
                     countDown = true,
                     totalSeconds = washer.modeTimeSeconds.coerceAtLeast(remSec),
                     remainingSeconds = remSec,
                     navTarget = ReminderNotifications.NAV_WASHER,
                 )
-            } else {
+            } else if (!settings.deviceReminderEnabled || washerStateKnown) {
                 ReminderScheduler.cancelDeviceReminder(appContext, DeviceKind.WASHER)
                 ReminderNotifications.cancelOngoingDeviceStatus(appContext, DeviceKind.WASHER)
             }
 
-            val order = state.qzxy.hairdryer.order?.takeIf { it.isActive }
-            val dryerDevice = state.qzxy.selectedDevice(LifeCategory.HAIR_DRYER)
+            val order = qzxy.hairdryer.order?.takeIf { it.isActive }
+            val dryerDevice = qzxy.selectedDevice(LifeCategory.HAIR_DRYER)
+            val dryerStateKnown = !qzxy.isLoggedIn || dryerDevice == null || qzxy.hairdryer.refreshedAtMs != null
             if (settings.deviceReminderEnabled && order != null) {
                 val now = System.currentTimeMillis()
-                val started = order.startedAtMs ?: order.refreshedAtMs ?: now
-                val totalSec = order.modeTimeSeconds.coerceAtLeast(0)
-                val endAt = started + totalSec * 1000L
-                val remSec = ((endAt - now) / 1000L).toInt().coerceAtLeast(0)
-                ReminderScheduler.scheduleDeviceReminder(appContext, settings, DeviceKind.HAIRDRYER, endAt, order.modeName)
-                ReminderNotifications.showOngoingDeviceStatus(
-                    context = appContext,
-                    kind = DeviceKind.HAIRDRYER,
-                    title = "吹风机运行中 · ${order.modeName}",
-                    subtitle = dryerDevice?.let { state.qzxy.deviceLabel(it) }.orEmpty().ifBlank { "点击查看剩余时间或结束吹风" },
-                    anchorTimeMs = endAt,
-                    countDown = true,
-                    totalSeconds = totalSec,
-                    remainingSeconds = remSec,
-                    navTarget = ReminderNotifications.NAV_HAIRDRYER,
-                )
-            } else {
+                val hasReliableEnd = order.hasReliableEndTime
+                if (hasReliableEnd) {
+                    val started = order.startedAtMs!!
+                    val totalSec = order.modeTimeSeconds
+                    val endAt = started + totalSec * 1000L
+                    val remSec = ((endAt - now) / 1000L).toInt().coerceAtLeast(0)
+                    if (endAt > now) {
+                        ReminderScheduler.scheduleDeviceReminder(
+                            context = appContext,
+                            settings = settings,
+                            kind = DeviceKind.HAIRDRYER,
+                            endAtMs = endAt,
+                            modeName = order.modeName,
+                            accountId = accountId,
+                            deviceSn = dryerDevice?.snCode.orEmpty(),
+                            orderId = order.orderNo,
+                        )
+                    } else {
+                        ReminderScheduler.cancelDeviceReminder(appContext, DeviceKind.HAIRDRYER)
+                    }
+                    ReminderNotifications.showOngoingDeviceStatus(
+                        context = appContext,
+                        kind = DeviceKind.HAIRDRYER,
+                        title = "吹风机运行中 · ${order.modeName}",
+                        subtitle = dryerDevice?.let { qzxy.deviceLabel(it) }.orEmpty().ifBlank { "点击查看剩余时间或结束吹风" },
+                        anchorTimeMs = endAt,
+                        countDown = true,
+                        totalSeconds = totalSec,
+                        remainingSeconds = remSec,
+                        navTarget = ReminderNotifications.NAV_HAIRDRYER,
+                    )
+                } else {
+                    ReminderScheduler.cancelDeviceReminder(appContext, DeviceKind.HAIRDRYER)
+                    ReminderNotifications.showOngoingDeviceStatus(
+                        context = appContext,
+                        kind = DeviceKind.HAIRDRYER,
+                        title = "吹风机运行中 · ${order.modeName}",
+                        subtitle = dryerDevice?.let { qzxy.deviceLabel(it) }.orEmpty().ifBlank { "点击查看状态或结束吹风" },
+                        anchorTimeMs = order.refreshedAtMs ?: now,
+                        countDown = false,
+                        totalSeconds = 0,
+                        remainingSeconds = 0,
+                        navTarget = ReminderNotifications.NAV_HAIRDRYER,
+                    )
+                }
+            } else if (!settings.deviceReminderEnabled || dryerStateKnown) {
                 ReminderScheduler.cancelDeviceReminder(appContext, DeviceKind.HAIRDRYER)
                 ReminderNotifications.cancelOngoingDeviceStatus(appContext, DeviceKind.HAIRDRYER)
             }
 
-            val showerMine = state.qzxy.usage[LifeCategory.SHOWER] as? LifeUsageState.Mine
-            val showerDevice = state.qzxy.selectedDevice(LifeCategory.SHOWER)
+            val showerMine = qzxy.usage[LifeCategory.SHOWER] as? LifeUsageState.Mine
+            val showerDevice = qzxy.selectedDevice(LifeCategory.SHOWER)
             if (settings.deviceReminderEnabled && showerMine != null) {
                 val now = System.currentTimeMillis()
                 val started = showerMine.startedAtMs ?: now
@@ -583,7 +659,7 @@ class CampusViewModel @JvmOverloads constructor(
                     context = appContext,
                     kind = DeviceKind.SHOWER,
                     title = "热水器使用中",
-                    subtitle = showerDevice?.let { state.qzxy.deviceLabel(it) }.orEmpty().ifBlank { "点击进入热水控制页结算关闭" },
+                    subtitle = showerDevice?.let { qzxy.deviceLabel(it) }.orEmpty().ifBlank { "点击进入热水控制页结算关闭" },
                     anchorTimeMs = anchor,
                     countDown = isCountdown,
                     totalSeconds = autoOff ?: 0,
@@ -675,6 +751,7 @@ class CampusViewModel @JvmOverloads constructor(
     fun refreshYktAfterPayment() = yktController.refreshAfterPayment()
     fun onYktAppResumed() = yktController.onAppResumed()
     fun loadYktTrades(force: Boolean = false) = yktController.loadTrades(force)
+    fun loadMoreYktTrades() = yktController.loadMoreTrades()
     fun selectYktTradeDays(days: Int) = yktController.selectTradeDays(days)
 
     // ---------------------------------------------------------------------

@@ -32,6 +32,7 @@ data class CachedXqeTimetable(
     val weeks: Map<String, XqeWeek>,
     val maxWeek: Int,
     val updatedAtMs: Long,
+    val schoolCode: String = "",
 ) {
     fun weekFor(termCode: String, weekNumber: Int): XqeWeek? = weeks["$termCode:$weekNumber"]
 }
@@ -205,6 +206,7 @@ class OfflineCacheStore(context: Context) {
         nextWeek: XqeWeek? = null,
         maxWeek: Int = 20,
         updatedAtMs: Long = System.currentTimeMillis(),
+        schoolCode: String = "",
     ) {
         if (userId.isBlank()) return
         runCatching {
@@ -220,8 +222,10 @@ class OfflineCacheStore(context: Context) {
             }
             val effectiveTerms = terms.ifEmpty { existing?.terms.orEmpty() }
             val effectivePeriods = periodTimes.ifEmpty { existing?.periodTimes.orEmpty() }
+            val effectiveSchoolCode = schoolCode.trim().ifBlank { existing?.schoolCode.orEmpty() }
             val root = JSONObject()
                 .put("userId", userId)
+                .put("schoolCode", effectiveSchoolCode)
                 .put("selectedTermCode", selectedTermCode ?: existing?.selectedTermCode.orEmpty())
                 .put("maxWeek", maxOf(maxWeek, week?.maxWeek ?: 1, existing?.maxWeek ?: 1))
                 .put("updatedAtMs", updatedAtMs)
@@ -296,6 +300,7 @@ class OfflineCacheStore(context: Context) {
                 weeks = weeks,
                 maxWeek = root.int("maxWeek", 20).coerceAtLeast(1),
                 updatedAtMs = root.long("updatedAtMs"),
+                schoolCode = root.string("schoolCode"),
             )
         }.getOrNull()
     }
@@ -446,7 +451,7 @@ class OfflineCacheStore(context: Context) {
         projectBills: List<QzxyProjectBill>,
         updatedAtMs: Long = System.currentTimeMillis(),
     ) {
-        if (userId.isBlank() || projectBills.isEmpty()) return
+        if (userId.isBlank()) return
         runCatching {
             val array = JSONArray()
             projectBills.take(MAX_CACHED_BILLS).forEach { entry ->
@@ -494,7 +499,6 @@ class OfflineCacheStore(context: Context) {
                     ),
                 )
             }
-            if (list.isEmpty()) return null
             CachedQzxyBillsSnapshot(
                 userId = userId,
                 projectBills = list,
@@ -514,7 +518,7 @@ class OfflineCacheStore(context: Context) {
         trades: List<YktTrade>,
         updatedAtMs: Long = System.currentTimeMillis(),
     ) {
-        if (workNo.isBlank() || trades.isEmpty()) return
+        if (workNo.isBlank()) return
         runCatching {
             val array = JSONArray()
             trades.take(MAX_CACHED_BILLS).forEach { t ->
@@ -561,7 +565,6 @@ class OfflineCacheStore(context: Context) {
                     wallet0AfterCents = if (obj.isNull("wallet0AfterCents")) null else obj.optLong("wallet0AfterCents"),
                 )
             }
-            if (list.isEmpty()) return null
             CachedYktTradesSnapshot(
                 workNo = workNo,
                 days = root.int("days", 30),
