@@ -437,8 +437,45 @@ internal class XqeFeatureController(
                     host.emitMessage("喜鹊儿登录已过期，请重新绑定")
                 } else {
                     val latest = host.state.xqe
-                    if (announce || latest.week == null) {
-                        host.emitMessage("课表刷新失败：${e.userMessage()}")
+                    if (latest.week != null) {
+                        host.updateXqe { it.copy(timetableFromCache = true) }
+                        if (announce) {
+                            host.emitMessage("学校服务器暂不可连接，继续展示本地缓存课表")
+                        }
+                    } else {
+                        val cached = host.offlineCache.loadXqeTimetable(session.userId)
+                        val cachedTerm = cached?.terms?.firstOrNull { it.isCurrent }
+                            ?: cached?.terms?.firstOrNull { it.code == cached.selectedTermCode }
+                            ?: cached?.terms?.firstOrNull()
+                        val termCode = cachedTerm?.code ?: cached?.selectedTermCode.orEmpty()
+                        val anyWeek = cached?.weeks?.values?.firstOrNull { it.termCode == termCode }
+                            ?: cached?.weeks?.values?.firstOrNull()
+                        val computedMax = maxOf(cached?.maxWeek ?: 20, anyWeek?.maxWeek ?: 1).coerceAtLeast(1)
+                        val computedCurrent = anyWeek?.let { weekOfTerm(it.firstMonday, LocalDate.now(), computedMax) } ?: 1
+                        val rawFallback = cached?.weekFor(termCode, computedCurrent) ?: anyWeek
+                        if (cached != null && rawFallback != null) {
+                            val (scopedRooms, scopedTimes) = loadScopedOverrides(session, rawFallback.termCode)
+                            rawCurrentWeek = rawFallback
+                            val resolved = resolveWeek(rawFallback, cached.periodTimes, scopedRooms, scopedTimes)
+                            host.updateXqe { state ->
+                                state.copy(
+                                    terms = cached.terms.ifEmpty { state.terms },
+                                    periodTimes = cached.periodTimes.ifEmpty { state.periodTimes },
+                                    selectedTerm = cachedTerm ?: state.selectedTerm,
+                                    week = resolved,
+                                    selectedWeek = resolved.week,
+                                    currentWeek = computedCurrent,
+                                    maxWeek = computedMax,
+                                    timetableUpdatedAtMs = cached.updatedAtMs,
+                                    timetableFromCache = true,
+                                    courseCustomRooms = scopedRooms,
+                                    courseCustomTimes = scopedTimes,
+                                )
+                            }
+                            host.emitMessage("学校服务器无法连接，已加载本地缓存课表")
+                        } else if (announce || latest.week == null) {
+                            host.emitMessage("课表刷新失败：${e.userMessage()}")
+                        }
                     }
                 }
             } finally {
@@ -580,23 +617,64 @@ internal class XqeFeatureController(
             } catch (e: Throwable) {
                 if (e is CancellationException) throw e
                 if (!isSameAuth(gen, session)) return@launchTracked
-                rawCurrentWeek = beforeRaw
-                host.updateXqe {
-                    it.copy(
-                        selectedTerm = before.selectedTerm,
-                        week = before.week,
-                        selectedWeek = before.selectedWeek,
-                        currentWeek = before.currentWeek,
-                        maxWeek = before.maxWeek,
-                        courseCustomRooms = before.courseCustomRooms,
-                        courseCustomTimes = before.courseCustomTimes,
-                    )
-                }
                 if (host.isSessionExpired(e)) {
+                    rawCurrentWeek = beforeRaw
+                    host.updateXqe {
+                        it.copy(
+                            selectedTerm = before.selectedTerm,
+                            week = before.week,
+                            selectedWeek = before.selectedWeek,
+                            currentWeek = before.currentWeek,
+                            maxWeek = before.maxWeek,
+                            courseCustomRooms = before.courseCustomRooms,
+                            courseCustomTimes = before.courseCustomTimes,
+                        )
+                    }
                     expireSession()
                     host.emitMessage("喜鹊儿登录已过期，请重新绑定")
                 } else {
-                    host.emitMessage("切换学期失败：${e.userMessage()}")
+                    val cached = host.offlineCache.loadXqeTimetable(session.userId)
+                    val termWeeks = cached?.weeks?.values?.filter { it.termCode == term.code }.orEmpty()
+                    val sample = termWeeks.firstOrNull()
+                    if (cached != null && sample != null) {
+                        val computedMax = maxOf(cached.maxWeek, sample.maxWeek).coerceAtLeast(1)
+                        val computedCurrent = weekOfTerm(sample.firstMonday, LocalDate.now(), computedMax)
+                        val targetWeek = if (term.isCurrent || preferCurrentWeek) computedCurrent else 1
+                        val rawCached = cached.weekFor(term.code, targetWeek) ?: sample
+                        val (scopedRooms, scopedTimes) = loadScopedOverrides(session, term.code)
+                        rawCurrentWeek = rawCached
+                        val periods = before.periodTimes.ifEmpty { cached.periodTimes }
+                        val resolved = resolveWeek(rawCached, periods, scopedRooms, scopedTimes)
+                        host.updateXqe {
+                            it.copy(
+                                selectedTerm = term,
+                                week = resolved,
+                                periodTimes = periods,
+                                selectedWeek = resolved.week,
+                                currentWeek = computedCurrent,
+                                maxWeek = computedMax,
+                                timetableUpdatedAtMs = cached.updatedAtMs,
+                                timetableFromCache = true,
+                                courseCustomRooms = scopedRooms,
+                                courseCustomTimes = scopedTimes,
+                            )
+                        }
+                        host.emitMessage("学校服务器无法连接，已展示该学期离线缓存课表")
+                    } else {
+                        rawCurrentWeek = beforeRaw
+                        host.updateXqe {
+                            it.copy(
+                                selectedTerm = before.selectedTerm,
+                                week = before.week,
+                                selectedWeek = before.selectedWeek,
+                                currentWeek = before.currentWeek,
+                                maxWeek = before.maxWeek,
+                                courseCustomRooms = before.courseCustomRooms,
+                                courseCustomTimes = before.courseCustomTimes,
+                            )
+                        }
+                        host.emitMessage("切换学期失败：${e.userMessage()}")
+                    }
                 }
             } finally {
                 if (authGeneration == gen) {
@@ -841,12 +919,16 @@ internal class XqeFeatureController(
             try {
                 val plan = withRelogin(gen) { activeSession -> xqeJwRemote.trainingPlan(activeSession) }
                 if (!isSameAuth(gen, session)) return@launchTracked
+                val now = System.currentTimeMillis()
+                host.offlineCache.saveXqeTrainingPlan(session.userId, plan, now)
                 updateAcademic {
                     it.copy(
                         loading = it.loading - "pyfa",
                         trainingPlan = plan,
                         trainingPlanLoaded = true,
                         trainingPlanError = null,
+                        trainingPlanFromCache = false,
+                        trainingPlanUpdatedAtMs = now,
                     )
                 }
             } catch (e: Throwable) {
@@ -856,12 +938,28 @@ internal class XqeFeatureController(
                     expireSession()
                     host.emitMessage("喜鹊儿登录已过期，请重新绑定")
                 } else {
-                    updateAcademic {
-                        it.copy(
-                            loading = it.loading - "pyfa",
-                            trainingPlanLoaded = true,
-                            trainingPlanError = e.userMessage("培养方案加载失败"),
-                        )
+                    val cached = host.offlineCache.loadXqeTrainingPlan(session.userId)
+                    val fallbackPlan = cached?.plan ?: host.state.xqe.academic.trainingPlan
+                    if (fallbackPlan != null) {
+                        updateAcademic {
+                            it.copy(
+                                loading = it.loading - "pyfa",
+                                trainingPlan = fallbackPlan,
+                                trainingPlanLoaded = true,
+                                trainingPlanError = null,
+                                trainingPlanFromCache = true,
+                                trainingPlanUpdatedAtMs = cached?.updatedAtMs ?: it.trainingPlanUpdatedAtMs,
+                            )
+                        }
+                        host.emitMessage("学校服务器无法连接，已展示本地缓存的培养方案")
+                    } else {
+                        updateAcademic {
+                            it.copy(
+                                loading = it.loading - "pyfa",
+                                trainingPlanLoaded = true,
+                                trainingPlanError = e.userMessage("培养方案加载失败"),
+                            )
+                        }
                     }
                 }
             } finally {
@@ -927,6 +1025,15 @@ internal class XqeFeatureController(
                     XqeGradeLoadResult(availableTerms, targetTerm.takeIf { it.isNotBlank() }, summary, levelExams, levelError)
                 }
                 if (!isSameAuth(gen, session)) return@launchTracked
+                val now = System.currentTimeMillis()
+                val mergedLevels = result.levelExams ?: host.state.xqe.academic.levelExams
+                host.offlineCache.saveXqeGrades(
+                    userId = session.userId,
+                    gradeTerms = result.terms,
+                    summary = result.summary,
+                    levelExams = result.levelExams,
+                    updatedAtMs = now,
+                )
                 updateAcademic {
                     it.copy(
                         loading = it.loading - "grades",
@@ -936,9 +1043,11 @@ internal class XqeFeatureController(
                         gradeSummary = result.summary,
                         gradesLoaded = true,
                         gradesError = null,
-                        levelExams = result.levelExams ?: it.levelExams,
+                        gradesFromCache = false,
+                        gradesUpdatedAtMs = now,
+                        levelExams = mergedLevels,
                         levelExamsLoaded = true,
-                        levelExamsError = result.levelError,
+                        levelExamsError = if (result.levelExams != null) null else result.levelError,
                     )
                 }
             } catch (e: Throwable) {
@@ -948,12 +1057,34 @@ internal class XqeFeatureController(
                     expireSession()
                     host.emitMessage("喜鹊儿登录已过期，请重新绑定")
                 } else {
-                    updateAcademic {
-                        it.copy(
-                            loading = it.loading - "grades",
-                            gradesLoaded = true,
-                            gradesError = e.userMessage("学业成绩查询失败"),
-                        )
+                    val cached = host.offlineCache.loadXqeGrades(session.userId)
+                    val cachedSummary = cached?.summaryFor(requestedTerm, flag)
+                    if (cached != null && (cachedSummary != null || cached.levelExams.isNotEmpty())) {
+                        updateAcademic {
+                            it.copy(
+                                loading = it.loading - "grades",
+                                gradeTerms = cached.gradeTerms.ifEmpty { it.gradeTerms },
+                                selectedGradeTermCode = cachedSummary?.termCode ?: requestedTerm ?: it.selectedGradeTermCode,
+                                gradeFlag = cachedSummary?.flag ?: flag,
+                                gradeSummary = cachedSummary ?: it.gradeSummary,
+                                gradesLoaded = true,
+                                gradesError = null,
+                                gradesFromCache = true,
+                                gradesUpdatedAtMs = cached.updatedAtMs,
+                                levelExams = cached.levelExams.ifEmpty { it.levelExams },
+                                levelExamsLoaded = true,
+                                levelExamsError = null,
+                            )
+                        }
+                        host.emitMessage("学校服务器无法连接，已展示本地缓存的成绩记录")
+                    } else {
+                        updateAcademic {
+                            it.copy(
+                                loading = it.loading - "grades",
+                                gradesLoaded = true,
+                                gradesError = e.userMessage("学业成绩查询失败"),
+                            )
+                        }
                     }
                 }
             } finally {
@@ -987,6 +1118,8 @@ internal class XqeFeatureController(
                     Triple(roundList, first, items)
                 }
                 if (!isSameAuth(gen, session)) return@launchTracked
+                val now = System.currentTimeMillis()
+                host.offlineCache.saveXqeExams(session.userId, rounds, chosenRound, examItems, now)
                 updateAcademic {
                     it.copy(
                         loading = it.loading - "exams",
@@ -995,6 +1128,8 @@ internal class XqeFeatureController(
                         exams = examItems,
                         examsLoaded = true,
                         examsError = null,
+                        examsFromCache = false,
+                        examsUpdatedAtMs = now,
                     )
                 }
             } catch (e: Throwable) {
@@ -1004,12 +1139,31 @@ internal class XqeFeatureController(
                     expireSession()
                     host.emitMessage("喜鹊儿登录已过期，请重新绑定")
                 } else {
-                    updateAcademic {
-                        it.copy(
-                            loading = it.loading - "exams",
-                            examsLoaded = true,
-                            examsError = e.userMessage("考试安排查询失败"),
-                        )
+                    val cached = host.offlineCache.loadXqeExams(session.userId)
+                    if (cached != null) {
+                        val round = cached.rounds.firstOrNull()
+                        val cachedItems = round?.let { cached.examsFor(it) } ?: cached.examsByRound.values.lastOrNull().orEmpty()
+                        updateAcademic {
+                            it.copy(
+                                loading = it.loading - "exams",
+                                examRounds = cached.rounds.ifEmpty { it.examRounds },
+                                selectedExamRound = round ?: it.selectedExamRound,
+                                exams = cachedItems,
+                                examsLoaded = true,
+                                examsError = null,
+                                examsFromCache = true,
+                                examsUpdatedAtMs = cached.updatedAtMs,
+                            )
+                        }
+                        host.emitMessage("学校服务器无法连接，已展示本地缓存的考试安排")
+                    } else {
+                        updateAcademic {
+                            it.copy(
+                                loading = it.loading - "exams",
+                                examsLoaded = true,
+                                examsError = e.userMessage("考试安排查询失败"),
+                            )
+                        }
                     }
                 }
             } finally {
@@ -1030,6 +1184,8 @@ internal class XqeFeatureController(
                     xqeRemote.examDetail(activeSession, round.termCode, round.roundCode)
                 }
                 if (!isSameAuth(gen, session)) return@launchTracked
+                val now = System.currentTimeMillis()
+                host.offlineCache.saveXqeExams(session.userId, host.state.xqe.academic.examRounds, round, items, now)
                 updateAcademic {
                     it.copy(
                         loading = it.loading - "exams",
@@ -1037,6 +1193,8 @@ internal class XqeFeatureController(
                         exams = items,
                         examsLoaded = true,
                         examsError = null,
+                        examsFromCache = false,
+                        examsUpdatedAtMs = now,
                     )
                 }
             } catch (e: Throwable) {
@@ -1046,8 +1204,25 @@ internal class XqeFeatureController(
                     expireSession()
                     host.emitMessage("喜鹊儿登录已过期，请重新绑定")
                 } else {
-                    updateAcademic {
-                        it.copy(loading = it.loading - "exams", examsError = e.userMessage("考试轮次明细查询失败"))
+                    val cached = host.offlineCache.loadXqeExams(session.userId)
+                    val cachedRoundItems = cached?.examsFor(round)
+                    if (cached != null && cachedRoundItems != null) {
+                        updateAcademic {
+                            it.copy(
+                                loading = it.loading - "exams",
+                                selectedExamRound = round,
+                                exams = cachedRoundItems,
+                                examsLoaded = true,
+                                examsError = null,
+                                examsFromCache = true,
+                                examsUpdatedAtMs = cached.updatedAtMs,
+                            )
+                        }
+                        host.emitMessage("学校服务器无法连接，已展示该轮次离线缓存")
+                    } else {
+                        updateAcademic {
+                            it.copy(loading = it.loading - "exams", examsError = e.userMessage("考试轮次明细查询失败"))
+                        }
                     }
                 }
             } finally {
@@ -1080,12 +1255,16 @@ internal class XqeFeatureController(
                     }
                 }
                 if (!isSameAuth(gen, session)) return@launchTracked
+                val now = System.currentTimeMillis()
+                host.offlineCache.saveXqeCalendar(session.userId, cal, bells, now)
                 updateAcademic {
                     it.copy(
                         loading = it.loading - "calendar",
                         calendar = cal,
                         calendarLoaded = true,
                         calendarError = null,
+                        calendarFromCache = false,
+                        calendarUpdatedAtMs = now,
                         jwBellPeriods = bells ?: it.jwBellPeriods,
                         jwBellLoaded = bells != null || it.jwBellLoaded,
                     )
@@ -1097,12 +1276,30 @@ internal class XqeFeatureController(
                     expireSession()
                     host.emitMessage("喜鹊儿登录已过期，请重新绑定")
                 } else {
-                    updateAcademic {
-                        it.copy(
-                            loading = it.loading - "calendar",
-                            calendarLoaded = true,
-                            calendarError = e.userMessage("校历加载失败"),
-                        )
+                    val cached = host.offlineCache.loadXqeCalendar(session.userId)
+                    val fallbackCal = cached?.calendarFor(termCode) ?: host.state.xqe.academic.calendar
+                    if (fallbackCal != null) {
+                        updateAcademic {
+                            it.copy(
+                                loading = it.loading - "calendar",
+                                calendar = fallbackCal,
+                                calendarLoaded = true,
+                                calendarError = null,
+                                calendarFromCache = true,
+                                calendarUpdatedAtMs = cached?.updatedAtMs ?: it.calendarUpdatedAtMs,
+                                jwBellPeriods = cached?.bellPeriods?.ifEmpty { it.jwBellPeriods } ?: it.jwBellPeriods,
+                                jwBellLoaded = it.jwBellLoaded || cached?.bellPeriods?.isNotEmpty() == true,
+                            )
+                        }
+                        host.emitMessage("学校服务器无法连接，已展示本地缓存的校历")
+                    } else {
+                        updateAcademic {
+                            it.copy(
+                                loading = it.loading - "calendar",
+                                calendarLoaded = true,
+                                calendarError = e.userMessage("校历加载失败"),
+                            )
+                        }
                     }
                 }
             } finally {
@@ -1204,6 +1401,14 @@ internal class XqeFeatureController(
                     }
                 }
                 if (!isSameAuth(gen, session) || freeRoomsRequestSeq != seq) return@launchTracked
+                val now = System.currentTimeMillis()
+                host.offlineCache.saveXqeFreeRooms(
+                    userId = session.userId,
+                    buildings = result.buildings,
+                    matrix = result.matrix,
+                    fallbackRooms = result.fallbackRooms,
+                    updatedAtMs = now,
+                )
                 updateAcademic { state ->
                     val nextCache = if (result.matrix != null && result.buildingCode != null) {
                         val base = if (force) emptyMap() else state.freeRoomMatrixCache
@@ -1222,6 +1427,8 @@ internal class XqeFeatureController(
                         freeClassrooms = result.fallbackRooms ?: state.freeClassrooms,
                         freeClassroomsLoaded = true,
                         freeClassroomsError = null,
+                        freeClassroomsFromCache = false,
+                        freeClassroomsUpdatedAtMs = now,
                     )
                 }
             } catch (e: Throwable) {
@@ -1231,12 +1438,34 @@ internal class XqeFeatureController(
                     expireSession()
                     host.emitMessage("喜鹊儿登录已过期，请重新绑定")
                 } else {
-                    updateAcademic {
-                        it.copy(
-                            loading = it.loading - "kxjs",
-                            freeClassroomsLoaded = true,
-                            freeClassroomsError = e.userMessage("空闲教室查询失败"),
-                        )
+                    val cached = host.offlineCache.loadXqeFreeRooms(session.userId)
+                    val cachedMatrix = cached?.matrixFor(targetDate, requestedBuilding)
+                    if (cached != null && (cachedMatrix != null || cached.fallbackRooms.isNotEmpty())) {
+                        updateAcademic { state ->
+                            state.copy(
+                                loading = state.loading - "kxjs",
+                                freeRoomBuildings = cached.buildings.ifEmpty { state.freeRoomBuildings },
+                                freeRoomBuildingsLoaded = cached.buildings.isNotEmpty() || state.freeRoomBuildingsLoaded,
+                                selectedFreeRoomDate = cachedMatrix?.date ?: targetDate,
+                                selectedFreeRoomBuildingCode = cachedMatrix?.buildingCode ?: requestedBuilding ?: state.selectedFreeRoomBuildingCode,
+                                buildingFreeRooms = cachedMatrix ?: state.buildingFreeRooms,
+                                freeRoomMatrixCache = state.freeRoomMatrixCache + cached.matrices,
+                                freeClassrooms = cached.fallbackRooms.ifEmpty { state.freeClassrooms },
+                                freeClassroomsLoaded = true,
+                                freeClassroomsError = null,
+                                freeClassroomsFromCache = true,
+                                freeClassroomsUpdatedAtMs = cached.updatedAtMs,
+                            )
+                        }
+                        host.emitMessage("学校服务器无法连接，已展示本地缓存的空教室记录")
+                    } else {
+                        updateAcademic {
+                            it.copy(
+                                loading = it.loading - "kxjs",
+                                freeClassroomsLoaded = true,
+                                freeClassroomsError = e.userMessage("空闲教室查询失败"),
+                            )
+                        }
                     }
                 }
             } finally {
@@ -1437,6 +1666,13 @@ internal class XqeFeatureController(
                     fallbackPeriods = periods,
                     customTimes = emptyMap(),
                 )
+                val now = System.currentTimeMillis()
+                host.offlineCache.saveXqeTeacherWeek(
+                    userId = session.userId,
+                    teacher = teacher.copy(code = cleanCode),
+                    week = rawWeek,
+                    updatedAtMs = now,
+                )
                 updateAcademic { state ->
                     val baseCache = if (force) state.teacherWeekCache - cacheKey else state.teacherWeekCache
                     state.copy(
@@ -1448,6 +1684,8 @@ internal class XqeFeatureController(
                         teacherWeek = resolved,
                         teacherWeekCache = baseCache + (cacheKey to resolved),
                         teacherWeekError = null,
+                        teacherWeekFromCache = false,
+                        teacherWeekUpdatedAtMs = now,
                     )
                 }
             } catch (e: Throwable) {
@@ -1457,11 +1695,40 @@ internal class XqeFeatureController(
                     expireSession()
                     host.emitMessage("喜鹊儿登录已过期，请重新绑定")
                 } else {
-                    updateAcademic {
-                        it.copy(
-                            loading = it.loading - "teacher_week",
-                            teacherWeekError = e.userMessage("教师课表加载失败"),
+                    val disk = host.offlineCache.loadXqeTeacherWeeks(session.userId)
+                    val diskRaw = disk?.weekFor(cleanCode, targetTerm, targetWeek)
+                    val memFallback = host.state.xqe.academic.teacherWeekCache[cacheKey]
+                    val fallbackResolved = diskRaw?.let {
+                        SluBellSchedule.applyToWeek(
+                            week = it,
+                            customRooms = emptyMap(),
+                            fallbackPeriods = host.state.xqe.periodTimes,
+                            customTimes = emptyMap(),
                         )
+                    } ?: memFallback
+                    if (fallbackResolved != null) {
+                        updateAcademic { state ->
+                            state.copy(
+                                loading = state.loading - "teacher_week",
+                                selectedTeacher = teacher.copy(code = cleanCode),
+                                teacherTermCode = targetTerm,
+                                teacherWeekNumber = targetWeek,
+                                teacherMaxWeek = fallbackResolved.maxWeek.coerceAtLeast(1),
+                                teacherWeek = fallbackResolved,
+                                teacherWeekCache = state.teacherWeekCache + (cacheKey to fallbackResolved),
+                                teacherWeekError = null,
+                                teacherWeekFromCache = true,
+                                teacherWeekUpdatedAtMs = disk?.updatedAtMs ?: state.teacherWeekUpdatedAtMs,
+                            )
+                        }
+                        host.emitMessage("学校服务器无法连接，已展示教师课表本地缓存")
+                    } else {
+                        updateAcademic {
+                            it.copy(
+                                loading = it.loading - "teacher_week",
+                                teacherWeekError = e.userMessage("教师课表加载失败"),
+                            )
+                        }
                     }
                 }
             } finally {

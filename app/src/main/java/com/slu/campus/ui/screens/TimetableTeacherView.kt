@@ -82,6 +82,7 @@ import com.slu.campus.online.XqeCourseSearchItem
 import com.slu.campus.online.XqeTeacherRef
 import com.slu.campus.online.XqeWeek
 import com.slu.campus.online.dateForXqeWeekday
+import com.slu.campus.online.formatCacheTimestamp
 import com.slu.campus.online.weekdayLabel
 import com.slu.campus.ui.CampusUiState
 import com.slu.campus.ui.CampusViewModel
@@ -786,6 +787,13 @@ private fun TeacherWeeklyTimetablePane(
                         Icon(Icons.Rounded.ChevronRight, contentDescription = "下一周", modifier = Modifier.size(18.dp))
                     }
                 }
+            }
+        }
+
+        if (academic.teacherWeekFromCache && week != null) {
+            val ts = formatCacheTimestamp(academic.teacherWeekUpdatedAtMs)
+            Box(modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp)) {
+                InfoNote("学校服务器暂不可连接，当前展示教师课表本地缓存${if (ts.isNotBlank()) "（更新于 $ts）" else ""}。")
             }
         }
 

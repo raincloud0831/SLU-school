@@ -435,6 +435,152 @@ class SecondClassroomAndAcademicVmTest {
         assertEquals(2, teacherWeekCalls.size)
     }
 
+    @Test
+    fun `timetable teacher freerooms calendar grades exams and training plan persist offline and fall back when server fails`() {
+        var failNetwork = false
+        val xqeWithFailure = object : XqeRemote {
+            private val base = FakeXqeRemoteForTests()
+            override suspend fun schools(): List<XqeSchool> = base.schools()
+            override suspend fun login(schoolCode: String, account: String, rawPassword: String): XqeSession =
+                base.login(schoolCode, account, rawPassword)
+            override suspend fun terms(session: XqeSession): List<XqeTerm> {
+                if (failNetwork) throw java.io.IOException("school server down")
+                return base.terms(session)
+            }
+            override suspend fun periodTimes(session: XqeSession): Map<Int, XqePeriodTime> {
+                if (failNetwork) throw java.io.IOException("school server down")
+                return base.periodTimes(session)
+            }
+            override suspend fun weekTimetable(session: XqeSession, termCode: String, week: Int, periods: Map<Int, XqePeriodTime>): XqeWeek {
+                if (failNetwork) throw java.io.IOException("school server down")
+                return base.weekTimetable(session, termCode, week, periods)
+            }
+            override suspend fun gradeTerms(session: XqeSession): List<XqeTerm> {
+                if (failNetwork) throw java.io.IOException("school server down")
+                return listOf(XqeTerm("20260", "2026-2027学年第一学期", true))
+            }
+            override suspend fun grades(session: XqeSession, termCode: String, flag: XqeGradeFlag): XqeGradeSummary {
+                if (failNetwork) throw java.io.IOException("school server down")
+                return XqeGradeSummary(
+                    termCode = termCode,
+                    flag = flag,
+                    items = listOf(com.slu.campus.online.XqeGradeItem("CS101", "数据结构", "必修", 4.0, "93", "4.3")),
+                    earnedCredits = 4.0,
+                    passedCount = 1,
+                    failedCount = 0,
+                    unknownCount = 0,
+                    averageGpa = 4.3,
+                )
+            }
+            override suspend fun examRounds(session: XqeSession, termCode: String): List<XqeExamRound> {
+                if (failNetwork) throw java.io.IOException("school server down")
+                return listOf(XqeExamRound("20260", "第一学期", "01", "期末考试"))
+            }
+            override suspend fun examDetail(session: XqeSession, termCode: String, roundCode: String): List<XqeExamItem> {
+                if (failNetwork) throw java.io.IOException("school server down")
+                return listOf(XqeExamItem("数据结构", "2026-12-28 09:00", "A201", "12"))
+            }
+            override suspend fun freeRoomBuildings(session: XqeSession): List<XqeClassroomBuilding> {
+                if (failNetwork) throw java.io.IOException("school server down")
+                return listOf(XqeClassroomBuilding("A01", "A楼", "1", "本部"))
+            }
+            override suspend fun buildingFreeRooms(session: XqeSession, date: String, buildingCode: String): XqeBuildingFreeRoomsResult {
+                if (failNetwork) throw java.io.IOException("school server down")
+                return XqeBuildingFreeRoomsResult(
+                    date = date,
+                    buildingCode = buildingCode,
+                    maxPeriods = 12,
+                    rooms = listOf(XqeClassroomSchedule("A101", 80, "80", "01", "多媒体", List(12) { XqeSlotStatus.FREE })),
+                )
+            }
+            override suspend fun teacherWeekTimetable(session: XqeSession, teacherCode: String, termCode: String, week: Int, periods: Map<Int, XqePeriodTime>): XqeWeek {
+                if (failNetwork) throw java.io.IOException("school server down")
+                return XqeWeek(
+                    termCode = termCode,
+                    week = week,
+                    firstMonday = java.time.LocalDate.of(2026, 8, 31),
+                    maxWeek = 18,
+                    days = mapOf(1 to listOf(XqeCourse("t1", 1, "算法设计", "周明", "A301", "1-2", 1, 2, "8:15", "9:50", "1-18周", "C1", "C1", teacherCode))),
+                )
+            }
+        }
+        val jwWithFailure = object : XqeJwRemote {
+            override suspend fun trainingPlan(session: XqeSession): XqeTrainingPlan {
+                if (failNetwork) throw java.io.IOException("school server down")
+                return fakeJw.trainingPlan(session)
+            }
+            override suspend fun levelExams(session: XqeSession): List<XqeLevelExamItem> {
+                if (failNetwork) throw java.io.IOException("school server down")
+                return listOf(XqeLevelExamItem("外语", "CET-4", "2026-06", "550", "", "550"))
+            }
+            override suspend fun schoolCalendar(session: XqeSession, termCode: String): XqeSchoolCalendar {
+                if (failNetwork) throw java.io.IOException("school server down")
+                return XqeSchoolCalendar(termCode = termCode, remark = "第1周开学")
+            }
+            override suspend fun bellSchedule(session: XqeSession): List<XqeJwBellPeriod> {
+                if (failNetwork) throw java.io.IOException("school server down")
+                return listOf(XqeJwBellPeriod("1", "第一节", "08:15-09:00"))
+            }
+            override suspend fun freeClassrooms(session: XqeSession): List<XqeFreeClassroom> {
+                if (failNetwork) throw java.io.IOException("school server down")
+                return fakeJw.freeClassrooms(session)
+            }
+        }
+
+        // 1) Online pass populates all offline caches.
+        val onlineVm = newVm(xqeRemote = xqeWithFailure, jwRemote = jwWithFailure)
+        onlineVm.selectXqeSchool(XqeSchool("12623", "测试学院", "ceshi"))
+        onlineVm.submitXqeLogin("2024001", "pwd")
+        onlineVm.loadXqeTrainingPlan(force = true)
+        onlineVm.loadXqeGrades(force = true)
+        onlineVm.loadXqeExams(force = true)
+        onlineVm.loadXqeSchoolCalendar(force = true)
+        onlineVm.loadXqeFreeClassrooms(date = "2026-12-22", buildingCode = "A01", force = true)
+        onlineVm.openXqeTeacherTimetable(XqeTeacherRef("081070", "周明"), termCode = "20260", week = 5, force = true)
+
+        // 2) Simulate cold app restart while school server is completely unreachable.
+        failNetwork = true
+        val offlineVm = newVm(xqeRemote = xqeWithFailure, jwRemote = jwWithFailure)
+        assertTrue(offlineVm.uiState.value.xqe.timetableFromCache)
+        assertNotNull(offlineVm.uiState.value.xqe.week)
+
+        offlineVm.loadXqeTrainingPlan(force = true)
+        assertTrue(offlineVm.uiState.value.xqe.academic.trainingPlanFromCache)
+        assertEquals(1, offlineVm.uiState.value.xqe.academic.trainingPlan?.theoryCourseCount)
+
+        offlineVm.loadXqeGrades(force = true)
+        assertTrue(offlineVm.uiState.value.xqe.academic.gradesFromCache)
+        assertEquals(1, offlineVm.uiState.value.xqe.academic.gradeSummary?.items?.size)
+        assertEquals(1, offlineVm.uiState.value.xqe.academic.levelExams.size)
+
+        offlineVm.loadXqeExams(force = true)
+        assertTrue(offlineVm.uiState.value.xqe.academic.examsFromCache)
+        assertEquals("数据结构", offlineVm.uiState.value.xqe.academic.exams.single().courseName)
+
+        offlineVm.loadXqeSchoolCalendar(force = true)
+        assertTrue(offlineVm.uiState.value.xqe.academic.calendarFromCache)
+        assertEquals("第1周开学", offlineVm.uiState.value.xqe.academic.calendar?.remark)
+
+        offlineVm.loadXqeFreeClassrooms(date = "2026-12-22", buildingCode = "A01", force = true)
+        assertTrue(offlineVm.uiState.value.xqe.academic.freeClassroomsFromCache)
+        assertEquals("A101", offlineVm.uiState.value.xqe.academic.buildingFreeRooms?.rooms?.single()?.name)
+
+        offlineVm.openXqeTeacherTimetable(XqeTeacherRef("081070", "周明"), termCode = "20260", week = 5, force = true)
+        assertTrue(offlineVm.uiState.value.xqe.academic.teacherWeekFromCache)
+        assertEquals("算法设计", offlineVm.uiState.value.xqe.academic.teacherWeek?.coursesFor(1)?.single()?.name)
+
+        // 3) Unbinding Xiqueer clears all offline academic/timetable caches cleanly.
+        offlineVm.logoutXqe()
+        val cache = OfflineCacheStore(app)
+        assertNull(cache.loadXqeTimetable(null))
+        assertNull(cache.loadXqeTrainingPlan(null))
+        assertNull(cache.loadXqeGrades(null))
+        assertNull(cache.loadXqeExams(null))
+        assertNull(cache.loadXqeCalendar(null))
+        assertNull(cache.loadXqeFreeRooms(null))
+        assertNull(cache.loadXqeTeacherWeeks(null))
+    }
+
     private class FakeSecondClassroomRemote : SecondClassroomRemote {
         var bannersFailure: Throwable? = null
         var expireNextRequest: Boolean = false

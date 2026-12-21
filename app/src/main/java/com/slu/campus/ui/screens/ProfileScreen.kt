@@ -113,6 +113,7 @@ fun ProfileScreen(
                 subtitle = listOfNotNull(
                     qzxy.schoolName?.takeIf { it.isNotBlank() },
                     xqe.session?.schoolName?.takeIf { it.isNotBlank() },
+                    secondClassroom.session?.schoolName?.takeIf { it.isNotBlank() },
                     ykt.session?.schoolName?.takeIf { it.isNotBlank() },
                 ).distinct().joinToString(" · ").ifBlank { "尚未绑定校园服务" },
                 boundServices = boundServices,
@@ -411,7 +412,7 @@ fun ProfileScreen(
                     )
                     Spacer(modifier = Modifier.height(8.dp))
                     Text(
-                        text = "已接入趣智校园（洗澡、喝水、洗衣、吹风、蓝牙热水器、项目钱包余额、账单与充值）、智慧校园一卡通（余额查询、充值、账单统计与低余额提醒）、喜鹊儿（课表同步、实时空教室、全校教师课表及培养方案/成绩/考试/校历查询）、图书馆以及第二课堂（成绩统计、活动/组织/公告、综合测评与奖项在线申报管理），并支持蒲公英优先、GitHub 备用自动在线更新。",
+                        text = "已接入趣智校园（洗澡、喝水、洗衣、吹风、蓝牙热水器、项目钱包余额、账单与充值）、智慧校园一卡通（余额查询、充值、账单统计与低余额提醒）、喜鹊儿（课表同步、实时空教室、全校教师课表及成绩/考试/校历/培养方案查询，全面支持本地离线缓存兜底）、图书馆以及第二课堂（成绩统计、活动/组织/公告、综合测评与奖项在线申报管理），并支持蒲公英优先、GitHub 备用自动在线更新。",
                         style = MaterialTheme.typography.bodyMedium,
                     )
                     Spacer(modifier = Modifier.height(8.dp))
@@ -594,7 +595,7 @@ private fun ProfileHeroCard(
                 modifier = Modifier.fillMaxWidth().padding(vertical = 12.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                ProfileStat("已绑定服务", "$boundServices/4", Modifier.weight(1f))
+                ProfileStat("已绑定服务", "$boundServices/5", Modifier.weight(1f))
                 ProfileStat("已绑定设备", deviceCount.toString(), Modifier.weight(1f))
                 ProfileStat("服务状态", if (boundServices > 0) "在线" else "待绑定", Modifier.weight(1f))
             }

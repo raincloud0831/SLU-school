@@ -749,9 +749,9 @@ class CampusAppScreenshotTest {
         settleImages()
         snap("40-timetable-teacher")
 
-        // Academic Grades (section 1 = 成绩)
+        // Academic Grades (section 0 = 学业成绩; 培养方案已调整至末页 section 2)
         act {
-            v12Vm.openDetail(DetailRoute.XqeAcademic(1))
+            v12Vm.openDetail(DetailRoute.XqeAcademic(0))
             v12Vm.loadXqeGrades(force = true)
         }
         settleImages()

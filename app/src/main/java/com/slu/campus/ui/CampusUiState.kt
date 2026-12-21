@@ -371,6 +371,8 @@ data class XqeAcademicUiState(
     val trainingPlan: XqeTrainingPlan? = null,
     val trainingPlanLoaded: Boolean = false,
     val trainingPlanError: String? = null,
+    val trainingPlanFromCache: Boolean = false,
+    val trainingPlanUpdatedAtMs: Long? = null,
     // Grades (getStucj + djkscj)
     val gradeTerms: List<XqeTerm> = emptyList(),
     val selectedGradeTermCode: String? = null,
@@ -378,6 +380,8 @@ data class XqeAcademicUiState(
     val gradeSummary: XqeGradeSummary? = null,
     val gradesLoaded: Boolean = false,
     val gradesError: String? = null,
+    val gradesFromCache: Boolean = false,
+    val gradesUpdatedAtMs: Long? = null,
     val levelExams: List<XqeLevelExamItem> = emptyList(),
     val levelExamsLoaded: Boolean = false,
     val levelExamsError: String? = null,
@@ -387,10 +391,14 @@ data class XqeAcademicUiState(
     val exams: List<XqeExamItem> = emptyList(),
     val examsLoaded: Boolean = false,
     val examsError: String? = null,
+    val examsFromCache: Boolean = false,
+    val examsUpdatedAtMs: Long? = null,
     // School calendar & bell schedule (xlcx + zxsj)
     val calendar: XqeSchoolCalendar? = null,
     val calendarLoaded: Boolean = false,
     val calendarError: String? = null,
+    val calendarFromCache: Boolean = false,
+    val calendarUpdatedAtMs: Long? = null,
     val jwBellPeriods: List<XqeJwBellPeriod> = emptyList(),
     val jwBellLoaded: Boolean = false,
     // Live free classrooms (wapController.jsp: oriKxjs/jxl + oriKxjs/detail)
@@ -404,6 +412,8 @@ data class XqeAcademicUiState(
     val freeClassrooms: List<XqeFreeClassroom> = emptyList(),
     val freeClassroomsLoaded: Boolean = false,
     val freeClassroomsError: String? = null,
+    val freeClassroomsFromCache: Boolean = false,
+    val freeClassroomsUpdatedAtMs: Long? = null,
     // Teacher timetable & whole-school course search (oriCk/kc + getKb usertype=TEA)
     val teacherSearchQuery: String = "",
     val teacherSearchResults: List<XqeCourseSearchItem> = emptyList(),
@@ -418,6 +428,8 @@ data class XqeAcademicUiState(
     val teacherWeek: XqeWeek? = null,
     val teacherWeekCache: Map<String, XqeWeek> = emptyMap(),
     val teacherWeekError: String? = null,
+    val teacherWeekFromCache: Boolean = false,
+    val teacherWeekUpdatedAtMs: Long? = null,
 ) {
     val trainingPlanLoading: Boolean get() = "pyfa" in loading
     val gradesLoading: Boolean get() = "grades" in loading

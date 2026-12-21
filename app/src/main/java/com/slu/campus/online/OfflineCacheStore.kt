@@ -63,6 +63,72 @@ data class CachedYktTradesSnapshot(
     val updatedAtMs: Long,
 )
 
+data class CachedXqeTrainingPlan(
+    val userId: String,
+    val plan: XqeTrainingPlan,
+    val updatedAtMs: Long,
+)
+
+data class CachedXqeGrades(
+    val userId: String,
+    val gradeTerms: List<XqeTerm>,
+    val summaries: Map<String, XqeGradeSummary>,
+    val levelExams: List<XqeLevelExamItem>,
+    val updatedAtMs: Long,
+) {
+    fun summaryFor(termCode: String?, flag: XqeGradeFlag): XqeGradeSummary? {
+        if (!termCode.isNullOrBlank()) {
+            summaries["$termCode|${flag.value}"]?.let { return it }
+        }
+        return summaries.values.lastOrNull()
+    }
+}
+
+data class CachedXqeExams(
+    val userId: String,
+    val rounds: List<XqeExamRound>,
+    val examsByRound: Map<String, List<XqeExamItem>>,
+    val updatedAtMs: Long,
+) {
+    fun examsFor(round: XqeExamRound): List<XqeExamItem>? = examsByRound["${round.termCode}|${round.roundCode}"]
+}
+
+data class CachedXqeCalendar(
+    val userId: String,
+    val calendars: Map<String, XqeSchoolCalendar>,
+    val bellPeriods: List<XqeJwBellPeriod>,
+    val updatedAtMs: Long,
+) {
+    fun calendarFor(termCode: String?): XqeSchoolCalendar? =
+        termCode?.takeIf { it.isNotBlank() }?.let { calendars[it] } ?: calendars.values.lastOrNull()
+}
+
+data class CachedXqeFreeRooms(
+    val userId: String,
+    val buildings: List<XqeClassroomBuilding>,
+    val matrices: Map<String, XqeBuildingFreeRoomsResult>,
+    val fallbackRooms: List<XqeFreeClassroom>,
+    val updatedAtMs: Long,
+) {
+    fun matrixFor(date: String, buildingCode: String?): XqeBuildingFreeRoomsResult? {
+        if (!buildingCode.isNullOrBlank()) {
+            matrices["$date|$buildingCode"]?.let { return it }
+            matrices.values.lastOrNull { it.buildingCode == buildingCode }?.let { return it }
+        }
+        return matrices.values.lastOrNull()
+    }
+}
+
+data class CachedXqeTeacherWeeks(
+    val userId: String,
+    val recentTeachers: List<XqeTeacherRef>,
+    val weeks: Map<String, XqeWeek>,
+    val updatedAtMs: Long,
+) {
+    fun weekFor(teacherCode: String, termCode: String, weekNumber: Int): XqeWeek? =
+        weeks["$teacherCode|$termCode|$weekNumber"]
+}
+
 /**
  * Plain read-only offline display cache so balances, timetable, and library loans remain
  * readable when the school network or portals are unavailable.
@@ -306,7 +372,729 @@ class OfflineCacheStore(context: Context) {
     }
 
     fun clearXqeTimetable() {
-        prefs.edit().remove(KEY_XQE_TIMETABLE).apply()
+        prefs.edit()
+            .remove(KEY_XQE_TIMETABLE)
+            .remove(KEY_XQE_TRAINING_PLAN)
+            .remove(KEY_XQE_GRADES)
+            .remove(KEY_XQE_EXAMS)
+            .remove(KEY_XQE_CALENDAR)
+            .remove(KEY_XQE_FREE_ROOMS)
+            .remove(KEY_XQE_TEACHER_WEEKS)
+            .apply()
+    }
+
+    // ---------------------------------------------------------------------
+    // Xique'er Academic, Free Rooms & Teacher Timetable offline fallback cache
+    // ---------------------------------------------------------------------
+
+    fun saveXqeTrainingPlan(
+        userId: String,
+        plan: XqeTrainingPlan,
+        updatedAtMs: Long = System.currentTimeMillis(),
+    ) {
+        if (userId.isBlank()) return
+        runCatching {
+            val root = JSONObject()
+                .put("userId", userId)
+                .put("updatedAtMs", updatedAtMs)
+                .put(
+                    "theoryGroups",
+                    JSONArray().apply {
+                        plan.theoryGroups.forEach { g ->
+                            put(
+                                JSONObject()
+                                    .put("termLabel", g.termLabel)
+                                    .put(
+                                        "courses",
+                                        JSONArray().apply {
+                                            g.courses.forEach { c ->
+                                                put(
+                                                    JSONObject()
+                                                        .put("termLabel", c.termLabel)
+                                                        .put("name", c.name)
+                                                        .put("category", c.category)
+                                                        .put("credits", c.credits)
+                                                        .put("examMode", c.examMode)
+                                                        .put("totalHours", c.totalHours)
+                                                        .put("weeklyHours", c.weeklyHours)
+                                                        .put("lectureHours", c.lectureHours)
+                                                        .put("labHours", c.labHours)
+                                                        .put("computerHours", c.computerHours)
+                                                        .put("otherHours", c.otherHours)
+                                                        .put("minorTag", c.minorTag),
+                                                )
+                                            }
+                                        },
+                                    ),
+                            )
+                        }
+                    },
+                )
+                .put(
+                    "practiceGroups",
+                    JSONArray().apply {
+                        plan.practiceGroups.forEach { g ->
+                            put(
+                                JSONObject()
+                                    .put("groupLabel", g.groupLabel)
+                                    .put(
+                                        "items",
+                                        JSONArray().apply {
+                                            g.items.forEach { item ->
+                                                put(
+                                                    JSONObject()
+                                                        .put("groupLabel", item.groupLabel)
+                                                        .put("name", item.name)
+                                                        .put("category", item.category)
+                                                        .put("credits", item.credits)
+                                                        .put("totalHours", item.totalHours)
+                                                        .put("examMode", item.examMode)
+                                                        .put("minorTag", item.minorTag),
+                                                )
+                                            }
+                                        },
+                                    ),
+                            )
+                        }
+                    },
+                )
+            prefs.edit().putString(KEY_XQE_TRAINING_PLAN, root.toString()).apply()
+        }
+    }
+
+    fun loadXqeTrainingPlan(expectedUserId: String?): CachedXqeTrainingPlan? {
+        val raw = prefs.getString(KEY_XQE_TRAINING_PLAN, null) ?: return null
+        return runCatching {
+            val root = JSONObject(raw)
+            val userId = root.string("userId")
+            if (userId.isBlank() || (!expectedUserId.isNullOrBlank() && userId != expectedUserId)) return null
+            val theoryGroups = root.optJSONArray("theoryGroups")?.objects().orEmpty().map { g ->
+                val label = g.string("termLabel")
+                val courses = g.optJSONArray("courses")?.objects().orEmpty().map { c ->
+                    XqePlanTheoryCourse(
+                        termLabel = c.string("termLabel", label),
+                        name = c.string("name"),
+                        category = c.string("category"),
+                        credits = c.double("credits"),
+                        examMode = c.string("examMode"),
+                        totalHours = c.string("totalHours"),
+                        weeklyHours = c.string("weeklyHours"),
+                        lectureHours = c.string("lectureHours"),
+                        labHours = c.string("labHours"),
+                        computerHours = c.string("computerHours"),
+                        otherHours = c.string("otherHours"),
+                        minorTag = c.string("minorTag"),
+                    )
+                }
+                XqePlanTermGroup(termLabel = label, courses = courses)
+            }
+            val practiceGroups = root.optJSONArray("practiceGroups")?.objects().orEmpty().map { g ->
+                val label = g.string("groupLabel")
+                val items = g.optJSONArray("items")?.objects().orEmpty().map { it ->
+                    XqePlanPracticeItem(
+                        groupLabel = it.string("groupLabel", label),
+                        name = it.string("name"),
+                        category = it.string("category"),
+                        credits = it.double("credits"),
+                        totalHours = it.string("totalHours"),
+                        examMode = it.string("examMode"),
+                        minorTag = it.string("minorTag"),
+                    )
+                }
+                XqePlanPracticeGroup(groupLabel = label, items = items)
+            }
+            CachedXqeTrainingPlan(
+                userId = userId,
+                plan = XqeTrainingPlan(theoryGroups = theoryGroups, practiceGroups = practiceGroups),
+                updatedAtMs = root.long("updatedAtMs"),
+            )
+        }.getOrNull()
+    }
+
+    fun saveXqeGrades(
+        userId: String,
+        gradeTerms: List<XqeTerm>,
+        summary: XqeGradeSummary?,
+        levelExams: List<XqeLevelExamItem>?,
+        updatedAtMs: Long = System.currentTimeMillis(),
+    ) {
+        if (userId.isBlank()) return
+        runCatching {
+            val existing = loadXqeGrades(userId)
+            val mergedSummaries = LinkedHashMap<String, XqeGradeSummary>()
+            existing?.summaries?.forEach { (k, v) -> mergedSummaries[k] = v }
+            if (summary != null && summary.termCode.isNotBlank()) {
+                val key = "${summary.termCode}|${summary.flag.value}"
+                mergedSummaries.remove(key)
+                mergedSummaries[key] = summary
+            }
+            while (mergedSummaries.size > MAX_CACHED_GRADE_BUCKETS) {
+                val oldest = mergedSummaries.keys.firstOrNull() ?: break
+                mergedSummaries.remove(oldest)
+            }
+            val effectiveTerms = gradeTerms.ifEmpty { existing?.gradeTerms.orEmpty() }
+            val effectiveLevels = levelExams ?: existing?.levelExams.orEmpty()
+            val root = JSONObject()
+                .put("userId", userId)
+                .put("updatedAtMs", updatedAtMs)
+                .put(
+                    "gradeTerms",
+                    JSONArray().apply {
+                        effectiveTerms.forEach { t ->
+                            put(JSONObject().put("code", t.code).put("name", t.name).put("isCurrent", t.isCurrent))
+                        }
+                    },
+                )
+                .put(
+                    "summaries",
+                    JSONObject().apply {
+                        mergedSummaries.forEach { (k, s) ->
+                            put(
+                                k,
+                                JSONObject()
+                                    .put("termCode", s.termCode)
+                                    .put("flag", s.flag.value)
+                                    .put(
+                                        "items",
+                                        JSONArray().apply {
+                                            s.items.forEach { item ->
+                                                put(
+                                                    JSONObject()
+                                                        .put("courseCode", item.courseCode)
+                                                        .put("courseName", item.courseName)
+                                                        .put("category", item.category)
+                                                        .put("credits", item.credits ?: JSONObject.NULL)
+                                                        .put("scoreText", item.scoreText)
+                                                        .put("gpaText", item.gpaText)
+                                                        .put("examMode", item.examMode)
+                                                        .put("remark", item.remark)
+                                                        .put("studyType", item.studyType)
+                                                        .put("passStatus", item.passStatus.name),
+                                                )
+                                            }
+                                        },
+                                    ),
+                            )
+                        }
+                    },
+                )
+                .put(
+                    "levelExams",
+                    JSONArray().apply {
+                        effectiveLevels.forEach { l ->
+                            put(
+                                JSONObject()
+                                    .put("category", l.category)
+                                    .put("name", l.name)
+                                    .put("examYearMonth", l.examYearMonth)
+                                    .put("writtenScore", l.writtenScore)
+                                    .put("practicalScore", l.practicalScore)
+                                    .put("totalScore", l.totalScore),
+                            )
+                        }
+                    },
+                )
+            prefs.edit().putString(KEY_XQE_GRADES, root.toString()).apply()
+        }
+    }
+
+    fun loadXqeGrades(expectedUserId: String?): CachedXqeGrades? {
+        val raw = prefs.getString(KEY_XQE_GRADES, null) ?: return null
+        return runCatching {
+            val root = JSONObject(raw)
+            val userId = root.string("userId")
+            if (userId.isBlank() || (!expectedUserId.isNullOrBlank() && userId != expectedUserId)) return null
+            val terms = root.optJSONArray("gradeTerms")?.objects().orEmpty().mapNotNull { obj ->
+                val code = obj.string("code")
+                if (code.isBlank()) null else XqeTerm(code, obj.string("name"), obj.optBoolean("isCurrent", false))
+            }
+            val summaries = LinkedHashMap<String, XqeGradeSummary>()
+            root.optJSONObject("summaries")?.let { obj ->
+                obj.keys().forEach { key ->
+                    val row = obj.optJSONObject(key) ?: return@forEach
+                    val termCode = row.string("termCode")
+                    val flag = XqeGradeFlag.entries.firstOrNull { it.value == row.string("flag") } ?: XqeGradeFlag.RAW
+                    val items = row.optJSONArray("items")?.objects().orEmpty().map { it ->
+                        val passStatus = runCatching { XqeGradePassStatus.valueOf(it.string("passStatus")) }
+                            .getOrDefault(gradePassStatusOf(it.string("scoreText"), it.string("remark")))
+                        XqeGradeItem(
+                            courseCode = it.string("courseCode"),
+                            courseName = it.string("courseName"),
+                            category = it.string("category"),
+                            credits = if (it.isNull("credits")) null else it.optDouble("credits").takeIf { d -> !d.isNaN() },
+                            scoreText = it.string("scoreText"),
+                            gpaText = it.string("gpaText"),
+                            examMode = it.string("examMode"),
+                            remark = it.string("remark"),
+                            studyType = it.string("studyType"),
+                            passStatus = passStatus,
+                        )
+                    }
+                    summaries[key] = summarizeXqeGrades(termCode, flag, items)
+                }
+            }
+            val levels = root.optJSONArray("levelExams")?.objects().orEmpty().map { l ->
+                XqeLevelExamItem(
+                    category = l.string("category"),
+                    name = l.string("name"),
+                    examYearMonth = l.string("examYearMonth"),
+                    writtenScore = l.string("writtenScore"),
+                    practicalScore = l.string("practicalScore"),
+                    totalScore = l.string("totalScore"),
+                )
+            }
+            if (terms.isEmpty() && summaries.isEmpty() && levels.isEmpty()) return null
+            CachedXqeGrades(
+                userId = userId,
+                gradeTerms = terms,
+                summaries = summaries,
+                levelExams = levels,
+                updatedAtMs = root.long("updatedAtMs"),
+            )
+        }.getOrNull()
+    }
+
+    fun saveXqeExams(
+        userId: String,
+        rounds: List<XqeExamRound>,
+        selectedRound: XqeExamRound?,
+        exams: List<XqeExamItem>,
+        updatedAtMs: Long = System.currentTimeMillis(),
+    ) {
+        if (userId.isBlank()) return
+        runCatching {
+            val existing = loadXqeExams(userId)
+            val merged = LinkedHashMap<String, List<XqeExamItem>>()
+            existing?.examsByRound?.forEach { (k, v) -> merged[k] = v }
+            if (selectedRound != null) {
+                val key = "${selectedRound.termCode}|${selectedRound.roundCode}"
+                merged.remove(key)
+                merged[key] = exams
+            }
+            while (merged.size > MAX_CACHED_EXAM_ROUNDS) {
+                val oldest = merged.keys.firstOrNull() ?: break
+                merged.remove(oldest)
+            }
+            val effectiveRounds = rounds.ifEmpty { existing?.rounds.orEmpty() }
+            val root = JSONObject()
+                .put("userId", userId)
+                .put("updatedAtMs", updatedAtMs)
+                .put(
+                    "rounds",
+                    JSONArray().apply {
+                        effectiveRounds.forEach { r ->
+                            put(
+                                JSONObject()
+                                    .put("termCode", r.termCode)
+                                    .put("termName", r.termName)
+                                    .put("roundCode", r.roundCode)
+                                    .put("roundName", r.roundName),
+                            )
+                        }
+                    },
+                )
+                .put(
+                    "examsByRound",
+                    JSONObject().apply {
+                        merged.forEach { (k, list) ->
+                            put(
+                                k,
+                                JSONArray().apply {
+                                    list.forEach { item ->
+                                        put(
+                                            JSONObject()
+                                                .put("courseName", item.courseName)
+                                                .put("timeText", item.timeText)
+                                                .put("location", item.location)
+                                                .put("seatNumber", item.seatNumber)
+                                                .put("examMode", item.examMode),
+                                        )
+                                    }
+                                },
+                            )
+                        }
+                    },
+                )
+            prefs.edit().putString(KEY_XQE_EXAMS, root.toString()).apply()
+        }
+    }
+
+    fun loadXqeExams(expectedUserId: String?): CachedXqeExams? {
+        val raw = prefs.getString(KEY_XQE_EXAMS, null) ?: return null
+        return runCatching {
+            val root = JSONObject(raw)
+            val userId = root.string("userId")
+            if (userId.isBlank() || (!expectedUserId.isNullOrBlank() && userId != expectedUserId)) return null
+            val rounds = root.optJSONArray("rounds")?.objects().orEmpty().mapNotNull { obj ->
+                val tc = obj.string("termCode")
+                val rc = obj.string("roundCode")
+                if (tc.isBlank() || rc.isBlank()) null
+                else XqeExamRound(tc, obj.string("termName"), rc, obj.string("roundName"))
+            }
+            val examsByRound = LinkedHashMap<String, List<XqeExamItem>>()
+            root.optJSONObject("examsByRound")?.let { obj ->
+                obj.keys().forEach { key ->
+                    val list = obj.optJSONArray(key)?.objects().orEmpty().map { it ->
+                        XqeExamItem(
+                            courseName = it.string("courseName"),
+                            timeText = it.string("timeText"),
+                            location = it.string("location"),
+                            seatNumber = it.string("seatNumber"),
+                            examMode = it.string("examMode"),
+                        )
+                    }
+                    examsByRound[key] = list
+                }
+            }
+            if (rounds.isEmpty() && examsByRound.isEmpty()) return null
+            CachedXqeExams(
+                userId = userId,
+                rounds = rounds,
+                examsByRound = examsByRound,
+                updatedAtMs = root.long("updatedAtMs"),
+            )
+        }.getOrNull()
+    }
+
+    fun saveXqeCalendar(
+        userId: String,
+        calendar: XqeSchoolCalendar,
+        bellPeriods: List<XqeJwBellPeriod>?,
+        updatedAtMs: Long = System.currentTimeMillis(),
+    ) {
+        if (userId.isBlank()) return
+        runCatching {
+            val existing = loadXqeCalendar(userId)
+            val merged = LinkedHashMap<String, XqeSchoolCalendar>()
+            existing?.calendars?.forEach { (k, v) -> merged[k] = v }
+            if (calendar.termCode.isNotBlank()) {
+                merged.remove(calendar.termCode)
+                merged[calendar.termCode] = calendar
+            }
+            while (merged.size > MAX_CACHED_CALENDARS) {
+                val oldest = merged.keys.firstOrNull() ?: break
+                merged.remove(oldest)
+            }
+            val effectiveBells = bellPeriods?.takeIf { it.isNotEmpty() } ?: existing?.bellPeriods.orEmpty()
+            val root = JSONObject()
+                .put("userId", userId)
+                .put("updatedAtMs", updatedAtMs)
+                .put(
+                    "calendars",
+                    JSONObject().apply {
+                        merged.forEach { (termCode, cal) ->
+                            put(
+                                termCode,
+                                JSONObject()
+                                    .put("termCode", cal.termCode)
+                                    .put("remark", cal.remark)
+                                    .put("headers", JSONArray(cal.headers))
+                                    .put(
+                                        "months",
+                                        JSONArray().apply {
+                                            cal.months.forEach { m ->
+                                                put(
+                                                    JSONObject()
+                                                        .put("yearMonth", m.yearMonth)
+                                                        .put(
+                                                            "weeks",
+                                                            JSONArray().apply {
+                                                                m.weeks.forEach { w ->
+                                                                    put(
+                                                                        JSONObject()
+                                                                            .put("weekNumber", w.weekNumber)
+                                                                            .put("days", JSONArray(w.days)),
+                                                                    )
+                                                                }
+                                                            },
+                                                        ),
+                                                )
+                                            }
+                                        },
+                                    ),
+                            )
+                        }
+                    },
+                )
+                .put(
+                    "bellPeriods",
+                    JSONArray().apply {
+                        effectiveBells.forEach { p ->
+                            put(
+                                JSONObject()
+                                    .put("code", p.code)
+                                    .put("name", p.name)
+                                    .put("timeRange", p.timeRange)
+                                    .put("remark", p.remark),
+                            )
+                        }
+                    },
+                )
+            prefs.edit().putString(KEY_XQE_CALENDAR, root.toString()).apply()
+        }
+    }
+
+    fun loadXqeCalendar(expectedUserId: String?): CachedXqeCalendar? {
+        val raw = prefs.getString(KEY_XQE_CALENDAR, null) ?: return null
+        return runCatching {
+            val root = JSONObject(raw)
+            val userId = root.string("userId")
+            if (userId.isBlank() || (!expectedUserId.isNullOrBlank() && userId != expectedUserId)) return null
+            val calendars = LinkedHashMap<String, XqeSchoolCalendar>()
+            root.optJSONObject("calendars")?.let { obj ->
+                obj.keys().forEach { key ->
+                    val row = obj.optJSONObject(key) ?: return@forEach
+                    val headers = buildList {
+                        val arr = row.optJSONArray("headers")
+                        if (arr != null) for (i in 0 until arr.length()) add(arr.optString(i))
+                    }
+                    val months = row.optJSONArray("months")?.objects().orEmpty().map { m ->
+                        val weeks = m.optJSONArray("weeks")?.objects().orEmpty().map { w ->
+                            val days = buildList {
+                                val arr = w.optJSONArray("days")
+                                if (arr != null) for (i in 0 until arr.length()) add(arr.optString(i))
+                            }
+                            XqeCalendarWeekRow(w.string("weekNumber"), days)
+                        }
+                        XqeCalendarMonth(m.string("yearMonth"), weeks)
+                    }
+                    calendars[key] = XqeSchoolCalendar(
+                        termCode = row.string("termCode", key),
+                        headers = headers,
+                        months = months,
+                        remark = row.string("remark"),
+                    )
+                }
+            }
+            val bells = root.optJSONArray("bellPeriods")?.objects().orEmpty().map { p ->
+                XqeJwBellPeriod(p.string("code"), p.string("name"), p.string("timeRange"), p.string("remark"))
+            }
+            if (calendars.isEmpty() && bells.isEmpty()) return null
+            CachedXqeCalendar(
+                userId = userId,
+                calendars = calendars,
+                bellPeriods = bells,
+                updatedAtMs = root.long("updatedAtMs"),
+            )
+        }.getOrNull()
+    }
+
+    fun saveXqeFreeRooms(
+        userId: String,
+        buildings: List<XqeClassroomBuilding>,
+        matrix: XqeBuildingFreeRoomsResult?,
+        fallbackRooms: List<XqeFreeClassroom>?,
+        updatedAtMs: Long = System.currentTimeMillis(),
+    ) {
+        if (userId.isBlank()) return
+        runCatching {
+            val existing = loadXqeFreeRooms(userId)
+            val merged = LinkedHashMap<String, XqeBuildingFreeRoomsResult>()
+            existing?.matrices?.forEach { (k, v) -> merged[k] = v }
+            if (matrix != null && matrix.date.isNotBlank() && matrix.buildingCode.isNotBlank()) {
+                val key = "${matrix.date}|${matrix.buildingCode}"
+                merged.remove(key)
+                merged[key] = matrix
+            }
+            while (merged.size > MAX_CACHED_FREE_ROOM_MATRICES) {
+                val oldest = merged.keys.firstOrNull() ?: break
+                merged.remove(oldest)
+            }
+            val effectiveBuildings = buildings.ifEmpty { existing?.buildings.orEmpty() }
+            val effectiveFallback = fallbackRooms ?: existing?.fallbackRooms.orEmpty()
+            val root = JSONObject()
+                .put("userId", userId)
+                .put("updatedAtMs", updatedAtMs)
+                .put(
+                    "buildings",
+                    JSONArray().apply {
+                        effectiveBuildings.forEach { b ->
+                            put(
+                                JSONObject()
+                                    .put("code", b.code)
+                                    .put("name", b.name)
+                                    .put("campusCode", b.campusCode)
+                                    .put("campusName", b.campusName),
+                            )
+                        }
+                    },
+                )
+                .put(
+                    "matrices",
+                    JSONObject().apply {
+                        merged.forEach { (k, m) ->
+                            put(
+                                k,
+                                JSONObject()
+                                    .put("date", m.date)
+                                    .put("buildingCode", m.buildingCode)
+                                    .put("maxPeriods", m.maxPeriods)
+                                    .put(
+                                        "rooms",
+                                        JSONArray().apply {
+                                            m.rooms.forEach { r ->
+                                                put(
+                                                    JSONObject()
+                                                        .put("name", r.name)
+                                                        .put("capacity", r.capacity ?: JSONObject.NULL)
+                                                        .put("capacityText", r.capacityText)
+                                                        .put("typeCode", r.typeCode)
+                                                        .put("typeName", r.typeName)
+                                                        .put("sfkx", r.periodStatuses.joinToString(",") { it.rawCode }),
+                                                )
+                                            }
+                                        },
+                                    ),
+                            )
+                        }
+                    },
+                )
+                .put(
+                    "fallbackRooms",
+                    JSONArray().apply {
+                        effectiveFallback.forEach { f ->
+                            put(
+                                JSONObject()
+                                    .put("campus", f.campus)
+                                    .put("building", f.building)
+                                    .put("room", f.room)
+                                    .put("capacity", f.capacity)
+                                    .put("roomCode", f.roomCode),
+                            )
+                        }
+                    },
+                )
+            prefs.edit().putString(KEY_XQE_FREE_ROOMS, root.toString()).apply()
+        }
+    }
+
+    fun loadXqeFreeRooms(expectedUserId: String?): CachedXqeFreeRooms? {
+        val raw = prefs.getString(KEY_XQE_FREE_ROOMS, null) ?: return null
+        return runCatching {
+            val root = JSONObject(raw)
+            val userId = root.string("userId")
+            if (userId.isBlank() || (!expectedUserId.isNullOrBlank() && userId != expectedUserId)) return null
+            val buildings = root.optJSONArray("buildings")?.objects().orEmpty().mapNotNull { b ->
+                val code = b.string("code")
+                if (code.isBlank()) null
+                else XqeClassroomBuilding(code, b.string("name"), b.string("campusCode"), b.string("campusName"))
+            }
+            val matrices = LinkedHashMap<String, XqeBuildingFreeRoomsResult>()
+            root.optJSONObject("matrices")?.let { obj ->
+                obj.keys().forEach { key ->
+                    val row = obj.optJSONObject(key) ?: return@forEach
+                    val rooms = row.optJSONArray("rooms")?.objects().orEmpty().map { r ->
+                        val sfkx = r.string("sfkx")
+                        val statuses = if (sfkx.isBlank()) emptyList() else sfkx.split(',').map(XqeSlotStatus::fromCode)
+                        XqeClassroomSchedule(
+                            name = r.string("name"),
+                            capacity = if (r.isNull("capacity")) null else r.optInt("capacity"),
+                            capacityText = r.string("capacityText"),
+                            typeCode = r.string("typeCode"),
+                            typeName = r.string("typeName"),
+                            periodStatuses = statuses,
+                        )
+                    }
+                    matrices[key] = XqeBuildingFreeRoomsResult(
+                        date = row.string("date"),
+                        buildingCode = row.string("buildingCode"),
+                        maxPeriods = row.int("maxPeriods", 12).coerceAtLeast(1),
+                        rooms = rooms,
+                    )
+                }
+            }
+            val fallback = root.optJSONArray("fallbackRooms")?.objects().orEmpty().map { f ->
+                XqeFreeClassroom(f.string("campus"), f.string("building"), f.string("room"), f.string("capacity"), f.string("roomCode"))
+            }
+            if (buildings.isEmpty() && matrices.isEmpty() && fallback.isEmpty()) return null
+            CachedXqeFreeRooms(
+                userId = userId,
+                buildings = buildings,
+                matrices = matrices,
+                fallbackRooms = fallback,
+                updatedAtMs = root.long("updatedAtMs"),
+            )
+        }.getOrNull()
+    }
+
+    fun saveXqeTeacherWeek(
+        userId: String,
+        teacher: XqeTeacherRef,
+        week: XqeWeek,
+        updatedAtMs: Long = System.currentTimeMillis(),
+    ) {
+        if (userId.isBlank() || teacher.code.isBlank()) return
+        runCatching {
+            val existing = loadXqeTeacherWeeks(userId)
+            val mergedWeeks = LinkedHashMap<String, XqeWeek>()
+            existing?.weeks?.forEach { (k, v) -> mergedWeeks[k] = v }
+            val key = "${teacher.code}|${week.termCode}|${week.week}"
+            mergedWeeks.remove(key)
+            mergedWeeks[key] = week
+            while (mergedWeeks.size > MAX_CACHED_TEACHER_WEEKS) {
+                val oldest = mergedWeeks.keys.firstOrNull() ?: break
+                mergedWeeks.remove(oldest)
+            }
+            val recent = (listOf(teacher) + existing?.recentTeachers.orEmpty())
+                .distinctBy { it.code }
+                .take(MAX_CACHED_TEACHERS)
+            val root = JSONObject()
+                .put("userId", userId)
+                .put("updatedAtMs", updatedAtMs)
+                .put(
+                    "recentTeachers",
+                    JSONArray().apply {
+                        recent.forEach { t ->
+                            put(
+                                JSONObject()
+                                    .put("code", t.code)
+                                    .put("name", t.name)
+                                    .put("sampleCourses", JSONArray(t.sampleCourses)),
+                            )
+                        }
+                    },
+                )
+                .put(
+                    "weeks",
+                    JSONObject().apply {
+                        mergedWeeks.forEach { (k, w) -> put(k, encodeXqeWeek(w)) }
+                    },
+                )
+            prefs.edit().putString(KEY_XQE_TEACHER_WEEKS, root.toString()).apply()
+        }
+    }
+
+    fun loadXqeTeacherWeeks(expectedUserId: String?): CachedXqeTeacherWeeks? {
+        val raw = prefs.getString(KEY_XQE_TEACHER_WEEKS, null) ?: return null
+        return runCatching {
+            val root = JSONObject(raw)
+            val userId = root.string("userId")
+            if (userId.isBlank() || (!expectedUserId.isNullOrBlank() && userId != expectedUserId)) return null
+            val teachers = root.optJSONArray("recentTeachers")?.objects().orEmpty().mapNotNull { t ->
+                val code = t.string("code")
+                if (code.isBlank()) null
+                else {
+                    val courses = buildList {
+                        val arr = t.optJSONArray("sampleCourses")
+                        if (arr != null) for (i in 0 until arr.length()) add(arr.optString(i))
+                    }
+                    XqeTeacherRef(code = code, name = t.string("name"), sampleCourses = courses)
+                }
+            }
+            val weeks = LinkedHashMap<String, XqeWeek>()
+            root.optJSONObject("weeks")?.let { obj ->
+                obj.keys().forEach { key ->
+                    obj.optJSONObject(key)?.let(::decodeXqeWeek)?.let { weeks[key] = it }
+                }
+            }
+            if (teachers.isEmpty() && weeks.isEmpty()) return null
+            CachedXqeTeacherWeeks(
+                userId = userId,
+                recentTeachers = teachers,
+                weeks = weeks,
+                updatedAtMs = root.long("updatedAtMs"),
+            )
+        }.getOrNull()
     }
 
     // ---------------------------------------------------------------------
@@ -671,12 +1459,24 @@ class OfflineCacheStore(context: Context) {
         private const val KEY_QZXY_WALLETS = "qzxy_wallets"
         private const val KEY_YKT_BALANCE = "ykt_balance"
         private const val KEY_XQE_TIMETABLE = "xqe_timetable"
+        private const val KEY_XQE_TRAINING_PLAN = "xqe_training_plan"
+        private const val KEY_XQE_GRADES = "xqe_grades"
+        private const val KEY_XQE_EXAMS = "xqe_exams"
+        private const val KEY_XQE_CALENDAR = "xqe_calendar"
+        private const val KEY_XQE_FREE_ROOMS = "xqe_free_rooms"
+        private const val KEY_XQE_TEACHER_WEEKS = "xqe_teacher_weeks"
         private const val KEY_LIBRARY_LOANS = "library_loans"
         private const val KEY_LIBRARY_HISTORY = "library_history"
         private const val KEY_QZXY_BILLS = "qzxy_bills"
         private const val KEY_YKT_TRADES = "ykt_trades"
-        private const val MAX_CACHED_WEEKS = 12
+        private const val MAX_CACHED_WEEKS = 24
         private const val MAX_CACHED_BILLS = 300
+        private const val MAX_CACHED_GRADE_BUCKETS = 16
+        private const val MAX_CACHED_EXAM_ROUNDS = 12
+        private const val MAX_CACHED_CALENDARS = 4
+        private const val MAX_CACHED_FREE_ROOM_MATRICES = 12
+        private const val MAX_CACHED_TEACHER_WEEKS = 24
+        private const val MAX_CACHED_TEACHERS = 12
     }
 }
 

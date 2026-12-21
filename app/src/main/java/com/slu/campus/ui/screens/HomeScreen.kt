@@ -1503,7 +1503,7 @@ private fun SecondClassroomHomeCard(
                 )
                 Spacer(modifier = Modifier.width(8.dp))
                 Text(
-                    text = if (xqe.isBound) "学业与考务 · 培养方案 / 成绩 / 考试" else "绑定喜鹊儿后查看培养方案、成绩与考试",
+                    text = if (xqe.isBound) "学业与考务 · 成绩 / 考试 / 培养方案" else "绑定喜鹊儿后查看成绩、考试与培养方案",
                     style = MaterialTheme.typography.bodySmall,
                     color = colors.onSurfaceVariant,
                     modifier = Modifier.weight(1f),

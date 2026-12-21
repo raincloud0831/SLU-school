@@ -60,6 +60,7 @@ import com.slu.campus.online.XqeClassroomSchedule
 import com.slu.campus.online.XqeFreeClassroom
 import com.slu.campus.online.XqePeriodTime
 import com.slu.campus.online.XqeSlotStatus
+import com.slu.campus.online.formatCacheTimestamp
 import com.slu.campus.ui.CampusUiState
 import com.slu.campus.ui.CampusViewModel
 import com.slu.campus.ui.components.CampusCard
@@ -522,6 +523,12 @@ internal fun TimetableFreeRoomsView(
             if (academic.freeClassroomsLoading) {
                 item(key = "kxjs-loading") { LoadingRow("正在查询实时教室空满状态…") }
             }
+            if (academic.freeClassroomsFromCache) {
+                val ts = formatCacheTimestamp(academic.freeClassroomsUpdatedAtMs)
+                item(key = "kxjs-offline") {
+                    InfoNote("学校服务器暂不可连接，当前展示本地缓存空教室${if (ts.isNotBlank()) "（更新于 $ts）" else ""}，网络恢复后可点右上角刷新。")
+                }
+            }
             if (!academic.freeClassroomsError.isNullOrBlank()) {
                 item(key = "kxjs-error") { InfoNote(academic.freeClassroomsError) }
             } else if (liveMatrix != null) {
@@ -906,6 +913,10 @@ internal fun TimetableCalendarView(
     ) {
         if (academic.calendarLoading) {
             item { LoadingRow("正在加载学期校历与作息…") }
+        }
+        if (academic.calendarFromCache) {
+            val ts = formatCacheTimestamp(academic.calendarUpdatedAtMs)
+            item { InfoNote("当前展示本地离线缓存的校历${if (ts.isNotBlank()) "（更新于 $ts）" else ""}，学校网络恢复后点右上角刷新。") }
         }
         if (!academic.calendarError.isNullOrBlank()) {
             item { InfoNote(academic.calendarError) }

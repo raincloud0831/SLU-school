@@ -56,6 +56,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.slu.campus.online.XqeGradeFlag
 import com.slu.campus.online.XqeGradePassStatus
+import com.slu.campus.online.formatCacheTimestamp
 import com.slu.campus.ui.CampusUiState
 import com.slu.campus.ui.CampusViewModel
 import com.slu.campus.ui.DetailRoute
@@ -73,13 +74,13 @@ import com.slu.campus.ui.theme.heroBlueGradient
 import java.util.Locale
 
 private enum class AcademicCenterTab(val label: String) {
-    TRAINING_PLAN("培养方案"),
     GRADES("学业成绩"),
     EXAMS("考试安排"),
+    TRAINING_PLAN("培养方案"),
 }
 
 /**
- * Focused academic & exam center (培养方案 · 学业成绩 · 考试安排).
+ * Focused academic & exam center (学业成绩 · 考试安排 · 培养方案).
  * Free classrooms and school calendar live directly inside TimetableScreen where students expect them.
  */
 @Composable
@@ -132,7 +133,7 @@ fun XqeAcademicScreen(
                 EmptyState(
                     icon = Icons.Rounded.School,
                     title = "尚未绑定喜鹊儿教务",
-                    description = "绑定喜鹊儿账号后即可只读查看培养方案计划学分、学业成绩与考试安排。",
+                    description = "绑定喜鹊儿账号后即可只读查看学业成绩、考试安排与培养方案计划学分。",
                     actionLabel = "去绑定喜鹊儿",
                     onAction = { viewModel.openDetail(DetailRoute.BindXiqueer) },
                 )
@@ -263,6 +264,10 @@ fun XqeAcademicScreen(
                     }
                     if (academic.trainingPlanLoading) {
                         item { LoadingRow("正在加载培养方案…") }
+                    }
+                    if (academic.trainingPlanFromCache) {
+                        val ts = formatCacheTimestamp(academic.trainingPlanUpdatedAtMs)
+                        item { InfoNote("当前展示本地离线缓存的培养方案${if (ts.isNotBlank()) "（更新于 $ts）" else ""}，学校网络恢复后点右上角刷新。") }
                     }
                     if (!academic.trainingPlanError.isNullOrBlank()) {
                         item { InfoNote(academic.trainingPlanError) }
@@ -471,6 +476,10 @@ fun XqeAcademicScreen(
                     if (academic.gradesLoading) {
                         item { LoadingRow("正在查询学业成绩与等级考试…") }
                     }
+                    if (academic.gradesFromCache) {
+                        val ts = formatCacheTimestamp(academic.gradesUpdatedAtMs)
+                        item { InfoNote("当前展示本地离线缓存的成绩记录${if (ts.isNotBlank()) "（更新于 $ts）" else ""}，学校网络恢复后点右上角刷新。") }
+                    }
                     if (!academic.gradesError.isNullOrBlank()) {
                         item { InfoNote(academic.gradesError) }
                     } else {
@@ -625,6 +634,10 @@ fun XqeAcademicScreen(
                     }
                     if (academic.examsLoading) {
                         item { LoadingRow("正在查询考试安排…") }
+                    }
+                    if (academic.examsFromCache) {
+                        val ts = formatCacheTimestamp(academic.examsUpdatedAtMs)
+                        item { InfoNote("当前展示本地离线缓存的考试安排${if (ts.isNotBlank()) "（更新于 $ts）" else ""}，学校网络恢复后点右上角刷新。") }
                     }
                     if (!academic.examsError.isNullOrBlank()) {
                         item { InfoNote(academic.examsError) }
