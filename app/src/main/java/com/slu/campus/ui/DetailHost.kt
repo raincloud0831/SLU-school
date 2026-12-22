@@ -10,6 +10,8 @@ import com.slu.campus.ui.screens.HairdryerScreen
 import com.slu.campus.ui.screens.BindQzxyScreen
 import com.slu.campus.ui.screens.BindXiqueerScreen
 import com.slu.campus.ui.screens.CampusCardScreen
+import com.slu.campus.ui.screens.DormLeaveScreen
+import com.slu.campus.ui.screens.DormLoginScreen
 import com.slu.campus.ui.screens.LifeDeviceScreen
 import com.slu.campus.ui.screens.LibraryBookScreen
 import com.slu.campus.ui.screens.LibraryLoginScreen
@@ -102,5 +104,7 @@ fun DetailHost(
             state = state,
             viewModel = viewModel,
         )
+        DetailRoute.DormLogin -> DormLoginScreen(state = state, viewModel = viewModel)
+        DetailRoute.DormLeave -> DormLeaveScreen(state = state, viewModel = viewModel)
     }
 }

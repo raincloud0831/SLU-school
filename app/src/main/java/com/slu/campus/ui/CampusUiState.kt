@@ -5,6 +5,11 @@ import com.slu.campus.data.AppearanceConfig
 import com.slu.campus.data.ReminderSettings
 import com.slu.campus.data.ThemeMode
 import com.slu.campus.online.AppUpdateInfo
+import com.slu.campus.online.DormCampusOption
+import com.slu.campus.online.DormCaptchaChallenge
+import com.slu.campus.online.DormLeaveRecord
+import com.slu.campus.online.DormLeaveType
+import com.slu.campus.online.DormSession
 import com.slu.campus.online.EvaluateApplyDetail
 import com.slu.campus.online.EvaluateProjectDetail
 import com.slu.campus.online.EvaluateProjectItem
@@ -459,6 +464,37 @@ data class AppUpdateUiState(
     val lastCheckedAtMs: Long? = null,
 )
 
+data class DormLeaveUiState(
+    val session: DormSession? = null,
+    val hasStoredPassword: Boolean = false,
+    val lastAccount: String = "",
+    val loading: Set<String> = emptySet(),
+    val authError: String? = null,
+    val sessionExpired: Boolean = false,
+    val captcha: DormCaptchaChallenge? = null,
+    val leaveTypes: List<DormLeaveType> = emptyList(),
+    val campuses: List<DormCampusOption> = emptyList(),
+    val latestRecord: DormLeaveRecord? = null,
+    val records: List<DormLeaveRecord> = emptyList(),
+    val totalCount: Int = 0,
+    val recordsPage: Int = 1,
+    val recordsTotalPages: Int = 0,
+    val loaded: Boolean = false,
+    val fromCache: Boolean = false,
+    val updatedAtMs: Long? = null,
+    val error: String? = null,
+    val actionError: String? = null,
+    val actingRecordId: String? = null,
+) {
+    val isBound: Boolean get() = session != null
+    val authLoading: Boolean get() = "auth" in loading
+    val captchaLoading: Boolean get() = "captcha" in loading
+    val overviewLoading: Boolean get() = "overview" in loading
+    val submitting: Boolean get() = "submit" in loading
+    val loadingMore: Boolean get() = "records_more" in loading
+    val hasMoreRecords: Boolean get() = recordsPage < recordsTotalPages && records.size < totalCount
+}
+
 data class CampusUiState(
     val themeMode: ThemeMode = ThemeMode.SYSTEM,
     val tab: MainTab = MainTab.HOME,
@@ -471,6 +507,7 @@ data class CampusUiState(
     val appearance: AppearanceConfig = AppearanceConfig(),
     val library: LibraryUiState = LibraryUiState(),
     val secondClassroom: SecondClassroomUiState = SecondClassroomUiState(),
+    val dorm: DormLeaveUiState = DormLeaveUiState(),
     val appUpdate: AppUpdateUiState = AppUpdateUiState(),
 ) {
     val detail: DetailRoute? get() = detailStack.lastOrNull()

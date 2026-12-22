@@ -15,6 +15,8 @@ import com.slu.campus.online.AppInstallLaunchResult
 import com.slu.campus.online.AppUpdateApi
 import com.slu.campus.online.AppUpdateInstaller
 import com.slu.campus.online.AppUpdateRemote
+import com.slu.campus.online.DormLeaveApi
+import com.slu.campus.online.DormLeaveRemote
 import com.slu.campus.online.EvaluateApplyPayload
 import com.slu.campus.online.EvaluateAttachment
 import com.slu.campus.online.LibraryApi
@@ -52,6 +54,7 @@ import com.slu.campus.online.ble.BleClient
 import com.slu.campus.online.dateForXqeWeekday
 import com.slu.campus.online.weekOfTerm
 import com.slu.campus.ui.controllers.CampusFeatureHost
+import com.slu.campus.ui.controllers.DormLeaveFeatureController
 import com.slu.campus.ui.controllers.LibraryFeatureController
 import com.slu.campus.ui.controllers.QzxyFeatureController
 import com.slu.campus.ui.controllers.SecondClassroomFeatureController
@@ -94,6 +97,7 @@ class CampusViewModel @JvmOverloads constructor(
     secondClassroomRemote: SecondClassroomRemote = SecondClassroomApi(allowLiveWriteSubmit = true),
     xqeJwRemote: XqeJwRemote = XiqueerJwApi(),
     private val appUpdateRemote: AppUpdateRemote = AppUpdateApi(),
+    dormRemote: DormLeaveRemote = DormLeaveApi(allowLiveWriteSubmit = true),
 ) : AndroidViewModel(application) {
 
     private val bleTransport: BleClient by lazy { bleClient ?: AndroidBleClient(application) }
@@ -133,6 +137,7 @@ class CampusViewModel @JvmOverloads constructor(
     private val xqeController = XqeFeatureController(featureHost, xqeRemote, xqeJwRemote)
     private val libraryController = LibraryFeatureController(featureHost, libraryRemote)
     private val secondClassroomController = SecondClassroomFeatureController(featureHost, secondClassroomRemote)
+    private val dormController = DormLeaveFeatureController(featureHost, dormRemote)
 
     init {
         _uiState.value = buildInitialState()
@@ -166,6 +171,7 @@ class CampusViewModel @JvmOverloads constructor(
         xqeController.xqePassword = persisted.xqePassword
         libraryController.webVpnPassword = persisted.libraryWebVpnPassword
         libraryController.opacPassword = persisted.libraryOpacPassword
+        dormController.dormPassword = persisted.dormPassword
 
         val qzxySession = persisted.qzxySession?.let { session ->
             persisted.qzxySchoolName?.takeIf { it.isNotBlank() }?.let { session.copy(schoolName = it) } ?: session
@@ -262,6 +268,7 @@ class CampusViewModel @JvmOverloads constructor(
         } else {
             null
         }
+        val cachedDorm = persisted.dormSession?.let { offlineCache.loadDormLeave(it.account) }
 
         return CampusUiState(
             themeMode = store.loadThemeMode(),
@@ -335,6 +342,20 @@ class CampusViewModel @JvmOverloads constructor(
                 lastAccount = persisted.secondClassroomLastAccount
                     ?: persisted.secondClassroomSession?.account.orEmpty(),
             ),
+            dorm = DormLeaveUiState(
+                session = persisted.dormSession,
+                hasStoredPassword = !persisted.dormPassword.isNullOrBlank(),
+                lastAccount = persisted.dormLastAccount
+                    ?: persisted.dormSession?.account.orEmpty(),
+                leaveTypes = cachedDorm?.leaveTypes.orEmpty(),
+                campuses = cachedDorm?.campuses.orEmpty(),
+                latestRecord = cachedDorm?.latestRecord,
+                records = cachedDorm?.records.orEmpty(),
+                totalCount = cachedDorm?.totalCount ?: 0,
+                loaded = cachedDorm != null,
+                fromCache = cachedDorm != null,
+                updatedAtMs = cachedDorm?.updatedAtMs,
+            ),
             appUpdate = AppUpdateUiState(
                 ignoredVersion = store.loadIgnoredUpdateVersion(),
                 lastCheckedAtMs = store.loadLastAutoUpdateCheckMs().takeIf { it > 0L },
@@ -378,6 +399,11 @@ class CampusViewModel @JvmOverloads constructor(
                 secondClassroomSession = state.secondClassroom.session,
                 secondClassroomLastAccount = state.secondClassroom.lastAccount
                     .ifBlank { state.secondClassroom.session?.account.orEmpty() }
+                    .takeIf { it.isNotBlank() },
+                dormSession = state.dorm.session,
+                dormPassword = dormController.dormPassword.takeIf { state.dorm.session != null },
+                dormLastAccount = state.dorm.lastAccount
+                    .ifBlank { state.dorm.session?.account.orEmpty() }
                     .takeIf { it.isNotBlank() },
             ),
         )
@@ -1284,6 +1310,45 @@ class CampusViewModel @JvmOverloads constructor(
             }
         }
     }
+
+    // ---------------------------------------------------------------------
+    // 智慧校园 · 宿舍外出报备 (sskq.ahzhuke.cn)
+    // ---------------------------------------------------------------------
+
+    fun clearDormAuthError() = dormController.clearAuthError()
+    fun clearDormActionError() = dormController.clearActionError()
+    fun submitDormLogin(account: String, password: String, verifyCode: String = "") =
+        dormController.submitLogin(account, password, verifyCode)
+    fun refreshDormCaptcha(account: String) = dormController.refreshCaptcha(account)
+    fun loadDormOverview(announce: Boolean = false, force: Boolean = false) =
+        dormController.loadAll(announce = announce, force = force)
+    fun loadMoreDormRecords() = dormController.loadMoreRecords()
+    fun submitDormLeaveApply(
+        typeId: String,
+        typeName: String,
+        startDate: String,
+        startTime: String,
+        endDate: String,
+        endTime: String,
+        campusId: String,
+        campusName: String,
+        reason: String,
+        onSubmitted: () -> Unit = {},
+    ) = dormController.submitLeaveApply(
+        typeId = typeId,
+        typeName = typeName,
+        startDate = startDate,
+        startTime = startTime,
+        endDate = endDate,
+        endTime = endTime,
+        campusId = campusId,
+        campusName = campusName,
+        reason = reason,
+        onSubmitted = onSubmitted,
+    )
+    fun cancelDormLeave(recordId: String) = dormController.cancelLeave(recordId)
+    fun requestDormPass(recordId: String) = dormController.requestPass(recordId)
+    fun logoutDorm() = dormController.logout()
 
     private companion object {
         const val AUTO_UPDATE_CHECK_INTERVAL_MS = 6L * 60L * 60L * 1000L

@@ -119,6 +119,16 @@ data class CachedXqeFreeRooms(
     }
 }
 
+data class CachedDormLeaveSnapshot(
+    val account: String,
+    val leaveTypes: List<DormLeaveType>,
+    val campuses: List<DormCampusOption>,
+    val latestRecord: DormLeaveRecord?,
+    val records: List<DormLeaveRecord>,
+    val totalCount: Int,
+    val updatedAtMs: Long,
+)
+
 data class CachedXqeTeacherWeeks(
     val userId: String,
     val recentTeachers: List<XqeTeacherRef>,
@@ -1454,6 +1464,126 @@ class OfflineCacheStore(context: Context) {
         )
     }
 
+    fun saveDormLeave(
+        account: String,
+        leaveTypes: List<DormLeaveType>,
+        campuses: List<DormCampusOption>,
+        latestRecord: DormLeaveRecord?,
+        records: List<DormLeaveRecord>,
+        totalCount: Int,
+        nowMs: Long = System.currentTimeMillis(),
+    ) {
+        val cleanAccount = account.trim()
+        if (cleanAccount.isBlank()) return
+        val root = JSONObject()
+            .put("account", cleanAccount)
+            .put("updatedAtMs", nowMs)
+            .put("totalCount", totalCount.coerceAtLeast(records.size))
+            .put(
+                "leaveTypes",
+                JSONArray().apply {
+                    leaveTypes.forEach { t ->
+                        put(
+                            JSONObject()
+                                .put("typeId", t.typeId)
+                                .put("typeName", t.typeName)
+                                .put("sort", t.sort),
+                        )
+                    }
+                },
+            )
+            .put(
+                "campuses",
+                JSONArray().apply {
+                    campuses.forEach { c ->
+                        put(JSONObject().put("value", c.value).put("label", c.label))
+                    }
+                },
+            )
+            .put(
+                "records",
+                JSONArray().apply {
+                    records.take(MAX_CACHED_DORM_RECORDS).forEach { r -> put(encodeDormRecord(r)) }
+                },
+            )
+        if (latestRecord != null) {
+            root.put("latestRecord", encodeDormRecord(latestRecord))
+        }
+        prefs.edit().putString(KEY_DORM_LEAVE, root.toString()).apply()
+    }
+
+    fun loadDormLeave(expectedAccount: String? = null): CachedDormLeaveSnapshot? = runCatching {
+        val raw = prefs.getString(KEY_DORM_LEAVE, null) ?: return null
+        val root = JSONObject(raw)
+        val account = root.string("account")
+        if (account.isBlank()) return null
+        if (!expectedAccount.isNullOrBlank() && account != expectedAccount.trim()) return null
+        val leaveTypes = root.optJSONArray("leaveTypes")?.objects().orEmpty().mapNotNull { obj ->
+            val id = obj.string("typeId")
+            val name = obj.string("typeName")
+            if (id.isBlank() || name.isBlank()) null else DormLeaveType(typeId = id, typeName = name, sort = obj.int("sort", 0))
+        }
+        val campuses = root.optJSONArray("campuses")?.objects().orEmpty().mapNotNull { obj ->
+            val v = obj.string("value")
+            val l = obj.string("label")
+            if (v.isBlank() || l.isBlank()) null else DormCampusOption(value = v, label = l)
+        }
+        val records = root.optJSONArray("records")?.objects().orEmpty().map(::decodeDormRecord)
+        val latest = root.optJSONObject("latestRecord")?.let(::decodeDormRecord)
+        CachedDormLeaveSnapshot(
+            account = account,
+            leaveTypes = leaveTypes,
+            campuses = campuses,
+            latestRecord = latest,
+            records = records,
+            totalCount = root.int("totalCount", records.size).coerceAtLeast(records.size),
+            updatedAtMs = root.long("updatedAtMs"),
+        )
+    }.getOrNull()
+
+    fun clearDormLeave() {
+        prefs.edit().remove(KEY_DORM_LEAVE).apply()
+    }
+
+    private fun encodeDormRecord(r: DormLeaveRecord): JSONObject = JSONObject()
+        .put("id", r.id)
+        .put("flowId", r.flowId)
+        .put("leavingId", r.leavingId)
+        .put("leavingName", r.leavingName)
+        .put("jobNo", r.jobNo)
+        .put("typeId", r.typeId)
+        .put("typeName", r.typeName)
+        .put("beginTime", r.beginTime)
+        .put("finishTime", r.finishTime)
+        .put("leavingReason", r.leavingReason)
+        .put("createTime", r.createTime)
+        .put("campusName", r.campusName)
+        .put("flowState", r.flowState)
+        .put("authorityStatus", r.authorityStatus ?: JSONObject.NULL)
+        .put("cancellationTime", r.cancellationTime)
+        .put("guardConfirmTime", r.guardConfirmTime)
+        .put("orgLeaderNames", r.orgLeaderNames)
+
+    private fun decodeDormRecord(obj: JSONObject): DormLeaveRecord = DormLeaveRecord(
+        id = obj.string("id"),
+        flowId = obj.string("flowId"),
+        leavingId = obj.string("leavingId"),
+        leavingName = obj.string("leavingName"),
+        jobNo = obj.string("jobNo"),
+        typeId = obj.string("typeId"),
+        typeName = obj.string("typeName"),
+        beginTime = obj.string("beginTime"),
+        finishTime = obj.string("finishTime"),
+        leavingReason = obj.string("leavingReason"),
+        createTime = obj.string("createTime"),
+        campusName = obj.string("campusName"),
+        flowState = obj.int("flowState", -1),
+        authorityStatus = obj.intOrNull("authorityStatus"),
+        cancellationTime = obj.string("cancellationTime"),
+        guardConfirmTime = obj.string("guardConfirmTime"),
+        orgLeaderNames = obj.string("orgLeaderNames"),
+    )
+
     companion object {
         const val PREFS_NAME = "slu_offline_cache"
         private const val KEY_QZXY_WALLETS = "qzxy_wallets"
@@ -1469,6 +1599,7 @@ class OfflineCacheStore(context: Context) {
         private const val KEY_LIBRARY_HISTORY = "library_history"
         private const val KEY_QZXY_BILLS = "qzxy_bills"
         private const val KEY_YKT_TRADES = "ykt_trades"
+        private const val KEY_DORM_LEAVE = "dorm_leave"
         private const val MAX_CACHED_WEEKS = 24
         private const val MAX_CACHED_BILLS = 300
         private const val MAX_CACHED_GRADE_BUCKETS = 16
@@ -1477,6 +1608,7 @@ class OfflineCacheStore(context: Context) {
         private const val MAX_CACHED_FREE_ROOM_MATRICES = 12
         private const val MAX_CACHED_TEACHER_WEEKS = 24
         private const val MAX_CACHED_TEACHERS = 12
+        private const val MAX_CACHED_DORM_RECORDS = 40
     }
 }
 

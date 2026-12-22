@@ -36,6 +36,10 @@ data class StoredOnlineState(
     /** 安徽三联学院第二课堂（win.9xueqi.com）令牌与展示信息；仅存加密存储，不存明文密码。 */
     val secondClassroomSession: SecondClassroomSession? = null,
     val secondClassroomLastAccount: String? = null,
+    /** 智慧校园（宿舍外出报备 sskq.ahzhuke.cn / 换识别人脸 rlcj.ahzhuke.cn 共用账号）；加密保存在 Keystore。 */
+    val dormSession: DormSession? = null,
+    val dormPassword: String? = null,
+    val dormLastAccount: String? = null,
 )
 
 class OnlineStore(context: Context) {
@@ -502,6 +506,23 @@ class OnlineStore(context: Context) {
             )
         }
         state.secondClassroomLastAccount?.let { root.put("secondClassroomLastAccount", it) }
+        state.dormSession?.let { dorm ->
+            root.put(
+                "dormSession",
+                JSONObject()
+                    .put("account", dorm.account)
+                    .put("userId", dorm.userId)
+                    .put("personId", dorm.personId)
+                    .put("personName", dorm.personName)
+                    .put("orgId", dorm.orgId)
+                    .put("orgPathName", dorm.orgPathName)
+                    .put("campusId", dorm.campusId)
+                    .put("campusName", dorm.campusName)
+                    .put("schoolName", dorm.schoolName),
+            )
+        }
+        state.dormPassword?.let { root.put("dormPassword", it) }
+        state.dormLastAccount?.let { root.put("dormLastAccount", it) }
         return root
     }
 
@@ -591,6 +612,20 @@ class OnlineStore(context: Context) {
             )
         }?.takeIf { it.token.isNotBlank() }
 
+        val dormSession = root.optJSONObject("dormSession")?.let { obj ->
+            DormSession(
+                account = obj.string("account"),
+                userId = obj.string("userId"),
+                personId = obj.string("personId"),
+                personName = obj.string("personName"),
+                orgId = obj.string("orgId"),
+                orgPathName = obj.string("orgPathName"),
+                campusId = obj.string("campusId"),
+                campusName = obj.string("campusName"),
+                schoolName = obj.string("schoolName", DormDefaults.SCHOOL_NAME),
+            )
+        }?.takeIf { it.account.isNotBlank() }
+
         return StoredOnlineState(
             qzxySession = qzxySession,
             qzxyPassword = root.stringOrNull("qzxyPassword"),
@@ -613,6 +648,9 @@ class OnlineStore(context: Context) {
             libraryOpacPassword = root.stringOrNull("libraryOpacPassword"),
             secondClassroomSession = secondClassroomSession,
             secondClassroomLastAccount = root.stringOrNull("secondClassroomLastAccount"),
+            dormSession = dormSession,
+            dormPassword = root.stringOrNull("dormPassword"),
+            dormLastAccount = root.stringOrNull("dormLastAccount"),
         )
     }
 

@@ -19,6 +19,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.MenuBook
+import androidx.compose.material.icons.rounded.Apartment
 import androidx.compose.material.icons.rounded.BrightnessAuto
 import androidx.compose.material.icons.rounded.BarChart
 import androidx.compose.material.icons.rounded.CalendarMonth
@@ -79,6 +80,7 @@ fun ProfileScreen(
     val ykt = state.ykt
     val library = state.library
     val secondClassroom = state.secondClassroom
+    val dorm = state.dorm
     val libraryBound = library.hasSavedSession || (library.sessionValid && library.account.isNotBlank())
     var showAboutDialog by remember { mutableStateOf(false) }
     var showLogoutQzxyDialog by remember { mutableStateOf(false) }
@@ -86,14 +88,23 @@ fun ProfileScreen(
     var showLogoutYktDialog by remember { mutableStateOf(false) }
     var showLogoutLibraryDialog by remember { mutableStateOf(false) }
     var showLogoutSecondClassroomDialog by remember { mutableStateOf(false) }
+    var showLogoutDormDialog by remember { mutableStateOf(false) }
     var showLibraryGoalDialog by remember { mutableStateOf(false) }
     val displayName = qzxy.accountName?.takeIf { it.isNotBlank() }
         ?: qzxy.session?.name?.takeIf { it.isNotBlank() }
         ?: xqe.session?.name?.takeIf { it.isNotBlank() }
         ?: secondClassroom.session?.userName?.takeIf { it.isNotBlank() }
         ?: ykt.session?.userName?.takeIf { it.isNotBlank() }
+        ?: dorm.session?.personName?.takeIf { it.isNotBlank() }
         ?: "同学"
-    val boundServices = listOf(qzxy.isLoggedIn, xqe.isBound, ykt.isLoggedIn, libraryBound, secondClassroom.isLoggedIn).count { it }
+    val boundServices = listOf(
+        qzxy.isLoggedIn,
+        xqe.isBound,
+        ykt.isLoggedIn,
+        libraryBound,
+        secondClassroom.isLoggedIn,
+        dorm.isBound,
+    ).count { it }
 
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
@@ -258,13 +269,57 @@ fun ProfileScreen(
                         else viewModel.openDetail(DetailRoute.SecondClassroomLogin)
                     },
                 )
+                HorizontalDivider(
+                    modifier = Modifier.padding(horizontal = 14.dp),
+                    color = colors.outlineVariant.copy(alpha = 0.65f),
+                )
+                AccountRow(
+                    icon = Icons.Rounded.Apartment,
+                    accent = Accent.TEAL,
+                    title = "智慧校园(宿舍外出报备、换识别人脸)",
+                    subtitle = if (dorm.isBound) {
+                        if (dorm.sessionExpired) {
+                            "登录状态已失效，点击重新验证"
+                        } else {
+                            listOfNotNull(
+                                dorm.session?.personName?.takeIf { it.isNotBlank() },
+                                dorm.session?.account?.takeIf { it.isNotBlank() },
+                                if (dorm.loaded) "外出报备 ${dorm.totalCount} 条" else "已绑定，点击进入宿舍外出报备",
+                            ).joinToString(" · ").ifBlank { "已绑定" }
+                        }
+                    } else {
+                        "未绑定，绑定后可办理宿舍外出报备（换识别人脸待接入）"
+                    },
+                    actionLabel = if (dorm.isBound) "退出" else "去绑定",
+                    actionIsDestructive = dorm.isBound,
+                    onRowClick = {
+                        if (dorm.isBound) viewModel.openDetail(DetailRoute.DormLeave)
+                        else viewModel.openDetail(DetailRoute.DormLogin)
+                    },
+                    onAction = {
+                        if (dorm.isBound) showLogoutDormDialog = true
+                        else viewModel.openDetail(DetailRoute.DormLogin)
+                    },
+                )
             }
         }
         item {
-            SectionHeader(title = "偏好设置", modifier = Modifier.padding(top = 4.dp))
+            SectionHeader(title = "校园工具与统计", modifier = Modifier.padding(top = 4.dp))
         }
         item {
             CampusCard {
+                MenuRow(
+                    icon = Icons.Rounded.BarChart,
+                    accent = Accent.INDIGO,
+                    title = "消费统计",
+                    subtitle = "汇总趣智生活与一卡通账单，查看趋势、分类与预算",
+                    trailingText = "看板",
+                    onClick = { viewModel.openDetail(DetailRoute.SpendingStats) },
+                )
+                HorizontalDivider(
+                    modifier = Modifier.padding(horizontal = 14.dp),
+                    color = colors.outlineVariant.copy(alpha = 0.65f),
+                )
                 MenuRow(
                     icon = Icons.Rounded.Flag,
                     accent = Accent.GREEN,
@@ -282,17 +337,27 @@ fun ProfileScreen(
                     color = colors.outlineVariant.copy(alpha = 0.65f),
                 )
                 MenuRow(
-                    icon = Icons.Rounded.BarChart,
-                    accent = Accent.INDIGO,
-                    title = "消费统计",
-                    subtitle = "汇总趣智生活与一卡通账单，查看趋势、分类与预算",
-                    trailingText = "看板",
-                    onClick = { viewModel.openDetail(DetailRoute.SpendingStats) },
+                    icon = Icons.Rounded.Apartment,
+                    accent = Accent.TEAL,
+                    title = "宿舍外出报备",
+                    subtitle = if (dorm.isBound) {
+                        "外出报备提交、请假记录与销假（换识别人脸预留入口）"
+                    } else {
+                        "低频校园服务，绑定智慧校园账号后使用"
+                    },
+                    trailingText = if (dorm.isBound) "进入" else "去绑定",
+                    onClick = {
+                        if (dorm.isBound) viewModel.openDetail(DetailRoute.DormLeave)
+                        else viewModel.openDetail(DetailRoute.DormLogin)
+                    },
                 )
-                HorizontalDivider(
-                    modifier = Modifier.padding(horizontal = 14.dp),
-                    color = colors.outlineVariant.copy(alpha = 0.65f),
-                )
+            }
+        }
+        item {
+            SectionHeader(title = "提醒与外观", modifier = Modifier.padding(top = 4.dp))
+        }
+        item {
+            CampusCard {
                 MenuRow(
                     icon = Icons.Rounded.Notifications,
                     accent = Accent.ORANGE,
@@ -319,10 +384,13 @@ fun ProfileScreen(
                     trailingText = state.appearance.palette.label,
                     onClick = { viewModel.openDetail(DetailRoute.Personalization) },
                 )
-                HorizontalDivider(
-                    modifier = Modifier.padding(horizontal = 14.dp),
-                    color = colors.outlineVariant.copy(alpha = 0.65f),
-                )
+            }
+        }
+        item {
+            SectionHeader(title = "应用与关于", modifier = Modifier.padding(top = 4.dp))
+        }
+        item {
+            CampusCard {
                 MenuRow(
                     icon = Icons.Rounded.SystemUpdate,
                     accent = Accent.GREEN,
@@ -412,7 +480,7 @@ fun ProfileScreen(
                     )
                     Spacer(modifier = Modifier.height(8.dp))
                     Text(
-                        text = "已接入趣智校园（洗澡、喝水、洗衣、吹风、蓝牙热水器、项目钱包余额、账单与充值）、智慧校园一卡通（余额查询、充值、账单统计与低余额提醒）、喜鹊儿（课表同步、实时空教室、全校教师课表及成绩/考试/校历/培养方案查询，全面支持本地离线缓存兜底）、图书馆以及第二课堂（成绩统计、活动/组织/公告、综合测评与奖项在线申报管理），并支持蒲公英优先、GitHub 备用自动在线更新。",
+                        text = "已接入趣智校园（洗澡、喝水、洗衣、吹风、蓝牙热水器、项目钱包余额、账单与充值）、智慧校园一卡通（余额查询、充值、账单统计与低余额提醒）、喜鹊儿（课表同步、实时空教室、全校教师课表及成绩/考试/校历/培养方案查询，全面支持本地离线缓存兜底）、图书馆、第二课堂（成绩统计、活动/组织/公告、综合测评与奖项在线申报管理）以及智慧校园宿舍外出报备，并支持蒲公英优先、GitHub 备用自动在线更新。",
                         style = MaterialTheme.typography.bodyMedium,
                     )
                     Spacer(modifier = Modifier.height(8.dp))
@@ -542,6 +610,26 @@ fun ProfileScreen(
             },
         )
     }
+    if (showLogoutDormDialog) {
+        AlertDialog(
+            onDismissRequest = { showLogoutDormDialog = false },
+            title = { Text("退出智慧校园绑定？") },
+            text = { Text("将清除本机加密保存的智慧校园（宿舍外出报备、换识别人脸）账号凭据与离线缓存，不影响其他校园服务。") },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        showLogoutDormDialog = false
+                        viewModel.logoutDorm()
+                    },
+                ) {
+                    Text(text = "退出绑定", color = colors.error)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showLogoutDormDialog = false }) { Text("取消") }
+            },
+        )
+    }
 }
 
 @Composable
@@ -595,7 +683,7 @@ private fun ProfileHeroCard(
                 modifier = Modifier.fillMaxWidth().padding(vertical = 12.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                ProfileStat("已绑定服务", "$boundServices/5", Modifier.weight(1f))
+                ProfileStat("已绑定服务", "$boundServices/6", Modifier.weight(1f))
                 ProfileStat("已绑定设备", deviceCount.toString(), Modifier.weight(1f))
                 ProfileStat("服务状态", if (boundServices > 0) "在线" else "待绑定", Modifier.weight(1f))
             }

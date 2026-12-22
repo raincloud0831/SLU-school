@@ -47,4 +47,6 @@ sealed interface DetailRoute {
     data object SecondClassroomFaq : DetailRoute
     data class SecondClassroomHub(val section: SecondClassroomHubSection) : DetailRoute
     data class XqeAcademic(val initialSection: Int = 0) : DetailRoute
+    data object DormLogin : DetailRoute
+    data object DormLeave : DetailRoute
 }
