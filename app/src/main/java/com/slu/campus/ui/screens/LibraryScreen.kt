@@ -441,12 +441,10 @@ private fun LibraryMonthlyGoalCard(
                 Text(
                     text = when {
                         waitingFirstHistory -> "正在汇总本月借阅历史…"
-                        includeUnreturned && progress.activeUnreturnedCount > 0 ->
-                            "当前口径：本月借阅 + 全部未还（含未还 ${progress.activeUnreturnedCount} 本，续借只计 1 次）"
                         includeUnreturned ->
-                            "当前口径：本月借阅 + 全部未还图书（当前未还 0 本，续借只计 1 次）"
+                            "当前口径：本月已归还 ${progress.returnedThisMonthCount} 本 + 当前未还 ${progress.countedUnreturnedCount} 本 = ${progress.borrowedCount} 本（按图书去重，续借只计 1 次）"
                         else ->
-                            "当前口径：仅统计本月新借图书，不含跨月未还（续借只计 1 次）"
+                            "当前口径：仅统计本月已归还 ${progress.returnedThisMonthCount} 本，当前未还 ${progress.activeUnreturnedCount} 本不计入（续借只计 1 次）"
                     },
                     style = MaterialTheme.typography.labelSmall,
                     color = colors.onSurfaceVariant,
@@ -516,9 +514,9 @@ fun LibraryMonthlyGoalDialog(
                         )
                         Text(
                             text = if (includeDraft) {
-                                "本月借阅记录 + 当前全部未还图书"
+                                "本月已归还图书 + 当前全部未还图书"
                             } else {
-                                "仅统计本月内新发起借阅的图书"
+                                "仅统计本月已归还图书，不含当前未还"
                             },
                             style = MaterialTheme.typography.labelSmall,
                             color = colors.onSurfaceVariant,

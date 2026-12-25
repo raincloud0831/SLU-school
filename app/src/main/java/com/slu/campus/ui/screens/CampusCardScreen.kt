@@ -99,9 +99,22 @@ fun CampusCardScreen(
     val session = qzxy.session
     val context = LocalContext.current
     var showConfirmDialog by remember { mutableStateOf(false) }
-    val loadingWallet = "sync" in qzxy.loading || "project_wallets" in qzxy.loading
-    LaunchedEffect(session?.loginCode) {
-        if (session != null) {
+    val activeProjectId = session?.projectId
+    val targetProjectId = recharge.targetProjectId?.takeIf { it.isNotBlank() } ?: activeProjectId
+    val targetProjectName = qzxy.projects.firstOrNull { it.projectId == targetProjectId }?.displayName
+        ?.takeIf { it.isNotBlank() }
+        ?: recharge.targetProjectName.ifBlank { qzxy.currentProjectName }
+    val targetSummary = targetProjectId?.let { qzxy.projectWallets[it] }
+    val targetWallet = targetSummary?.wallet ?: if (targetProjectId == activeProjectId) qzxy.wallet else null
+    val targetRefreshing = if (targetProjectId == activeProjectId) {
+        "sync" in qzxy.loading
+    } else {
+        "project_wallets" in qzxy.loading
+    }
+    val loadingWallet = targetRefreshing || targetSummary?.loading == true ||
+        (targetWallet == null && ("sync" in qzxy.loading || "project_wallets" in qzxy.loading))
+    LaunchedEffect(session?.loginCode, targetProjectId) {
+        if (session != null && !targetProjectId.isNullOrBlank()) {
             viewModel.loadRechargeOptions()
         }
     }
@@ -191,12 +204,16 @@ fun CampusCardScreen(
                 .padding(horizontal = PagePadding)
                 .padding(top = 8.dp, bottom = 28.dp),
         ) {
-            CampusCardHero(state = state)
+            CampusCardHero(
+                state = state,
+                targetProjectId = targetProjectId,
+                targetProjectName = targetProjectName,
+            )
             Spacer(modifier = Modifier.height(14.dp))
 
             SectionHeader(
                 title = "项目钱包充值",
-                supporting = "当前项目：${qzxy.currentProjectName} · 充值到账后刷新钱包余额确认",
+                supporting = "充值项目：$targetProjectName · 充值到账后刷新该项目的钱包余额确认",
             )
             Spacer(modifier = Modifier.height(10.dp))
             CampusCard(
@@ -329,8 +346,8 @@ fun CampusCardScreen(
                                     Spacer(modifier = Modifier.height(12.dp))
                                     if (recharge.awaitingConfirmation) {
                                         PrimaryActionButton(
-                                            text = if ("sync" in qzxy.loading) "正在刷新余额…" else "我已完成支付，刷新余额",
-                                            enabled = "sync" !in qzxy.loading,
+                                            text = if (targetRefreshing) "正在刷新余额…" else "我已完成支付，刷新余额",
+                                            enabled = !targetRefreshing,
                                             onClick = viewModel::refreshAfterRecharge,
                                             leadingIcon = Icons.Rounded.Refresh,
                                         )
@@ -378,7 +395,7 @@ fun CampusCardScreen(
             }
             Spacer(modifier = Modifier.height(14.dp))
             InfoNote(
-                text = "充值订单与支付方式由趣智校园服务端下发并完成支付，本应用不会在本地增加项目钱包余额；支付完成后刷新当前项目钱包余额，以服务端结果为准。不同项目钱包相互独立，充值前请确认当前项目；当前项目可用的充值渠道以服务端返回为准。校园一卡通（大钱包）充值请从首页或生活页的「校园一卡通」入口进入，与本页的项目钱包相互独立。",
+                text = "充值订单与支付方式由趣智校园服务端下发并完成支付，本应用不会在本地增加项目钱包余额；支付完成后刷新所选项目的钱包余额，以服务端结果为准。不同项目钱包相互独立，充值不会切换或影响当前设备所在项目；所选项目可用的充值渠道以服务端返回为准。校园一卡通（大钱包）充值请从首页或生活页的「校园一卡通」入口进入，与本页的项目钱包相互独立。",
             )
         }
     }
@@ -392,7 +409,7 @@ fun CampusCardScreen(
                 title = { Text("确认钱包充值") },
                 text = {
                     Column {
-                        Text("当前项目：${qzxy.currentProjectName}")
+                        Text("充值项目：$targetProjectName")
                         Spacer(modifier = Modifier.height(4.dp))
                         Text("支付方式：${channel.label}")
                         Spacer(modifier = Modifier.height(4.dp))
@@ -405,18 +422,18 @@ fun CampusCardScreen(
                         Text(
                             text = when (channel) {
                                 QzxyRechargeChannel.CAMPUS ->
-                                    "将打开学校支付页面，为当前项目（${qzxy.currentProjectName}）的钱包充值。"
+                                    "将打开学校支付页面，为所选项目（$targetProjectName）的钱包充值。"
                                 QzxyRechargeChannel.ALIPAY ->
-                                    "将拉起支付宝，为当前项目（${qzxy.currentProjectName}）的钱包充值。"
+                                    "将拉起支付宝，为所选项目（$targetProjectName）的钱包充值。"
                                 QzxyRechargeChannel.JUHE ->
-                                    "将打开聚合收银台页面，为当前项目（${qzxy.currentProjectName}）的钱包充值，返回后刷新余额。"
+                                    "将打开聚合收银台页面，为所选项目（$targetProjectName）的钱包充值，返回后刷新余额。"
                             },
                             style = MaterialTheme.typography.bodySmall,
                             color = colors.onSurfaceVariant,
                         )
                         Spacer(modifier = Modifier.height(6.dp))
                         Text(
-                            text = "请确认当前项目、充值金额与支付方式；本应用不会在本地虚增钱包余额，也不会自动重复下单。",
+                            text = "请确认充值项目、充值金额与支付方式；本应用不会在本地虚增钱包余额，也不会自动重复下单。",
                             style = MaterialTheme.typography.bodySmall,
                             color = colors.onSurfaceVariant,
                         )
@@ -441,11 +458,21 @@ fun CampusCardScreen(
 }
 
 @Composable
-private fun CampusCardHero(state: CampusUiState) {
+private fun CampusCardHero(
+    state: CampusUiState,
+    targetProjectId: String?,
+    targetProjectName: String,
+) {
     val qzxy = state.qzxy
-    val wallet = qzxy.wallet
+    val activeProjectId = qzxy.session?.projectId
+    val summary = targetProjectId?.let { qzxy.projectWallets[it] }
+    val wallet = summary?.wallet ?: if (targetProjectId == activeProjectId) qzxy.wallet else null
     val white = Color.White
-    val syncing = "sync" in qzxy.loading || "project_wallets" in qzxy.loading
+    val syncing = summary?.loading == true || if (targetProjectId == activeProjectId) {
+        "sync" in qzxy.loading
+    } else {
+        "project_wallets" in qzxy.loading && wallet == null
+    }
     HeroCardContainer(gradient = heroTealBlueGradient()) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Surface(
@@ -466,13 +493,13 @@ private fun CampusCardHero(state: CampusUiState) {
             Spacer(modifier = Modifier.width(12.dp))
             Column(modifier = Modifier.weight(1f)) {
                 Text(
-                    text = "当前项目钱包余额",
+                    text = "所选项目钱包余额",
                     style = MaterialTheme.typography.labelMedium,
                     color = white.copy(alpha = 0.84f),
                 )
                 Spacer(modifier = Modifier.height(2.dp))
                 Text(
-                    text = qzxy.currentProjectName,
+                    text = targetProjectName,
                     style = MaterialTheme.typography.bodySmall,
                     color = white.copy(alpha = 0.86f),
                     maxLines = 1,

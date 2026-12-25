@@ -188,6 +188,28 @@ class QzxyControllerTest {
     }
 
     @Test
+    fun `settlement waiter ignores missing money and accepts explicit zero only when confirmed`() = runBlocking {
+        val remote = FakeQzxyRemote()
+        remote.consumeResults.addAll(
+            listOf(
+                QzxyConsumeResult(0.0, orderNo = "ORDER-1", amountConfirmed = false),
+                null,
+                QzxyConsumeResult(0.0, orderNo = "ORDER-1", amountConfirmed = true),
+            ),
+        )
+        val amount = QzxySettlement.awaitConfirmedAmount(
+            remote = remote,
+            session = session,
+            snCode = "SN-1",
+            orderNo = "ORDER-1",
+            attempts = 5,
+            delayMs = 0,
+        )
+        assertEquals(0.0, amount!!, 0.0)
+        assertEquals(3, remote.consumeCalls)
+    }
+
+    @Test
     fun `washer start refuses occupied devices without polling`() = runBlocking {
         val remote = FakeQzxyRemote()
         remote.startWasherResponse = WasherStartResponse(

@@ -1,8 +1,11 @@
 package com.slu.campus
 
 import android.app.Application
+import android.app.Notification
+import android.app.NotificationManager
 import androidx.test.core.app.ApplicationProvider
 import com.slu.campus.data.ReminderSettings
+import com.slu.campus.data.ClassReminderMode
 import com.slu.campus.data.MainTab
 import com.slu.campus.data.AppearanceConfig
 import com.slu.campus.data.GlassStyle
@@ -28,6 +31,7 @@ import com.slu.campus.online.QzxyRechargeChannel
 import com.slu.campus.online.QzxyRechargeOptions
 import com.slu.campus.online.QzxyRechargePackage
 import com.slu.campus.online.QzxyProject
+import com.slu.campus.online.QzxySession
 import com.slu.campus.online.QzxyUsingOrder
 import com.slu.campus.online.QzxyWallet
 import com.slu.campus.online.WasherStartData
@@ -42,6 +46,8 @@ import com.slu.campus.ui.DetailRoute
 import com.slu.campus.ui.LifeUsageState
 import com.slu.campus.ui.QzxyPaymentLaunch
 import com.slu.campus.widget.LibraryReminderScheduler
+import com.slu.campus.widget.ReminderNotifications
+import com.slu.campus.widget.ReminderScheduler
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.test.UnconfinedTestDispatcher
@@ -239,6 +245,21 @@ class CampusViewModelTest {
     }
 
     @Test
+    fun `nearby Bluetooth label lookup resolves server location without binding the device`() {
+        loginQzxy()
+        qzxy.deviceByMac["AABBCCDDEE01"] = sampleShowerDevice()
+        viewModel.resolveNearbyBleDeviceLabel("AA:BB:CC:DD:EE:01")
+        val state = viewModel.uiState.value.qzxy
+        assertEquals("东区 3号楼 5层 512", state.nearbyBleLabels["AABBCCDDEE01"])
+        assertTrue(state.devices.isEmpty())
+
+        viewModel.resolveNearbyBleDeviceLabel("AABBCCDDEE99")
+        assertFalse(viewModel.uiState.value.qzxy.nearbyBleLabels.containsKey("AABBCCDDEE99"))
+        viewModel.clearNearbyBleHints()
+        assertTrue(viewModel.uiState.value.qzxy.nearbyBleLabels.isEmpty())
+    }
+
+    @Test
     fun `shower refresh start stop and occupied flows use confirmed controller semantics`() {
         loginQzxy()
         qzxy.deviceByMac["AABBCCDDEE01"] = sampleShowerDevice()
@@ -268,6 +289,8 @@ class CampusViewModelTest {
         assertNotNull(mine.startedAtMs)
         assertEquals(1, qzxy.startWaterCalls)
         assertTrue(viewModel.uiState.value.qzxy.loading.none { it.startsWith("start_") })
+        val scheduled = ReminderScheduler.loadScheduleSnapshot(app, nowMs = mine.startedAtMs!!)
+        assertTrue(scheduled.activeDeviceSummary.orEmpty().contains("热水器"))
 
         qzxy.usingQueue.add(null)
         qzxy.consumeQueue.add(QzxyConsumeResult(0.04, "2026-12-19 15:06:27", "ORDER-1"))
@@ -275,12 +298,55 @@ class CampusViewModelTest {
         assertEquals(LifeUsageState.Idle, viewModel.uiState.value.qzxy.usage[LifeCategory.SHOWER])
         assertEquals(1, qzxy.closeOrderCalls)
         assertEquals(1, qzxy.consumeResultCalls)
+        assertNull(ReminderScheduler.loadScheduleSnapshot(app).activeDeviceSummary)
 
         qzxy.usingQueue.add(QzxyUsingOrder(orderNo = "OTHER-ORDER", isOwner = false, snCode = "SN-SHOWER-001"))
         viewModel.startLifeWater(LifeCategory.SHOWER)
         val occupied = viewModel.uiState.value.qzxy.usage[LifeCategory.SHOWER] as? LifeUsageState.Occupied
         assertNotNull(occupied)
         assertEquals(1, qzxy.startWaterCalls)
+    }
+
+    @Test
+    fun `stopping drinking water posts a system notification with actual cost`() {
+        org.robolectric.Shadows.shadowOf(app).grantPermissions(android.Manifest.permission.POST_NOTIFICATIONS)
+        loginQzxy()
+        val device = sampleDrinkingDevice()
+        qzxy.deviceByMac[device.macAddress] = device
+        viewModel.submitDeviceCode(device.macAddress)
+
+        qzxy.usingQueue.add(null)
+        qzxy.downResultQueue.add(
+            QzxyDownRateResult(
+                orderNo = "DRINK-ORDER-1",
+                state = 1,
+                result = 0,
+                preDeductMoneyRaw = 1000.0,
+                autoDisConSeconds = 120,
+                deviceSnCode = device.snCode,
+            ),
+        )
+        viewModel.startLifeWater(LifeCategory.DRINKING)
+        assertTrue(viewModel.uiState.value.qzxy.usage[LifeCategory.DRINKING] is LifeUsageState.Mine)
+        viewModel.updateReminderSettings(ReminderSettings(deviceReminderEnabled = false))
+
+        qzxy.usingQueue.add(null)
+        qzxy.consumeQueue.add(QzxyConsumeResult(0.12, "2026-12-25 21:40:00", "DRINK-ORDER-1"))
+        viewModel.stopLifeWater(LifeCategory.DRINKING)
+        assertEquals(LifeUsageState.Idle, viewModel.uiState.value.qzxy.usage[LifeCategory.DRINKING])
+
+        val manager = app.getSystemService(NotificationManager::class.java)
+        val notifications = org.robolectric.Shadows.shadowOf(manager).allNotifications
+        val finished = notifications.lastOrNull {
+            it.channelId == ReminderNotifications.CHANNEL_WATER_FINISHED &&
+                it.extras.getString(Notification.EXTRA_TITLE).orEmpty().contains("喝水已结束")
+        }
+        assertNotNull("Expected a water finished notification", finished)
+        val title = finished!!.extras.getString(Notification.EXTRA_TITLE).orEmpty()
+        val text = finished.extras.getString(Notification.EXTRA_TEXT).orEmpty()
+        assertTrue("title=$title", title.contains("¥0.12"))
+        assertTrue("text=$text", text.contains("¥0.12"))
+        assertTrue("text=$text", text.contains(device.displayName))
     }
 
     @Test
@@ -507,6 +573,7 @@ class CampusViewModelTest {
 
     @Test
     fun `bluetooth shower refresh start stop and channel switch flow`() {
+        org.robolectric.Shadows.shadowOf(app).grantPermissions(android.Manifest.permission.POST_NOTIFICATIONS)
         val ble = FakeBleClientForTests()
         val vm = CampusViewModel(app, qzxy, xqe, OnlineStore(app), autoSync = false, bleClient = ble)
         vm.submitQzxyLogin("13800001111", "secret")
@@ -544,6 +611,13 @@ class CampusViewModelTest {
         assertEquals(1, ble.closeCalls)
         assertEquals(1, qzxy.bluetoothUploadCalls)
         assertTrue(vm.uiState.value.qzxy.loading.isEmpty())
+        val manager = app.getSystemService(NotificationManager::class.java)
+        val finished = org.robolectric.Shadows.shadowOf(manager).allNotifications.lastOrNull {
+            it.channelId == ReminderNotifications.CHANNEL_WATER_FINISHED &&
+                it.extras.getString(Notification.EXTRA_TITLE).orEmpty().contains("洗澡已结束")
+        }
+        assertNotNull("Expected BLE shower finish notification", finished)
+        assertTrue(finished!!.extras.getString(Notification.EXTRA_TITLE).orEmpty().contains("¥0.04"))
 
         val device = vm.uiState.value.qzxy.selectedDevice(LifeCategory.SHOWER)!!
         vm.setShowerChannel(device, useBluetooth = false)
@@ -598,7 +672,7 @@ class CampusViewModelTest {
     }
 
     @Test
-    fun `project switching isolates wallets and restores per-project devices`() {
+    fun `project switching isolates active wallet while devices from all projects stay bound`() {
         val projectA = QzxyProject("905", "测试大学洗浴", "洗浴")
         val projectB = QzxyProject("906", "测试大学洗衣饮水吹风", "洗衣饮水吹风")
         qzxy.projectsValue = listOf(projectA, projectB)
@@ -629,15 +703,17 @@ class CampusViewModelTest {
         assertEquals("906", afterSwitch.session?.projectId)
         assertEquals("测试大学洗衣饮水吹风", afterSwitch.currentProjectName)
         assertEquals("测试大学洗衣饮水吹风", afterSwitch.schoolName)
-        assertTrue(afterSwitch.devices.isEmpty())
+        assertEquals(1, afterSwitch.devices.size)
+        assertEquals("SN-SHOWER-001", afterSwitch.selectedDevice(LifeCategory.SHOWER)?.snCode)
         assertEquals(26.32, afterSwitch.wallet!!.balance, 0.001)
         assertEquals(12.40, afterSwitch.projectWallets["905"]?.wallet?.balance ?: 0.0, 0.001)
         assertEquals(26.32, afterSwitch.projectWallets["906"]?.wallet?.balance ?: 0.0, 0.001)
         assertTrue(afterSwitch.loading.isEmpty())
 
         viewModel.submitDeviceCode("AABBCCDDEE03")
-        assertEquals(1, viewModel.uiState.value.qzxy.devices.size)
-        assertEquals(LifeCategory.WASHER, viewModel.uiState.value.qzxy.devices.first().category)
+        assertEquals(2, viewModel.uiState.value.qzxy.devices.size)
+        assertEquals("SN-WASH-001", viewModel.uiState.value.qzxy.selectedDevice(LifeCategory.WASHER)?.snCode)
+        assertEquals("SN-SHOWER-001", viewModel.uiState.value.qzxy.selectedDevice(LifeCategory.SHOWER)?.snCode)
         viewModel.closeDetail()
 
         val callsBeforeBack = qzxy.switchProjectCalls
@@ -646,16 +722,167 @@ class CampusViewModelTest {
         assertEquals(callsBeforeBack + 1, qzxy.switchProjectCalls)
         assertEquals("905", backToA.session?.projectId)
         assertEquals("测试大学洗浴", backToA.schoolName)
-        assertEquals(1, backToA.devices.size)
-        assertEquals("SN-SHOWER-001", backToA.devices.first().snCode)
+        assertEquals(2, backToA.devices.size)
+        assertEquals(setOf("SN-SHOWER-001", "SN-WASH-001"), backToA.devices.map { it.snCode }.toSet())
         assertEquals(12.40, backToA.wallet!!.balance, 0.001)
 
         val reloaded = newViewModel().uiState.value.qzxy
         assertEquals("905", reloaded.session?.projectId)
         assertTrue(reloaded.projects.any { it.projectId == "905" })
-        assertEquals(1, reloaded.devices.size)
-        assertEquals("SN-SHOWER-001", reloaded.devices.first().snCode)
+        assertEquals(2, reloaded.devices.size)
+        assertEquals(setOf("SN-SHOWER-001", "SN-WASH-001"), reloaded.devices.map { it.snCode }.toSet())
         assertEquals("测试大学洗浴", reloaded.currentProjectName)
+    }
+
+    @Test
+    fun `shower and laundry drinking hairdryer devices coexist across projects without changing active project`() {
+        val projectA = QzxyProject("905", "测试大学洗浴", "洗浴")
+        val projectB = QzxyProject("906", "测试大学洗衣饮水吹风", "洗衣饮水吹风")
+        qzxy.projectsValue = listOf(projectA, projectB)
+        qzxy.walletByProject["905"] = QzxyWallet(12.40, 10.0, 2.40)
+        qzxy.walletByProject["906"] = QzxyWallet(26.32, 26.32, 0.0)
+        qzxy.deviceByMac["AABBCCDDEE01"] = sampleShowerDevice().copy(projectId = "905")
+        qzxy.deviceByMac["AABBCCDDEE02"] = sampleDrinkingDevice().copy(projectId = "906")
+        qzxy.deviceByMac["AABBCCDDEE03"] = sampleWasherDevice().copy(projectId = "906")
+        qzxy.deviceByMac["AABBCCDDEE04"] = sampleHairdryerDevice().copy(projectId = "906")
+
+        loginQzxy()
+        assertEquals("905", viewModel.uiState.value.qzxy.session?.projectId)
+        listOf("AABBCCDDEE01", "AABBCCDDEE02", "AABBCCDDEE03", "AABBCCDDEE04").forEach { mac ->
+            viewModel.submitDeviceCode(mac)
+            assertEquals("Binding $mac must not change the active wallet project", "905", viewModel.uiState.value.qzxy.session?.projectId)
+        }
+        val state = viewModel.uiState.value.qzxy
+        assertEquals(4, state.devices.size)
+        assertEquals(setOf("905", "906"), state.devices.mapNotNull { it.projectId }.toSet())
+        LifeCategory.entries.forEach { category ->
+            assertNotNull("Expected selected $category device", state.selectedDevice(category))
+        }
+        assertEquals("SN-SHOWER-001", state.selectedDevice(LifeCategory.SHOWER)?.snCode)
+        assertEquals("SN-DRINK-001", state.selectedDevice(LifeCategory.DRINKING)?.snCode)
+        assertEquals("SN-WASH-001", state.selectedDevice(LifeCategory.WASHER)?.snCode)
+        assertEquals("SN-HAIR-001", state.selectedDevice(LifeCategory.HAIR_DRYER)?.snCode)
+
+        val restored = newViewModel().uiState.value.qzxy
+        assertEquals("905", restored.session?.projectId)
+        assertEquals(setOf("SN-SHOWER-001", "SN-DRINK-001", "SN-WASH-001", "SN-HAIR-001"), restored.devices.map { it.snCode }.toSet())
+        LifeCategory.entries.forEach { category ->
+            assertNotNull("Expected restored selected $category device", restored.selectedDevice(category))
+        }
+    }
+
+    @Test
+    fun `device operations use the owning project session while active wallet project remains unchanged`() {
+        val projectA = QzxyProject("905", "测试大学洗浴", "洗浴")
+        val projectB = QzxyProject("906", "测试大学洗衣饮水吹风", "洗衣饮水吹风")
+        qzxy.projectsValue = listOf(projectA, projectB)
+        qzxy.walletByProject["905"] = QzxyWallet(12.40, 10.0, 2.40)
+        qzxy.walletByProject["906"] = QzxyWallet(26.32, 26.32, 0.0)
+        qzxy.deviceByMac["AABBCCDDEE02"] = sampleDrinkingDevice().copy(projectId = "906")
+        qzxy.deviceByMac["AABBCCDDEE03"] = sampleWasherDevice().copy(projectId = "906")
+        loginQzxy()
+        viewModel.submitDeviceCode("AABBCCDDEE02")
+        viewModel.submitDeviceCode("AABBCCDDEE03")
+        assertEquals("905", viewModel.uiState.value.qzxy.session?.projectId)
+
+        qzxy.usingQueue.add(null)
+        viewModel.refreshLifeUsage(LifeCategory.DRINKING)
+        assertEquals("906", qzxy.lastQueryUsingProjectId)
+        assertEquals("905", viewModel.uiState.value.qzxy.session?.projectId)
+        assertEquals(LifeUsageState.Idle, viewModel.uiState.value.qzxy.usage[LifeCategory.DRINKING])
+
+        qzxy.washerStatusQueue.add(WasherStatus(isOwner = true))
+        viewModel.refreshWasher()
+        assertEquals("906", qzxy.lastWasherStatusProjectId)
+        assertEquals("905", viewModel.uiState.value.qzxy.session?.projectId)
+    }
+
+    @Test
+    fun `washer modes requested during status refresh load automatically once refresh completes`() {
+        val gate = kotlinx.coroutines.CompletableDeferred<WasherStatus>()
+        val delayedRemote = object : com.slu.campus.online.QzxyRemote by qzxy {
+            override suspend fun washerStatus(session: QzxySession, device: QzxyDeviceInfo): WasherStatus = gate.await()
+        }
+        val vm = CampusViewModel(
+            app,
+            delayedRemote,
+            xqe,
+            OnlineStore(app),
+            autoSync = false,
+            bleClient = FakeBleClientForTests(),
+        )
+        vm.submitQzxyLogin("13800001111", "secret")
+        qzxy.deviceByMac["AABBCCDDEE03"] = sampleWasherDevice()
+        vm.submitDeviceCode("AABBCCDDEE03")
+
+        // Mirrors WasherScreen's entry effect: status refresh starts first, modes request arrives
+        // while the shared busy slot is occupied.
+        vm.refreshWasher()
+        vm.loadWasherModes()
+        assertEquals("refresh", vm.uiState.value.qzxy.washer.busy)
+        assertTrue(vm.uiState.value.qzxy.washer.modes.isEmpty())
+
+        gate.complete(WasherStatus(isOwner = true))
+        val washer = vm.uiState.value.qzxy.washer
+        assertNull(washer.busy)
+        assertEquals(2, washer.modes.size)
+        assertEquals("AABBCCDDEE03", washer.modesDeviceKey)
+    }
+
+    @Test
+    fun `hairdryer modes requested during status refresh load automatically once refresh completes`() {
+        val gate = kotlinx.coroutines.CompletableDeferred<QzxyDownRateResult?>()
+        val delayedRemote = object : com.slu.campus.online.QzxyRemote by qzxy {
+            override suspend fun queryDownRateResult(session: QzxySession, snCode: String): QzxyDownRateResult? = gate.await()
+        }
+        val vm = CampusViewModel(
+            app,
+            delayedRemote,
+            xqe,
+            OnlineStore(app),
+            autoSync = false,
+            bleClient = FakeBleClientForTests(),
+        )
+        vm.submitQzxyLogin("13800001111", "secret")
+        qzxy.deviceByMac["AABBCCDDEE04"] = sampleHairdryerDevice()
+        vm.submitDeviceCode("AABBCCDDEE04")
+
+        // Mirrors HairdryerScreen's entry effect.
+        vm.refreshHairdryer()
+        vm.loadHairdryerModes()
+        assertEquals("refresh", vm.uiState.value.qzxy.hairdryer.busy)
+        assertTrue(vm.uiState.value.qzxy.hairdryer.modes.isEmpty())
+
+        gate.complete(null)
+        val hairdryer = vm.uiState.value.qzxy.hairdryer
+        assertNull(hairdryer.busy)
+        assertEquals(2, hairdryer.modes.size)
+        assertTrue(hairdryer.modesDeviceKey.orEmpty().startsWith("SN-HAIR-001|"))
+    }
+
+    @Test
+    fun `life status refresh updates all bound cloud device categories for idle badges`() {
+        loginQzxy()
+        listOf(
+            sampleShowerDevice(),
+            sampleDrinkingDevice(),
+            sampleWasherDevice(),
+            sampleHairdryerDevice(),
+        ).forEach { device ->
+            qzxy.deviceByMac[device.macAddress] = device
+            viewModel.submitDeviceCode(device.macAddress)
+        }
+        qzxy.washerStatusQueue.add(WasherStatus(isOwner = true))
+        qzxy.downResultQueue.add(null)
+        repeat(3) { qzxy.usingQueue.add(null) }
+
+        viewModel.refreshBoundDeviceStatuses()
+        val qzxy = viewModel.uiState.value.qzxy
+        assertEquals(LifeUsageState.Idle, qzxy.usage[LifeCategory.SHOWER])
+        assertEquals(LifeUsageState.Idle, qzxy.usage[LifeCategory.DRINKING])
+        assertNotNull(qzxy.washer.refreshedAtMs)
+        assertNotNull(qzxy.hairdryer.refreshedAtMs)
+        assertNull(qzxy.hairdryer.occupiedMessage)
     }
 
     @Test
@@ -763,7 +990,7 @@ class CampusViewModelTest {
     }
 
     @Test
-    fun `recharge project switches first then opens recharge page for that project`() {
+    fun `recharge project opens targeted recharge page without switching active wallet project`() {
         val projectA = QzxyProject("905", "安徽三联学院洗浴")
         val projectB = QzxyProject("906", "安徽三联学院洗衣饮水吹风", "洗衣饮水吹风")
         qzxy.projectsValue = listOf(projectA, projectB)
@@ -773,17 +1000,45 @@ class CampusViewModelTest {
         val callsBefore = qzxy.switchProjectCalls
 
         viewModel.rechargeProject(projectB)
-        val switched = viewModel.uiState.value
-        assertEquals("906", switched.qzxy.session?.projectId)
-        assertEquals(DetailRoute.CampusCard, switched.detail)
-        assertEquals(callsBefore + 1, qzxy.switchProjectCalls)
-        assertEquals(26.32, switched.qzxy.wallet?.balance ?: 0.0, 0.001)
+        val opened = viewModel.uiState.value
+        assertEquals("905", opened.qzxy.session?.projectId)
+        assertEquals(DetailRoute.CampusCard, opened.detail)
+        assertEquals("906", opened.qzxy.recharge.targetProjectId)
+        assertEquals(callsBefore, qzxy.switchProjectCalls)
+        assertEquals(12.40, opened.qzxy.wallet?.balance ?: 0.0, 0.001)
+        assertEquals(26.32, opened.qzxy.projectWallets["906"]?.wallet?.balance ?: 0.0, 0.001)
 
         viewModel.closeDetail()
         val callsBeforeSame = qzxy.switchProjectCalls
         viewModel.rechargeProject(projectB)
         assertEquals(callsBeforeSame, qzxy.switchProjectCalls)
         assertEquals(DetailRoute.CampusCard, viewModel.uiState.value.detail)
+    }
+
+    @Test
+    fun `recharging another project uses its own session without switching active project`() {
+        val projectA = QzxyProject("905", "安徽三联学院洗浴")
+        val projectB = QzxyProject("906", "安徽三联学院洗衣饮水吹风", "洗衣饮水吹风")
+        qzxy.projectsValue = listOf(projectA, projectB)
+        qzxy.walletByProject["905"] = QzxyWallet(12.40, 12.40, 0.0)
+        qzxy.walletByProject["906"] = QzxyWallet(26.32, 26.32, 0.0)
+        loginQzxy()
+        val callsBefore = qzxy.switchProjectCalls
+
+        viewModel.rechargeProject(projectB)
+        assertEquals("905", viewModel.uiState.value.qzxy.session?.projectId)
+        assertEquals(DetailRoute.CampusCard, viewModel.uiState.value.detail)
+        assertEquals(callsBefore, qzxy.switchProjectCalls)
+
+        viewModel.loadRechargeOptions()
+        assertEquals("906", qzxy.lastRechargeOptionsProjectId)
+        assertEquals("906", qzxy.lastRechargePackagesProjectId)
+        assertEquals("905", viewModel.uiState.value.qzxy.session?.projectId)
+
+        viewModel.submitRecharge()
+        assertEquals(1, qzxy.rechargeOrderCalls)
+        assertEquals("906", qzxy.lastRechargeOrderProjectId)
+        assertEquals("905", viewModel.uiState.value.qzxy.session?.projectId)
     }
 
     @Test
@@ -847,7 +1102,7 @@ class CampusViewModelTest {
     }
 
     @Test
-    fun `binding a device from another accessible project silently switches context`() {
+    fun `binding a device from another accessible project keeps active wallet and adds device`() {
         val projectA = QzxyProject("905", "安徽三联学院洗浴", "洗浴")
         val projectB = QzxyProject("906", "安徽三联学院洗衣饮水吹风", "洗衣饮水吹风")
         qzxy.projectsValue = listOf(projectA, projectB)
@@ -860,11 +1115,12 @@ class CampusViewModelTest {
 
         viewModel.submitDeviceCode("AABBCCDDEE03")
         val state = viewModel.uiState.value
-        assertEquals("906", state.qzxy.session?.projectId)
+        assertEquals("905", state.qzxy.session?.projectId)
         assertEquals(DetailRoute.Washer, state.detail)
         assertEquals(1, state.qzxy.devices.size)
         assertEquals(LifeCategory.WASHER, state.qzxy.selectedDevice(LifeCategory.WASHER)?.category)
-        assertEquals(26.32, state.qzxy.wallet!!.balance, 0.001)
+        assertEquals("906", state.qzxy.selectedDevice(LifeCategory.WASHER)?.projectId)
+        assertEquals(12.40, state.qzxy.wallet!!.balance, 0.001)
         assertEquals(12.40, state.qzxy.projectWallets["905"]?.wallet?.balance ?: 0.0, 0.001)
         assertEquals(26.32, state.qzxy.projectWallets["906"]?.wallet?.balance ?: 0.0, 0.001)
         assertTrue(state.qzxy.loading.isEmpty())
@@ -891,7 +1147,7 @@ class CampusViewModelTest {
     }
 
     @Test
-    fun `binding washer without project id picks laundry project silently`() {
+    fun `binding washer without project id assigns laundry project without switching active wallet`() {
         val projectA = QzxyProject("905", "安徽三联学院洗浴", "洗浴")
         val projectB = QzxyProject("906", "安徽三联学院洗衣饮水吹风", "洗衣饮水吹风")
         qzxy.projectsValue = listOf(projectA, projectB)
@@ -903,11 +1159,13 @@ class CampusViewModelTest {
 
         viewModel.submitDeviceCode("AABBCCDDEE03")
         val state = viewModel.uiState.value
-        assertEquals("906", state.qzxy.session?.projectId)
+        assertEquals("905", state.qzxy.session?.projectId)
         assertEquals(DetailRoute.Washer, state.detail)
         assertEquals(1, state.qzxy.devices.size)
         assertEquals("SN-WASH-001", state.qzxy.selectedDevice(LifeCategory.WASHER)?.snCode)
-        assertEquals(26.32, state.qzxy.wallet!!.balance, 0.001)
+        assertEquals("906", state.qzxy.selectedDevice(LifeCategory.WASHER)?.projectId)
+        assertEquals(12.40, state.qzxy.wallet!!.balance, 0.001)
+        assertEquals(26.32, state.qzxy.projectWallets["906"]?.wallet?.balance ?: 0.0, 0.001)
         assertTrue(state.qzxy.loading.isEmpty())
     }
 
@@ -1217,7 +1475,7 @@ class CampusViewModelTest {
             ),
         )
         val normalized = viewModel.uiState.value.reminders
-        assertEquals(10, normalized.classLeadMinutes)
+        assertEquals(7, normalized.classLeadMinutes)
         assertEquals(20, normalized.lowBalanceThresholdYuan)
         assertTrue(normalized.classReminderEnabled)
         assertTrue(normalized.lowBalanceReminderEnabled)
@@ -1232,6 +1490,19 @@ class CampusViewModelTest {
         viewModel.updateReminderSettings(normalized.copy(classLeadMinutes = 30, lowBalanceThresholdYuan = 50))
         assertEquals(30, OnlineStore(app).loadReminderSettings().classLeadMinutes)
         assertEquals(50, OnlineStore(app).loadReminderSettings().lowBalanceThresholdYuan)
+
+        viewModel.updateReminderSettings(
+            normalized.copy(
+                classReminderMode = ClassReminderMode.MULTIPLE,
+                classReminderOffsetsMinutes = listOf(47, 5, 47, 180),
+                backgroundKeepAliveEnabled = false,
+            ),
+        )
+        val multiPersisted = OnlineStore(app).loadReminderSettings()
+        assertEquals(ClassReminderMode.MULTIPLE, multiPersisted.classReminderMode)
+        assertEquals(listOf(5, 47, 180), multiPersisted.classLeadOffsetsMinutes)
+        assertFalse(multiPersisted.backgroundKeepAliveEnabled)
+        assertEquals(multiPersisted, viewModel.uiState.value.reminders)
     }
 
     @Test

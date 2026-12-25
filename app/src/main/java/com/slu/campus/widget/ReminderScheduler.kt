@@ -39,11 +39,12 @@ object ReminderScheduler {
         week: XqeWeek?,
         periods: Map<Int, XqePeriodTime>,
         now: ZonedDateTime = ZonedDateTime.now(),
+        nextWeek: XqeWeek? = null,
     ) {
         runCatching {
             ReminderNotifications.ensureChannels(context)
             val plans = if (settings.classReminderEnabled) {
-                ReminderPlanner.planClassReminders(week, periods, settings.classLeadMinutes, now)
+                ReminderPlanner.planClassReminders(week, periods, settings.classLeadOffsetsMinutes, now, nextWeek)
             } else {
                 emptyList()
             }
@@ -101,20 +102,29 @@ object ReminderScheduler {
         }
     }
 
+    /** Re-arms every persisted local reminder after boot, process restart, or keep-alive recovery. */
+    fun restoreAll(context: Context) {
+        restoreClassAlarms(context)
+        restoreDeviceAlarms(context)
+        LibraryReminderScheduler.restore(context)
+    }
+
     fun scheduleDeviceReminder(
         context: Context,
         settings: ReminderSettings,
         kind: DeviceKind,
         endAtMs: Long,
         modeName: String,
+        displayName: String = modeName,
         accountId: String = "",
         deviceSn: String = "",
         orderId: String = "",
+        requireUserSetting: Boolean = true,
     ) {
         runCatching {
             ReminderNotifications.ensureChannels(context)
             val alarmManager = context.getSystemService(AlarmManager::class.java) ?: return
-            if (!settings.deviceReminderEnabled) {
+            if (requireUserSetting && !settings.deviceReminderEnabled) {
                 cancelDeviceReminder(context, kind)
                 return
             }
@@ -124,9 +134,9 @@ object ReminderScheduler {
                 return
             }
             val triggerAt = maxOf(endAtMs, now + 1_500L)
-            val pending = devicePendingIntent(context, kind, modeName)
+            val pending = devicePendingIntent(context, kind, displayName, accountId, deviceSn, orderId)
             scheduleAlarm(alarmManager, triggerAt, pending)
-            saveDevicePlan(context, kind, triggerAt, modeName, accountId, deviceSn, orderId)
+            saveDevicePlan(context, kind, triggerAt, modeName, displayName, accountId, deviceSn, orderId)
         }
     }
 
@@ -143,6 +153,19 @@ object ReminderScheduler {
             ) ?: return
             alarmManager.cancel(pending)
             pending.cancel()
+
+            val retryIntent = Intent(context, DeviceReminderReceiver::class.java)
+                .setAction(DeviceReminderReceiver.ACTION_WATER_SETTLEMENT_RETRY)
+            val retryPending = PendingIntent.getBroadcast(
+                context,
+                DeviceReminderReceiver.WATER_RETRY_REQUEST_BASE + kind.requestCode,
+                retryIntent,
+                PendingIntent.FLAG_NO_CREATE or PendingIntent.FLAG_IMMUTABLE,
+            )
+            if (retryPending != null) {
+                alarmManager.cancel(retryPending)
+                retryPending.cancel()
+            }
         }
     }
 
@@ -161,10 +184,18 @@ object ReminderScheduler {
                 val entry = root.optJSONObject(key)
                 val triggerAt = entry?.optLong("triggerAtMs", 0L) ?: 0L
                 val modeName = entry?.optString("modeName").orEmpty()
+                val displayName = entry?.optString("displayName").orEmpty().ifBlank { modeName }
+                val accountId = entry?.optString("accountId").orEmpty()
+                val deviceSn = entry?.optString("deviceSn").orEmpty()
+                val orderId = entry?.optString("orderId").orEmpty()
                 if (kind == null || triggerAt <= now) {
                     expiredKeys += key
                 } else {
-                    scheduleAlarm(alarmManager, triggerAt, devicePendingIntent(context, kind, modeName))
+                    scheduleAlarm(
+                        alarmManager,
+                        triggerAt,
+                        devicePendingIntent(context, kind, displayName, accountId, deviceSn, orderId),
+                    )
                 }
             }
             expiredKeys.forEach {
@@ -268,6 +299,7 @@ object ReminderScheduler {
         kind: DeviceKind,
         triggerAtMs: Long,
         modeName: String,
+        displayName: String? = null,
         accountId: String = "",
         deviceSn: String = "",
         orderId: String = "",
@@ -280,6 +312,7 @@ object ReminderScheduler {
             JSONObject()
                 .put("triggerAtMs", triggerAtMs)
                 .put("modeName", modeName)
+                .put("displayName", displayName ?: modeName)
                 .put("accountId", accountId)
                 .put("deviceSn", deviceSn)
                 .put("orderId", orderId),
@@ -316,11 +349,21 @@ object ReminderScheduler {
         )
     }
 
-    private fun devicePendingIntent(context: Context, kind: DeviceKind, modeName: String): PendingIntent {
+    private fun devicePendingIntent(
+        context: Context,
+        kind: DeviceKind,
+        displayName: String,
+        accountId: String = "",
+        deviceSn: String = "",
+        orderId: String = "",
+    ): PendingIntent {
         val intent = Intent(context, DeviceReminderReceiver::class.java).apply {
             action = DeviceReminderReceiver.ACTION_DEVICE_REMINDER
             putExtra(DeviceReminderReceiver.EXTRA_DEVICE_KIND, kind.key)
-            putExtra(DeviceReminderReceiver.EXTRA_MODE_NAME, modeName)
+            putExtra(DeviceReminderReceiver.EXTRA_MODE_NAME, displayName)
+            putExtra(DeviceReminderReceiver.EXTRA_ACCOUNT_ID, accountId)
+            putExtra(DeviceReminderReceiver.EXTRA_DEVICE_SN, deviceSn)
+            putExtra(DeviceReminderReceiver.EXTRA_ORDER_ID, orderId)
         }
         return PendingIntent.getBroadcast(
             context,

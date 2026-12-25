@@ -99,7 +99,7 @@ object AppVersionComparator {
  * Online update client:
  * 1) Primary source: PGYER public download page across official failover domains
  *    (`www.pgyer.com` -> `www.xcxwo.com` -> `www.pgyerapp.com`) — zero API secrets required.
- * 2) Automatic fallback: GitHub Releases latest API (`zsnmsl/SLU-school`) when all PGYER hosts fail.
+ * 2) Automatic fallback: GitHub Releases latest API (`raincloud0831/SLU-school`) when all PGYER hosts fail.
  */
 class AppUpdateApi(
     private val pgyerShortcut: String = DEFAULT_PGYER_SHORTCUT,
@@ -255,8 +255,8 @@ class AppUpdateApi(
     companion object {
         const val DEFAULT_PGYER_SHORTCUT = "sluxiaoyuantong"
         const val DEFAULT_PGYER_APP_KEY = "3bc74889c3f7fddb87939a8477d08c1a"
-        const val GITHUB_RELEASES_PAGE_URL = "https://github.com/zsnmsl/SLU-school/releases/latest"
-        const val DEFAULT_GITHUB_LATEST_RELEASE_URL = "https://api.github.com/repos/zsnmsl/SLU-school/releases/latest"
+        const val GITHUB_RELEASES_PAGE_URL = "https://github.com/raincloud0831/SLU-school/releases/latest"
+        const val DEFAULT_GITHUB_LATEST_RELEASE_URL = "https://api.github.com/repos/raincloud0831/SLU-school/releases/latest"
         val DEFAULT_PGYER_HOSTS: List<String> = listOf(
             "https://www.pgyer.com",
             "https://www.xcxwo.com",

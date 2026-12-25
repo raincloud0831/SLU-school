@@ -2,6 +2,7 @@ package com.slu.campus
 
 import com.slu.campus.data.ReminderPlanner
 import com.slu.campus.data.ReminderSettings
+import com.slu.campus.data.ClassReminderMode
 import com.slu.campus.online.XqeCourse
 import com.slu.campus.online.XqePeriodTime
 import com.slu.campus.online.XqeWeek
@@ -117,7 +118,7 @@ class ReminderPlannerTest {
                 libraryLeadDays = 99,
             ),
         )
-        assertEquals(10, normalized.classLeadMinutes)
+        assertEquals(7, normalized.classLeadMinutes)
         assertEquals(20, normalized.lowBalanceThresholdYuan)
         assertEquals(3, normalized.libraryLeadDays)
         assertTrue(normalized.classReminderEnabled)
@@ -130,5 +131,174 @@ class ReminderPlannerTest {
         assertEquals(30, valid.classLeadMinutes)
         assertEquals(50, valid.lowBalanceThresholdYuan)
         assertEquals(5, valid.libraryLeadDays)
+        assertTrue(ReminderSettings().backgroundKeepAliveEnabled)
+        assertTrue(valid.copy(backgroundKeepAliveEnabled = false).let(ReminderPlanner::normalize).let { !it.backgroundKeepAliveEnabled })
+    }
+
+    @Test
+    fun `single class reminder accepts any minute in one day and keeps legacy value`() {
+        val custom = ReminderPlanner.normalize(
+            ReminderSettings(
+                classReminderEnabled = true,
+                classLeadMinutes = 47,
+                classReminderMode = ClassReminderMode.SINGLE,
+            ),
+        )
+        assertEquals(47, custom.classLeadMinutes)
+        assertEquals(listOf(47), custom.classLeadOffsetsMinutes)
+
+        val tooLarge = ReminderPlanner.normalize(custom.copy(classLeadMinutes = 1441))
+        assertEquals(10, tooLarge.classLeadMinutes)
+        val zero = ReminderPlanner.normalize(custom.copy(classLeadMinutes = 0))
+        assertEquals(10, zero.classLeadMinutes)
+    }
+
+    @Test
+    fun `multiple class reminders normalize arbitrary offsets and deduplicate`() {
+        val normalized = ReminderPlanner.normalize(
+            ReminderSettings(
+                classReminderEnabled = true,
+                classReminderMode = ClassReminderMode.MULTIPLE,
+                classReminderOffsetsMinutes = listOf(60, 5, 60, 0, 1441, 15, 1440),
+            ),
+        )
+        assertEquals(ClassReminderMode.MULTIPLE, normalized.classReminderMode)
+        assertEquals(listOf(5, 15, 60, 1440), normalized.classLeadOffsetsMinutes)
+        assertEquals(5, normalized.classLeadMinutes)
+
+        val emptyFallsBackToCurrent = ReminderPlanner.normalize(
+            ReminderSettings(
+                classReminderMode = ClassReminderMode.MULTIPLE,
+                classLeadMinutes = 25,
+                classReminderOffsetsMinutes = emptyList(),
+            ),
+        )
+        assertEquals(listOf(25), emptyFallsBackToCurrent.classLeadOffsetsMinutes)
+    }
+
+    @Test
+    fun `multiple class reminders plan every offset with unique request codes`() {
+        val now = ZonedDateTime.of(monday, LocalTime.of(7, 0), zone)
+        val plans = ReminderPlanner.planClassReminders(
+            week = week,
+            periods = periods,
+            leadMinutes = listOf(5, 30, 90),
+            now = now,
+        )
+        val firstCourse = plans.filter { it.courseName == "高等数学" }
+        assertEquals(listOf(30, 5), firstCourse.map { it.leadMinutes })
+        assertEquals(
+            ZonedDateTime.of(monday, LocalTime.of(7, 30), zone).toInstant().toEpochMilli(),
+            firstCourse.first().triggerAtMs,
+        )
+        assertEquals(
+            ZonedDateTime.of(monday, LocalTime.of(7, 55), zone).toInstant().toEpochMilli(),
+            firstCourse.last().triggerAtMs,
+        )
+        assertEquals(8, plans.size)
+        assertEquals(plans.size, plans.map { it.requestCode }.distinct().size)
+        assertTrue(plans.zipWithNext().all { (a, b) -> a.triggerAtMs <= b.triggerAtMs })
+    }
+
+    @Test
+    fun `lead duration formatter produces readable hour minute combinations`() {
+        assertEquals("5 分钟", ReminderPlanner.formatClassLead(5))
+        assertEquals("1 小时", ReminderPlanner.formatClassLead(60))
+        assertEquals("1 小时 30 分钟", ReminderPlanner.formatClassLead(90))
+        assertEquals("24 小时", ReminderPlanner.formatClassLead(1440))
+    }
+
+    @Test
+    fun `24 hour lead on Sunday plans Monday next week when next week cache is provided`() {
+        val sundayMorning = ZonedDateTime.of(LocalDate.of(2026, 12, 27), LocalTime.of(6, 0), zone)
+        val nextWeek = week.copy(week = 2)
+        val plans = ReminderPlanner.planClassReminders(
+            week = week,
+            periods = periods,
+            leadMinutes = listOf(1440),
+            now = sundayMorning,
+            nextWeek = nextWeek,
+        )
+        val nextMonday = plans.single { it.dateLabel == "12月28日" && it.courseName == "高等数学" }
+        assertEquals(1440, nextMonday.leadMinutes)
+        assertEquals(
+            ZonedDateTime.of(LocalDate.of(2026, 12, 27), LocalTime.of(8, 0), zone).toInstant().toEpochMilli(),
+            nextMonday.triggerAtMs,
+        )
+    }
+
+    @Test
+    fun `collision-prone course ids still receive distinct request codes`() {
+        val collisionWeek = week.copy(
+            days = mapOf(
+                1 to listOf(
+                    XqeCourse(
+                        id = "1-9-100583-5-18",
+                        weekday = 1,
+                        name = "碰撞课程甲",
+                        teacher = "张老师",
+                        room = "A101",
+                        sectionsText = "5-6",
+                        startSection = 5,
+                        endSection = 6,
+                        startTime = "08:00",
+                        endTime = "09:35",
+                        weeksText = "1-16",
+                        teachingClass = "甲班",
+                        courseCode = "C-A",
+                    ),
+                    XqeCourse(
+                        id = "1-6-100881-10-20",
+                        weekday = 1,
+                        name = "碰撞课程乙",
+                        teacher = "李老师",
+                        room = "B202",
+                        sectionsText = "10-11",
+                        startSection = 10,
+                        endSection = 11,
+                        startTime = "08:01",
+                        endTime = "09:36",
+                        weeksText = "1-16",
+                        teachingClass = "乙班",
+                        courseCode = "C-B",
+                    ),
+                ),
+            ),
+        )
+        val now = ZonedDateTime.of(monday, LocalTime.of(6, 0), zone)
+        val plans = ReminderPlanner.planClassReminders(collisionWeek, periods, listOf(5), now)
+        assertEquals(2, plans.size)
+        assertEquals(2, plans.map { it.requestCode }.distinct().size)
+    }
+
+    @Test
+    fun `large multi-slot timetable is never silently truncated below all requested reminders`() {
+        val courses = (1..17).map { index ->
+            XqeCourse(
+                id = "bulk-$index",
+                weekday = 2,
+                name = "课程$index",
+                teacher = "老师",
+                room = "A${100 + index}",
+                sectionsText = "5-6",
+                startSection = 5,
+                endSection = 6,
+                startTime = "23:00",
+                endTime = "23:45",
+                weeksText = "1-16",
+                teachingClass = "测试班",
+                courseCode = "BULK-$index",
+            )
+        }
+        val bulkWeek = week.copy(days = mapOf(2 to courses))
+        val now = ZonedDateTime.of(monday, LocalTime.of(0, 0), zone)
+        val plans = ReminderPlanner.planClassReminders(
+            week = bulkWeek,
+            periods = periods,
+            leadMinutes = listOf(1, 5, 10, 15, 30, 60, 90, 120),
+            now = now,
+        )
+        assertEquals(136, plans.size)
+        assertEquals(136, plans.map { it.requestCode }.distinct().size)
     }
 }

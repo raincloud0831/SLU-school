@@ -95,11 +95,9 @@ fun HairdryerScreen(
     val busy = hairdryer.busy
     val active = order?.isActive == true
     val bleUnsupported = device?.isBle == true
-    val wrongProject = device != null && session != null && !device.belongsToProject(session.projectId)
 
     var selectedModeId by rememberSaveable { mutableStateOf<Int?>(null) }
     var confirmMode by remember { mutableStateOf<WasherMode?>(null) }
-    var showStopDialog by remember { mutableStateOf(false) }
     var showUnbindDialog by remember { mutableStateOf(false) }
     var renameCandidate by remember { mutableStateOf<QzxyDeviceInfo?>(null) }
     var nowMs by remember { mutableLongStateOf(System.currentTimeMillis()) }
@@ -220,9 +218,6 @@ fun HairdryerScreen(
                     if (bleUnsupported) {
                         InfoNote("这台吹风机被标记为蓝牙直连设备。蓝牙直连吹风机暂未验证支持，请使用联网吹风机或趣智校园官方 App。")
                         Spacer(modifier = Modifier.height(10.dp))
-                    } else if (wrongProject) {
-                        InfoNote("该设备属于其他校园项目，请重新扫码该设备以自动切换项目后重试。")
-                        Spacer(modifier = Modifier.height(10.dp))
                     }
 
                     if (!bleUnsupported) {
@@ -252,7 +247,7 @@ fun HairdryerScreen(
                                                 else -> "结束吹风"
                                             },
                                             enabled = busy == null && order.orderNo.isNotBlank(),
-                                            onClick = { showStopDialog = true },
+                                            onClick = { viewModel.stopHairdryer() },
                                             leadingIcon = Icons.Rounded.Air,
                                             containerColor = colors.error,
                                             contentColor = colors.onError,
@@ -435,8 +430,7 @@ fun HairdryerScreen(
                                                     "确认启动 · ${selectedMode.name} · ${formatYuan(selectedMode.priceYuan)}"
                                                 else -> "请先选择吹风套餐"
                                             },
-                                            enabled = busy == null && selectedMode != null &&
-                                                device.belongsToProject(session.projectId),
+                                            enabled = busy == null && selectedMode != null,
                                             onClick = { confirmMode = selectedMode },
                                             leadingIcon = Icons.Rounded.Air,
                                         )
@@ -528,29 +522,6 @@ fun HairdryerScreen(
             },
             dismissButton = {
                 TextButton(onClick = { confirmMode = null }) { Text("取消") }
-            },
-        )
-    }
-
-    if (showStopDialog && order != null) {
-        AlertDialog(
-            onDismissRequest = { showStopDialog = false },
-            title = { Text("结束吹风？") },
-            text = {
-                Text("将向吹风机下发关机结算指令，实际扣费与退款以趣智校园服务端结算结果为准。")
-            },
-            confirmButton = {
-                TextButton(
-                    onClick = {
-                        showStopDialog = false
-                        viewModel.stopHairdryer()
-                    },
-                ) {
-                    Text("确认结束", color = colors.error)
-                }
-            },
-            dismissButton = {
-                TextButton(onClick = { showStopDialog = false }) { Text("取消") }
             },
         )
     }

@@ -17,8 +17,10 @@ import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.platform.LocalContext
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.FileOutputStream
+import java.util.Base64
 import kotlin.math.max
 import kotlin.math.roundToInt
 
@@ -74,6 +76,110 @@ object BackgroundImageStore {
             val file = File(path).canonicalFile
             file.path.startsWith(root.path + File.separator) && file.isFile && file.length() > 0L
         }.getOrDefault(false)
+    }
+
+    /**
+     * Reads a validated private background photo, downsamples to [maxEdge] if needed, and
+     * encodes as JPEG Base64 for optional inclusion in a local config backup file.
+     */
+    suspend fun encodeBackgroundAsBase64(
+        context: Context,
+        path: String?,
+        maxEdge: Int = 1440,
+        quality: Int = 80,
+    ): String? = withContext(Dispatchers.IO) {
+        if (!isUsablePath(context, path)) return@withContext null
+        runCatching {
+            val cleanPath = path ?: return@runCatching null
+            val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+            BitmapFactory.decodeFile(cleanPath, bounds)
+            if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return@runCatching null
+            var sample = 1
+            while (max(bounds.outWidth, bounds.outHeight) / sample > maxEdge) sample *= 2
+            val decoded = BitmapFactory.decodeFile(
+                cleanPath,
+                BitmapFactory.Options().apply {
+                    inSampleSize = sample
+                    inPreferredConfig = Bitmap.Config.ARGB_8888
+                },
+            ) ?: return@runCatching null
+            val scaled = if (max(decoded.width, decoded.height) > maxEdge) {
+                val factor = maxEdge.toFloat() / max(decoded.width, decoded.height)
+                Bitmap.createScaledBitmap(
+                    decoded,
+                    (decoded.width * factor).roundToInt().coerceAtLeast(1),
+                    (decoded.height * factor).roundToInt().coerceAtLeast(1),
+                    true,
+                ).also { if (it !== decoded && !decoded.isRecycled) decoded.recycle() }
+            } else {
+                decoded
+            }
+            val bytes = ByteArrayOutputStream().use { out ->
+                scaled.compress(Bitmap.CompressFormat.JPEG, quality.coerceIn(50, 92), out)
+                out.toByteArray()
+            }
+            if (!scaled.isRecycled) runCatching { scaled.recycle() }
+            if (bytes.isEmpty() || bytes.size > 1_600_000) return@runCatching null
+            Base64.getEncoder().encodeToString(bytes)
+        }.getOrNull()
+    }
+
+    /**
+     * Safely decodes raw image bytes from a config backup into the private `files/backgrounds`
+     * sandbox, rejecting non-image payloads and removing older files for the same slot.
+     */
+    suspend fun importImageBytes(
+        context: Context,
+        rawBytes: ByteArray,
+        slot: String,
+    ): String? = withContext(Dispatchers.IO) {
+        if (rawBytes.isEmpty() || rawBytes.size > 3_000_000) return@withContext null
+        runCatching {
+            val safeSlot = slot.filter { it.isLetterOrDigit() || it == '_' }.ifBlank { SLOT_GLOBAL }
+            val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+            BitmapFactory.decodeByteArray(rawBytes, 0, rawBytes.size, bounds)
+            if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return@runCatching null
+            var sample = 1
+            while (max(bounds.outWidth, bounds.outHeight) / sample > MAX_EDGE) sample *= 2
+            val decoded = BitmapFactory.decodeByteArray(
+                rawBytes,
+                0,
+                rawBytes.size,
+                BitmapFactory.Options().apply {
+                    inSampleSize = sample
+                    inPreferredConfig = Bitmap.Config.ARGB_8888
+                },
+            ) ?: return@runCatching null
+            val scaled = if (max(decoded.width, decoded.height) > MAX_EDGE) {
+                val factor = MAX_EDGE.toFloat() / max(decoded.width, decoded.height)
+                Bitmap.createScaledBitmap(
+                    decoded,
+                    (decoded.width * factor).roundToInt().coerceAtLeast(1),
+                    (decoded.height * factor).roundToInt().coerceAtLeast(1),
+                    true,
+                ).also { if (it !== decoded && !decoded.isRecycled) decoded.recycle() }
+            } else {
+                decoded
+            }
+            val dir = File(context.filesDir, "backgrounds").apply { mkdirs() }
+            val target = File(dir, "${safeSlot}_${System.currentTimeMillis()}.jpg")
+            val saved = FileOutputStream(target).use { out ->
+                scaled.compress(Bitmap.CompressFormat.JPEG, 88, out)
+            }
+            if (!scaled.isRecycled) runCatching { scaled.recycle() }
+            if (!saved) {
+                target.delete()
+                return@runCatching null
+            }
+            dir.listFiles()?.forEach { old ->
+                if (old.name != target.name && old.name.startsWith("${safeSlot}_") &&
+                    old.extension.equals("jpg", ignoreCase = true)
+                ) {
+                    old.delete()
+                }
+            }
+            target.absolutePath
+        }.getOrNull()
     }
 
     /** Decodes (and caches) a stored background; call from a background coroutine or rememberBackgroundBitmap. */

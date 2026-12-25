@@ -15,6 +15,8 @@ import androidx.core.content.ContextCompat
 import com.slu.campus.MainActivity
 import com.slu.campus.R
 import com.slu.campus.domain.formatCentsYuan
+import com.slu.campus.domain.formatMoney
+import com.slu.campus.online.LifeCategory
 
 enum class DeviceKind(
     val key: String,
@@ -26,6 +28,7 @@ enum class DeviceKind(
     WASHER("washer", 7201, 7301, 7601, "洗衣机"),
     HAIRDRYER("hairdryer", 7202, 7302, 7602, "吹风机"),
     SHOWER("shower", 7203, 7303, 7603, "热水器"),
+    DRINKING("drinking", 7204, 7304, 7604, "饮水机"),
 }
 
 /** Local notification channels and posts. All notification failures are swallowed (best effort). */
@@ -35,17 +38,23 @@ object ReminderNotifications {
     const val CHANNEL_DEVICE_LIVE = "slu_device_live_status"
     const val CHANNEL_BALANCE = "slu_balance_reminders"
     const val CHANNEL_LIBRARY = "slu_library_reminders"
+    const val CHANNEL_WATER_FINISHED = "slu_water_finished"
+    const val CHANNEL_KEEP_ALIVE = "slu_keep_alive"
 
     const val EXTRA_NAV_TARGET = "slu_nav_target"
     const val NAV_TIMETABLE = "timetable"
     const val NAV_WASHER = "washer"
     const val NAV_HAIRDRYER = "hairdryer"
     const val NAV_SHOWER = "shower"
+    const val NAV_DRINKING = "drinking"
     const val NAV_LIFE = "life"
     const val NAV_ADD_DEVICE = "add_device"
     const val NAV_YKT = "ykt"
     const val NAV_LIBRARY = "library"
     const val NAV_ALERTS = "alerts"
+    const val NAV_EXAMS = "exams"
+    const val NAV_GRADES = "grades"
+    const val NAV_DORM = "dorm"
 
     fun canScheduleExactAlarms(context: Context): Boolean {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S) return true
@@ -84,13 +93,26 @@ object ReminderNotifications {
                     description = "图书即将到期或已超期时提醒（基于最近一次同步的借阅数据）"
                 },
             )
+            manager.createNotificationChannel(
+                NotificationChannel(CHANNEL_WATER_FINISHED, "用水结束与消费提醒", NotificationManager.IMPORTANCE_HIGH).apply {
+                    description = "洗澡或喝水结束后，提示本次实际消费金额"
+                },
+            )
+            manager.createNotificationChannel(
+                NotificationChannel(CHANNEL_KEEP_ALIVE, "后台提醒服务", NotificationManager.IMPORTANCE_LOW).apply {
+                    description = "保持课前提醒与设备结束提醒在后台可靠送达"
+                    setShowBadge(false)
+                    setSound(null, null)
+                    enableVibration(false)
+                },
+            )
         }
     }
 
     fun showClassReminder(context: Context, requestCode: Int, title: String, text: String): Boolean =
         post(
             context = context,
-            id = 8000 + (requestCode and 0x3fff),
+            id = 8000 + (requestCode and 0x0fffffff),
             channel = CHANNEL_CLASS,
             title = title,
             text = text,
@@ -105,6 +127,7 @@ object ReminderNotifications {
             DeviceKind.WASHER -> NAV_WASHER
             DeviceKind.HAIRDRYER -> NAV_HAIRDRYER
             DeviceKind.SHOWER -> NAV_SHOWER
+            DeviceKind.DRINKING -> NAV_DRINKING
         }
         return post(
             context = context,
@@ -115,6 +138,89 @@ object ReminderNotifications {
             navTarget = navTarget,
             highPriority = true,
         )
+    }
+
+    fun showWaterFinished(
+        context: Context,
+        category: LifeCategory,
+        deviceLabel: String,
+        amountYuan: Double,
+        orderNo: String = "",
+    ): Boolean {
+        val categoryLabel = when (category) {
+            LifeCategory.SHOWER -> "洗澡"
+            LifeCategory.DRINKING -> "喝水"
+            LifeCategory.WASHER -> "洗衣"
+            LifeCategory.HAIR_DRYER -> "吹风"
+        }
+        val navTarget = when (category) {
+            LifeCategory.SHOWER -> NAV_SHOWER
+            LifeCategory.DRINKING -> NAV_DRINKING
+            LifeCategory.WASHER -> NAV_WASHER
+            LifeCategory.HAIR_DRYER -> NAV_HAIRDRYER
+        }
+        val amountText = "¥${formatMoney(amountYuan)}"
+        val where = deviceLabel.trim().ifBlank { "趣智校园设备" }
+        val orderText = orderNo.trim().takeIf { it.isNotBlank() }?.let { " · 订单 $it" }.orEmpty()
+        val notificationId = if (category == LifeCategory.DRINKING) 7351 else 7350
+        return post(
+            context = context,
+            id = notificationId,
+            channel = CHANNEL_WATER_FINISHED,
+            title = "${categoryLabel}已结束 · 本次消费 $amountText",
+            text = "$where 实际扣费 $amountText$orderText，金额以趣智校园账单为准。",
+            navTarget = navTarget,
+            highPriority = true,
+        )
+    }
+
+    /** Used only after automatic-stop amount retries are exhausted; never claims a fake ¥0.00. */
+    fun showWaterAmountPending(
+        context: Context,
+        category: LifeCategory,
+        deviceLabel: String,
+    ): Boolean {
+        val categoryLabel = if (category == LifeCategory.DRINKING) "喝水" else "洗澡"
+        val navTarget = if (category == LifeCategory.DRINKING) NAV_DRINKING else NAV_SHOWER
+        val where = deviceLabel.trim().ifBlank { "趣智校园设备" }
+        return post(
+            context = context,
+            id = if (category == LifeCategory.DRINKING) 7351 else 7350,
+            channel = CHANNEL_WATER_FINISHED,
+            title = "${categoryLabel}已结束 · 金额待同步",
+            text = "$where 的消费记录仍在结算，请打开应用下拉刷新账单查看实际扣费。",
+            navTarget = navTarget,
+            highPriority = true,
+        )
+    }
+
+    /** Persistent low-priority notification required by the foreground keep-alive service. */
+    fun buildKeepAliveNotification(context: Context): android.app.Notification {
+        ensureChannels(context)
+        val launch = Intent(context, MainActivity::class.java).apply {
+            flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP
+            putExtra(EXTRA_NAV_TARGET, NAV_ALERTS)
+        }
+        val pending = PendingIntent.getActivity(
+            context,
+            7090,
+            launch,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+        )
+        return NotificationCompat.Builder(context, CHANNEL_KEEP_ALIVE)
+            .setSmallIcon(R.drawable.ic_stat_slu)
+            .setContentTitle("SLU 校园通后台提醒运行中")
+            .setContentText("正在守护课前、设备结束与用水消费提醒，点击管理后台保活")
+            .setCategory(NotificationCompat.CATEGORY_SERVICE)
+            .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
+            .setOngoing(true)
+            .setSilent(true)
+            .setOnlyAlertOnce(true)
+            .setShowWhen(false)
+            .setPriority(NotificationCompat.PRIORITY_LOW)
+            .setForegroundServiceBehavior(NotificationCompat.FOREGROUND_SERVICE_IMMEDIATE)
+            .setContentIntent(pending)
+            .build()
     }
 
     fun showLowBalance(context: Context, walletCents: Long, thresholdYuan: Int): Boolean =

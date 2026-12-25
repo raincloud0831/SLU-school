@@ -121,7 +121,6 @@ fun LifeDeviceScreen(
     val mine = usage as? LifeUsageState.Mine
 
     var showStartDialog by remember { mutableStateOf(false) }
-    var showStopDialog by remember { mutableStateOf(false) }
     var showUnbindDialog by remember { mutableStateOf(false) }
     var renameCandidate by remember { mutableStateOf<QzxyDeviceInfo?>(null) }
     var nowMs by remember { mutableLongStateOf(System.currentTimeMillis()) }
@@ -284,9 +283,6 @@ fun LifeDeviceScreen(
                     if (bleUnsupported) {
                         InfoNote("该设备被标记为蓝牙设备，当前仅支持蓝牙直连洗澡热水器；请在趣智校园官方 App 中操作。")
                         Spacer(modifier = Modifier.height(10.dp))
-                    } else if (!device.belongsToProject(session.projectId)) {
-                        InfoNote("该设备属于其他校园项目，请重新扫码该设备以自动切换项目后重试。")
-                        Spacer(modifier = Modifier.height(10.dp))
                     } else if (useBle) {
                         InfoNote("当前使用蓝牙直连：请保持手机蓝牙开启并靠近设备。开阀与关阀由手机连接设备完成，费率包和结算数据由趣智校园服务端下发。")
                         Spacer(modifier = Modifier.height(10.dp))
@@ -432,8 +428,7 @@ fun LifeDeviceScreen(
                                     is LifeUsageState.Idle -> {
                                         PrimaryActionButton(
                                             text = if (busyStart) "正在开阀并确认…" else lifeCategoryActionLabel(category),
-                                            enabled = !controlBusy && !loadingUsage && !bleBusy && !bleUnsupported &&
-                                                device.belongsToProject(session.projectId),
+                                            enabled = !controlBusy && !loadingUsage && !bleBusy && !bleUnsupported,
                                             onClick = { showStartDialog = true },
                                             leadingIcon = lifeCategoryIcon(category),
                                         )
@@ -453,7 +448,7 @@ fun LifeDeviceScreen(
                                         PrimaryActionButton(
                                             text = if (busyStop) "正在关阀并确认…" else "结束${category.label}",
                                             enabled = !controlBusy,
-                                            onClick = { showStopDialog = true },
+                                            onClick = { viewModel.stopLifeWater(category) },
                                             containerColor = colors.error,
                                             contentColor = colors.onError,
                                         )
@@ -533,34 +528,6 @@ fun LifeDeviceScreen(
             },
             dismissButton = {
                 TextButton(onClick = { showStartDialog = false }) { Text("取消") }
-            },
-        )
-    }
-    if (showStopDialog && device != null) {
-        AlertDialog(
-            onDismissRequest = { showStopDialog = false },
-            title = { Text("结束${category.label}？") },
-            text = {
-                Text(
-                    if (useBle) {
-                        "将通过蓝牙关闭设备，并采集消费数据上传趣智校园结算；请保持手机靠近设备，结算结果以服务端为准。"
-                    } else {
-                        "关阀后将按实际用量结算，结算结果可能需要几秒钟同步。"
-                    },
-                )
-            },
-            confirmButton = {
-                TextButton(
-                    onClick = {
-                        showStopDialog = false
-                        viewModel.stopLifeWater(category)
-                    },
-                ) {
-                    Text(text = "确认结束", color = colors.error)
-                }
-            },
-            dismissButton = {
-                TextButton(onClick = { showStopDialog = false }) { Text("取消") }
             },
         )
     }

@@ -89,6 +89,8 @@ fun LifeScreen(
     val colors = MaterialTheme.colorScheme
     val qzxy = state.qzxy
     val syncing = "sync" in qzxy.loading
+    val refreshing = (qzxy.isLoggedIn && (syncing || "project_wallets" in qzxy.loading)) ||
+        (state.ykt.isLoggedIn && "balance" in state.ykt.loading)
     val scanQr = rememberQzxyScanAction(viewModel)
     var unbindCandidate by remember { mutableStateOf<QzxyDeviceInfo?>(null) }
     var renameCandidate by remember { mutableStateOf<QzxyDeviceInfo?>(null) }
@@ -111,13 +113,15 @@ fun LifeScreen(
         }
     }
 
+    LaunchedEffect(qzxy.isLoggedIn, qzxy.devices.map { it.snCode }) {
+        if (qzxy.isLoggedIn && qzxy.devices.isNotEmpty()) {
+            viewModel.refreshBoundDeviceStatuses()
+        }
+    }
+
     PullToRefreshBox(
-        isRefreshing = (qzxy.isLoggedIn && (syncing || "project_wallets" in qzxy.loading)) ||
-            (!qzxy.isLoggedIn && state.ykt.isLoggedIn && "balance" in state.ykt.loading),
-        onRefresh = {
-            if (qzxy.isLoggedIn) viewModel.refreshQzxy()
-            if (state.ykt.isLoggedIn) viewModel.refreshYktBalance(announce = false)
-        },
+        isRefreshing = refreshing,
+        onRefresh = viewModel::refreshLifeOverview,
         modifier = Modifier.fillMaxSize(),
     ) {
         LazyColumn(
@@ -164,24 +168,26 @@ fun LifeScreen(
                                 )
                             }
                         }
-                        Spacer(modifier = Modifier.width(8.dp))
+                    }
+                    if (qzxy.isLoggedIn || state.ykt.isLoggedIn) {
+                        if (qzxy.isLoggedIn) Spacer(modifier = Modifier.width(8.dp))
                         val refreshInteraction = remember { MutableInteractionSource() }
                         Surface(
-                            onClick = { if (!syncing) viewModel.refreshQzxy() },
-                            enabled = !syncing,
-                            modifier = Modifier.size(40.dp).pressScale(refreshInteraction, enabled = !syncing, pressedScale = 0.94f),
+                            onClick = viewModel::refreshLifeOverview,
+                            enabled = !refreshing,
+                            modifier = Modifier.size(40.dp).pressScale(refreshInteraction, enabled = !refreshing, pressedScale = 0.94f),
                             shape = CircleShape,
                             color = colors.surface,
                             border = BorderStroke(1.dp, colors.outlineVariant.copy(alpha = 0.78f)),
                             interactionSource = refreshInteraction,
                         ) {
                             Box(contentAlignment = Alignment.Center) {
-                                if (syncing) {
+                                if (refreshing) {
                                     CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp)
                                 } else {
                                     Icon(
                                         imageVector = Icons.Rounded.Refresh,
-                                        contentDescription = "刷新趣智校园数据",
+                                        contentDescription = "刷新校园生活数据（趣智校园与一卡通）",
                                         tint = colors.onSurface,
                                         modifier = Modifier.size(20.dp),
                                     )
@@ -941,37 +947,47 @@ private fun LifeServiceCard(
 
 @Composable
 private fun lifeBadge(qzxy: QzxyUiState, category: LifeCategory): Pair<String, Pair<Color, Color>>? {
-    val text: String
-    if (category == LifeCategory.WASHER) {
-        val own = qzxy.washer.ownStatus
-        val lastOrder = qzxy.washer.lastOrder
-        when {
-            own?.isRunning == true -> text = "运行中"
-            own?.looksActive != true && lastOrder?.isRunning == true -> text = "他人使用中"
-            qzxy.washer.busy == "refresh" -> text = "刷新中"
-            else -> return null
-        }
-    } else if (category == LifeCategory.HAIR_DRYER) {
-        when {
-            qzxy.hairdryer.order?.isActive == true -> text = "使用中"
-            qzxy.hairdryer.busy == "refresh" -> text = "刷新中"
-            else -> return null
-        }
-    } else {
-        val usage = qzxy.usage[category]
-        when (usage) {
-            is LifeUsageState.Mine -> text = "使用中"
-            is LifeUsageState.Occupied -> text = "他人使用中"
-            LifeUsageState.Idle -> text = "空闲"
-            else -> return null
-        }
-    }
+    val text = lifeDeviceActivityLabel(qzxy, category) ?: return null
     return text to when (text) {
         "使用中", "运行中" -> MaterialTheme.colorScheme.primaryContainer to MaterialTheme.colorScheme.onPrimaryContainer
         "空闲" -> MaterialTheme.colorScheme.tertiaryContainer to MaterialTheme.colorScheme.onTertiaryContainer
         "他人使用中" -> MaterialTheme.colorScheme.secondaryContainer to MaterialTheme.colorScheme.onSecondaryContainer
         else -> MaterialTheme.colorScheme.surfaceVariant to MaterialTheme.colorScheme.onSurfaceVariant
     }
+}
+
+/**
+ * Shared activity label for the Life service card and bound-device rows. Mirrors what the detail
+ * screen knows after a successful refresh, so "空闲" does not disappear when returning to Life.
+ */
+internal fun lifeDeviceActivityLabel(qzxy: QzxyUiState, category: LifeCategory): String? {
+    val text: String = if (category == LifeCategory.WASHER) {
+        val own = qzxy.washer.ownStatus
+        val lastOrder = qzxy.washer.lastOrder
+        when {
+            own?.isRunning == true -> "运行中"
+            own?.looksActive != true && lastOrder?.isRunning == true -> "他人使用中"
+            qzxy.washer.busy == "refresh" -> "刷新中"
+            qzxy.washer.refreshedAtMs != null -> "空闲"
+            else -> return null
+        }
+    } else if (category == LifeCategory.HAIR_DRYER) {
+        when {
+            qzxy.hairdryer.order?.isActive == true -> "使用中"
+            qzxy.hairdryer.busy == "refresh" -> "刷新中"
+            !qzxy.hairdryer.occupiedMessage.isNullOrBlank() -> "他人使用中"
+            qzxy.hairdryer.refreshedAtMs != null -> "空闲"
+            else -> return null
+        }
+    } else {
+        when (qzxy.usage[category]) {
+            is LifeUsageState.Mine -> "使用中"
+            is LifeUsageState.Occupied -> "他人使用中"
+            LifeUsageState.Idle -> "空闲"
+            else -> return null
+        }
+    }
+    return text
 }
 
 @Composable
@@ -989,6 +1005,7 @@ private fun BoundDeviceRow(
     val label = qzxy.deviceLabel(device)
     val hasAlias = label != device.displayName
     val pinned = mac in qzxy.pinnedDeviceMacs
+    val activity = category?.let { lifeDeviceActivityLabel(qzxy, it) }
     CampusCard(onClick = onOpen, modifier = modifier) {
         Row(
             modifier = Modifier.fillMaxWidth().padding(start = 14.dp, end = 6.dp, top = 10.dp, bottom = 10.dp),
@@ -1014,6 +1031,7 @@ private fun BoundDeviceRow(
                     text = buildString {
                         if (hasAlias) append("原名 ${device.displayName} · ")
                         append("${category?.label ?: "设备"} · ${device.typeLabel} · ${if (device.isOnline) "在线" else "离线"}")
+                        if (activity != null) append(" · $activity")
                         if (pinned) append(" · 已置顶")
                     },
                     style = MaterialTheme.typography.bodySmall,

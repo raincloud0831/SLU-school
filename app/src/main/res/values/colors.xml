@@ -11,4 +11,8 @@
     <color name="widget_text_primary">#111827</color>
     <color name="widget_text_secondary">#58647A</color>
     <color name="widget_pill_bg">#EDF2FC</color>
+    <color name="widget_warning">#C84E10</color>
+    <color name="widget_warning_bg">#FFF1E6</color>
+    <color name="widget_success">#0B836A</color>
+    <color name="widget_success_bg">#E6F7F2</color>
 </resources>

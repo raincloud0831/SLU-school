@@ -4,6 +4,7 @@ import android.app.Application
 import android.content.Context
 import androidx.test.core.app.ApplicationProvider
 import com.slu.campus.data.ReminderSettings
+import com.slu.campus.data.ClassReminderMode
 import com.slu.campus.online.CachedXqeTimetable
 import com.slu.campus.online.LibraryLoan
 import com.slu.campus.online.OfflineCacheStore
@@ -30,6 +31,7 @@ import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import java.time.LocalDate
 import java.time.LocalTime
+import java.time.ZonedDateTime
 
 @RunWith(RobolectricTestRunner::class)
 class OfflineCacheAndWidgetTest {
@@ -188,6 +190,45 @@ class OfflineCacheAndWidgetTest {
 
         ReminderScheduler.clearFiredDevicePlan(app, DeviceKind.WASHER.key)
         assertNull(ReminderScheduler.loadScheduleSnapshot(app, nowMs = now).activeDeviceSummary)
+    }
+
+    @Test
+    fun `multi-slot class reminders persist every offset instead of overwriting one alarm`() {
+        val tomorrow = LocalDate.now().plusDays(1)
+        val firstMonday = tomorrow.minusDays((tomorrow.dayOfWeek.value - 1).toLong())
+        val week = XqeWeek(
+            termCode = "2026-1",
+            week = 1,
+            firstMonday = firstMonday,
+            maxWeek = 20,
+            days = mapOf(
+                tomorrow.dayOfWeek.value to listOf(
+                    XqeCourse(
+                        id = "multi-1",
+                        weekday = tomorrow.dayOfWeek.value,
+                        name = "多次提醒测试课",
+                        teacher = "老师",
+                        room = "A101",
+                        sectionsText = "1-2",
+                        startSection = 1,
+                        endSection = 2,
+                        startTime = "23:59",
+                        endTime = "23:59",
+                        weeksText = "1-16",
+                        teachingClass = "测试班",
+                        courseCode = "TEST-1",
+                    ),
+                ),
+            ),
+        )
+        val settings = ReminderSettings(
+            classReminderEnabled = true,
+            classReminderMode = ClassReminderMode.MULTIPLE,
+            classReminderOffsetsMinutes = listOf(60, 10),
+        )
+        ReminderScheduler.applyClassReminders(app, settings, week, emptyMap())
+        val snapshot = ReminderScheduler.loadScheduleSnapshot(app)
+        assertEquals(2, snapshot.upcomingClassCount)
     }
 
     @Test

@@ -40,7 +40,7 @@ online
   BleClient(接口) ← AndroidBleClient / BleScanner
   XiqueerApi (XqeRemote)        XiqueerCrypto
   YktApi (YktRemote)            YktProtocol（余额/通道/金额/支付校验/账单解析）
-  widget/                       ReminderScheduler / Receivers / Notifications（仅本地提醒）
+  widget/                       ReminderScheduler / Receivers / Notifications / CampusKeepAliveService（本地提醒、保活与后台结算通知）
   OnlineStore ──▶ CredentialVault (Android Keystore AES-GCM)
   Http (OkHttp)  JsonExt  各协议数据模型与纯解析函数
                        │
@@ -53,7 +53,7 @@ online
 
 设计要点：
 
-1. **UI 不直接发网络请求**：所有异步操作由 `CampusViewModel` 发起并写回单一 `CampusUiState`。
+1. **UI 不直接发网络请求**：交互式异步操作由 `CampusViewModel` 发起并写回单一 `CampusUiState`；闹钟唤醒后的自动用水结算查询统一走 `QzxyBackgroundSettlements` 注入式网关，复用同一 `QzxyRemote` 与加密会话，不直接构造网络客户端，也不写 UI 状态。
 2. **远端接口可替换**：`QzxyRemote` 与 `XqeRemote` 是接口，ViewModel 测试用假实现注入，无需网络。
 3. **协议解析与界面解耦**：`QzxyModels.kt`、`XiqueerModels.kt` 中提供纯解析函数（如 `parseQzxyDevice`、`parseXqeWeek`、`parseSections`、`parseXqePeriods`）。
 4. **写操作先确认再复核**：`QzxyController` 封装“下发指令 → 轮询确认 → 状态复核 → 结算核对”，不把 HTTP 200 当作成功。
@@ -146,14 +146,15 @@ Idle 下点击开始（二次确认）
   ├─ 若仍无结果：fallback 到 queryUsing，只有 isOwner=true 且有 orderNo 才接受
   └─ 仍无法确认 → 报错并保留 Idle，不自动重复开阀
 
-Mine 下点击结束（二次确认）
+Mine 下点击结束（立即执行，无二次确认弹窗）
   ├─ POST closeOrder（307/“已在”视为受理）
   ├─ 最多 9 次 queryUsing（1000ms 间隔）：
   │     only 当无订单或订单号已变化 → closedConfirmed=true
   │     网络错误不改变原状态，继续下一轮
   ├─ closedConfirmed=false → 保留 Mine 并提示刷新/重试，不显示“已结束”
-  └─ closedConfirmed=true → 最多 6 次查 consumeOrder/result/query
-        consumeMoney(厘)/1000 → 元，提示本次消费；随后后台刷新余额与账单
+  └─ closedConfirmed=true → QzxySettlement 轮询 consumeOrder/result/query（缺失 consumeMoney 不当作 ¥0.00）
+        consumeMoney(厘)/1000 且 amountConfirmed=true → 元，发「洗澡/喝水已结束 · 本次消费 ¥x.xx」系统通知，并提示本次消费；随后后台刷新余额与账单
+        结算延迟 → 应用内最多约 50 秒补查；自动关停经 `QzxyBackgroundSettlements` 查询并每 12 秒重试，约 8 次仍无结果才发「金额待同步」通知
 ```
 
 界面上的用时倒计时以本 App 开阀成功时间为起点；从其他入口开启的订单不伪造用时。自动关停倒计时仅当服务端返回 `autoDisConTime` 时显示，否则显示“以设备为准”。
@@ -282,7 +283,7 @@ stop(需用户二次确认)
 | 2 | 支付宝 | `POST /settlement/alipay/recharge/balance` | `data` 为 orderInfo，校验含 `sign=` 且非 http，交给 `PayTask.payV2` |
 | 26 | 聚合收银台 | `POST /settlement/juhe/recharge/balance` | 取 `cashierUrl` 等 URL，打开系统浏览器 |
 
-通道顺序固定为校园卡 → 支付宝 → 聚合，学校没有开通校园卡时默认选择下一个可用通道。页面只渲染 `/settlement/recharge/pay/mode` 实际返回的渠道：**洗衣饮水吹风项目只有支付宝（`payWay=2`）**，因此只显示支付宝；洗浴等其他项目按各自服务端返回显示。页面标题「钱包充值」、确认弹窗「确认钱包充值」，充值对象为当前项目钱包（到账后刷新钱包余额，以服务端为准）；不再以校园一卡通为充值对象。页面不提供自定义金额输入，也不添加任何未抓包的「从一卡通充值」方式。
+通道顺序固定为校园卡 → 支付宝 → 聚合，学校没有开通校园卡时默认选择下一个可用通道。页面只渲染 `/settlement/recharge/pay/mode` 实际返回的渠道：**洗衣饮水吹风项目只有支付宝（`payWay=2`）**，因此只显示支付宝；洗浴等其他项目按各自服务端返回显示。页面标题「钱包充值」、确认弹窗「确认钱包充值」，充值对象为 `QzxyRechargeUiState.targetProjectId` 指定的项目（`rechargeProject(project)` 打开时设置，`openCampusCard` 默认当前活动项目）；`loadRechargeOptions/submitRecharge` 通过 `sessionForProject(targetProjectId)` 使用目标项目的独立会话，不切换活动钱包项目、不弹「已切换到项目」，到账后刷新目标项目钱包 summary。不再以校园一卡通为充值对象。页面不提供自定义金额输入，也不添加任何未抓包的「从一卡通充值」方式。
 
 **套餐与金额**：`GET /settlement/recharge/package/list` 返回 `typeId, amount, givenMoney`；金额做 `0.01..10000`、最多两位小数规范化（`10.0 → 10`），不合法套餐丢弃。
 
@@ -305,7 +306,7 @@ signature = md5_hex(raw)
 **界面口径（2.4.3 起）**：
 
 - 「生活」页顶部渐变卡片 `ProjectBalancesCard` 左右两栏分别显示「洗衣饮水」与「洗浴」两个项目钱包的总余额与基本/赠送分项，每栏下方有「充值」按钮调用 `rechargeProject(project)`；首页余额条也并排显示这两个金额；**不显示项目切换行或项目选择面板，也不显示校园一卡通入口**。
-- `CampusCardScreen` 仅作为**项目钱包充值**页（标题「钱包充值」），显示当前项目钱包余额、服务端下发的渠道与套餐、确认弹窗「确认钱包充值」，不再展示一卡通余额或调用 `refreshCampusCardIfNeeded()`；`CampusCardEntry` 不在任何界面使用；`rechargeProject` 在 `ProjectBalancesCard` 的充值按钮中可达（必要时先切到目标项目再打开充值页）。
+- `CampusCardScreen` 仅作为**项目钱包充值**页（标题「钱包充值」），显示所选充值项目的钱包余额（`projectWallets[targetProjectId]`）、服务端下发的渠道与套餐、确认弹窗「确认钱包充值」，不再展示一卡通余额或调用 `refreshCampusCardIfNeeded()`；`CampusCardEntry` 不在任何界面使用；`rechargeProject` 在 `ProjectBalancesCard` 的充值按钮中可达，现在只设置充值目标并打开页面，绝不调用 `switchProject`。
 
 ### 3.9 多项目（同一账号的独立服务项目）
 
@@ -318,7 +319,7 @@ signature = md5_hex(raw)
 5. **持久化隔离**：`StoredOnlineState` 保存 `qzxyProjects`、`projectDevices`、`projectSelectedDevices`、`projectBleSessions`（都以 `projectId` 为 key），并保留 old `devices/selectedDevices/bleSessions` 字段用于从旧版本迁移。退出登录/清除会话同时清理这些映射；切换不同账号会重新开始。
 6. **扫码入口与竖屏**：已登录时首页右上角（头像左侧）与「生活」页右上角（刷新按钮左侧）直接提供扫码图标，复用 `rememberQzxyScanAction`，无需进入二级「添加设备」页；`ScanOptions.setCaptureActivity(PortraitCaptureActivity::class.java)`，`PortraitCaptureActivity` 在 `AndroidManifest.xml` 中声明 `android:screenOrientation="portrait"`（`clearTaskOnLaunch/stateNotNeeded`、`@style/zxing_CaptureTheme`），因此覆盖 ZXing 库默认的 `sensorLandscape`，`CaptureManager.lockOrientation()` 也会锁定竖屏；扫码结果仍走同一 `submitDeviceCode`（按当前项目校验 `belongsToProject` 与设备类型）。
 7. **UI 展示**：`ProjectBalancesCard` 沿用原渐变余额卡样式，`orderProjectsForBalance` 将洗衣饮水吹风项目排左、洗浴项目排右，`ProjectBalanceColumn` 显示项目短名（洗衣饮水吹风/洗浴）、总余额、基本/赠送分项、同步/错误状态与「充值」按钮（回调 `rechargeProject(project)`）；无项目行点击或切换控件。`HomeScreen` 余额条同样并排显示两个项目金额；`ProjectWalletsCard`、`WalletCard`、`CampusCardEntry` 为未使用旧代码（不参与可达界面）。顶部刷新按钮触发 `refreshQzxy()`（同步当前项目 + `loadProjectWalletSummaries(force=true)`）。
-8. **设备跨项目绑定**：界面无手动切换后，`submitDeviceCode` 在以下两种情况下静默切换项目上下文：① `/device/info/mac` 返回的设备 `projectId` 与当前会话不一致；② 设备没有 `projectId`（常见），则按 `preferredProjectForCategory` 匹配当前账号 `projects` 的名称/描述（洗衣机→洗衣/洗烘；吹风机→吹风/洗衣；饮水→饮水/直饮/开水/洗衣；洗浴→洗浴/洗澡/热水/淋浴）。若当前没有 `Mine` 用水订单、BLE 活跃会话、洗衣机运行/忙碌或吹风机活跃订单，则保存当前项目数据、断开 BLE、调用 `qzxyRemote.switchProject(activeSession, targetProjectId)` 并采用新会话/设备列表/钱包 summary，再照常绑定并把设备保存到该项目；随后静默 `syncQzxyData` 与 `loadProjectWalletSummaries`。有活跃订单或未匹配项目时拒绝并保持旧项目；无法识别的其他项目仍提示“其他校园项目”。
+8. **设备跨项目共存与控制（本次修复）**：`QzxyUiState.devices` 不再只保存活动钱包项目，而是汇总所有项目已绑定设备；设备对象必须带明确 `projectId`（旧持久化数据在启动时按所属 map 补齐），`OnlineStore.projectDevices` 继续按项目分桶，`CampusViewModel.persistOnline` 从聚合 state 反向重建 `devicesByProject/selectedByProject/bleSessionsByProject`。`submitDeviceCode` 查询设备后根据设备 `projectId` 或 `preferredProjectForCategory` 确定归属项目，并通过 `sessionForProject(targetProjectId)` 获取/缓存该项目会话，只把设备并入聚合列表与全局分类选中，不修改 `state.qzxy.session`（活动钱包项目）。所有洗澡/饮水/洗衣/吹风操作在协程内用 `deviceProjectId(device)` 解析对应项目会话；`isCurrentSession` 改为同账号任意项目会话有效，登出/重新登录仍由 `authGeneration` 失效。解绑/切换分类设备/持久化重启均保留其他项目设备；不再显示“该设备属于其他校园项目，请重新扫码切换项目”或据此禁用按钮。
 9. **跨项目账单汇总（2.7.0/2.7.1）**：`QzxyUiState` 新增 `projectBills: List<QzxyProjectBill(projectId, projectName, bill)>`、`projectBillProjectsLoaded: Set<projectId>`、`projectBillErrors: Map<projectId,String>`。`loadAllProjectBills(force)` 对每个可访问项目复用 `projectSessions` 缓存的项目上下文（缺失时用 `/user/info` 切换获得并缓存，不改变当前活动项目），分别调用 `loadRecentBills(context)` 拉取近三个月账单并写入 `projectBills`，按消费时间降序；`syncQzxyData` 拉到当前项目账单后也会合并入 `projectBills` 并标记该 projectId 已加载。项目切换/充值/扫码设备导致活动项目变化时只清空 `bills/billsLoaded`（当前项目明细），**保留 `projectBills`**，随后同步当前项目会更新其中该项目部分。**`HomeScreen` 主页「最近账单」、`LifeScreen`「最近账单」与 `BillsScreen`「全部账单」**都优先展示 `projectBills`（空时回退 `bills` 当前项目）并通过 `BillRow(projectName=...)` 标注项目名；主页最近账单也补上了 `LaunchedEffect` 触发 `loadAllProjectBills()`。点击任意 `BillRow` 调用 `openDetail(DetailRoute.BillDetail(bill, projectName))`，由 `BillDetailScreen` 显示消费金额、所属项目、消费类型、设备类型、设备/地点、交易时间、消费说明、订单号与账单编号；`BillRow` 新增可选 `onClick` 与 `projectName` 参数。顶部合计/笔数/月份分组均基于合并结果；`refreshQzxy()` / 登录后项目列表加载完成都会触发 `loadAllProjectBills`。这样即使当前设备上下文在洗浴/洗衣之间切换，设备/充值入口不会让其他项目的账单消失。
 
 ### 3.10 联网吹风机（云端）
@@ -326,7 +327,7 @@ signature = md5_hex(raw)
 吹风机协议依据公开实测资料（淋雨项目文档 4.12，在湖北大学联网扫码型吹风机验证；不同学校机型可能有差异），本应用仅实现**云端联网吹风机**，不实现蓝牙直连吹风机/独立烘干机：
 
 1. **识别与绑定**：二维码实测格式 `KLCXKJ-Water,W,<12位MAC>`；`QzxyDeviceInfo.isHairDryer = bigTypeId == 7 || deviceName contains 吹风/烘手`，`category = LifeCategory.HAIR_DRYER`；实测 `communicationTypeId=5`、`smallTypeId` 以设备详情为准。`submitDeviceCode` 仍用 `/device/info/mac` 查询，绑定后进入 `DetailRoute.HairDryer`；`isBle == true` 的吹风机会在绑定/操作前被拒绝并提示。`selectedDevices` 的 key 为 `HAIR_DRYER`，按项目隔离持久化。
-2. **套餐读取**：`QzxyApi.hairdryerModes(session, device)` 调 `GET /device/mode/list?smallTypeId=<device.smallTypeId>&deviceId=<device.deviceId>`（`deviceId>0` 时传），解析 `modeId`（不要用列表项的 `id`）、`modeName`、`modeMoneyYuan`（缺失时 `modeMoney/1000`）、`modeTimeQuantity` 秒或 `modeTimeMinute*60`；过滤 `isMain && modeId>0`。`CampusViewModel.loadHairdryerModes(force)` 写入 `hairdryer.modes` 与 `modesDeviceKey`。
+2. **套餐读取**：`QzxyApi.hairdryerModes(session, device)` 调 `GET /device/mode/list?smallTypeId=<device.smallTypeId>&deviceId=<device.deviceId>`（`deviceId>0` 时传），解析 `modeId`（不要用列表项的 `id`）、`modeName`、`modeMoneyYuan`（缺失时 `modeMoney/1000`）、`modeTimeQuantity` 秒或 `modeTimeMinute*60`；过滤 `isMain && modeId>0`。`CampusViewModel.loadHairdryerModes(force)` 写入 `hairdryer.modes` 与 `modesDeviceKey`。进入洗衣机/吹风页会同时请求刷新设备状态与套餐；由于两者共用 `washer.busy/hairdryer.busy`，控制器在 busy=`refresh` 时把套餐请求记为待办，`finishWasherBusy/finishHairdryerBusy` 释放 busy 后自动加载套餐，扫码绑定后无需再手动点“刷新套餐”。
 3. **启动**：`startHairdryer(mode)` 调 `QzxyController.startHairdryerAndConfirm` → `POST /order/tcpDevice/downRate/modeOrder`（表单 `snCode`、`xfModel=mode.modeId`、`isHaier`）；写接口成功可能 `data:null`，不能据此确认启动；随后轮询 `queryDownRateResult(snCode)`（`xfModel=0`）直到返回 `orderNo`（成功样本 `state=1,result=0`，可含 `xfModelName`/`deviceSnCode`），核对设备后构造 `HairdryerOrder(orderNo,modeName,modeId,modeTimeSeconds,priceYuan,preDeductMoneyRaw,startedAtMs,confirmed)` 写入 `hairdryer.order`；超时未确认时仍保留推测订单但 `confirmed=false` 并提示刷新，不重复下单。活跃订单阻止切换项目/解绑。
 4. **刷新与结束**：`QzxyController.refreshHairdryer` 先 `queryDownRateResult`，无结果时才尝试 `queryUsing`（文档说明吹风机 `query/rateOrder/using` 可返回 `data:null`，不能据此判断已停）；若有 `orderNo`，再调用 `consumeResult(sn,orderNo)`：非空表示已结算 → `order=null`；为空则仍活跃，保留本地已知订单（即使服务端 using 为空）并更新时间。`stopHairdryer` 调 `closeOrder(sn, orderNo)` 后轮询 `consumeResult` 直到非空才确认关闭/结算并清空订单、刷新余额；未确认时提示稍后刷新且不重试关停/下单。
 5. **UI**：`HairdryerScreen`（`DetailRoute.HairDryer`）：设备切换 pills + 添加设备；Hero 卡显示设备名/在线/设备码；空闲态列套餐（名称、时长、价格）供选择，确认弹窗核对套餐/价格/时长后只提交一次；运行态显示模式、预计剩余（本地 `startedAtMs` 或刷新时刻起算）、套餐价格、订单号，按钮「结束吹风」「刷新吹风机状态」；底部说明 modeOrder/downRateResult/consumeResult 语义及蓝牙吹风机/独立烘干机不支持。Life/Home 服务卡片新增「吹风」（`LifeCategory.HAIR_DRYER`，`Icons.Rounded.Air`，Accent.ORANGE），首页四张服务卡改为 2×2 网格。
@@ -393,21 +394,22 @@ signature = md5_hex(raw)
 
 **纯逻辑（`data/ReminderSettings.kt`）**
 
-- `ReminderSettings(classReminderEnabled=false, classLeadMinutes=10, deviceReminderEnabled=true, lowBalanceReminderEnabled=false, lowBalanceThresholdYuan=20)`，`ReminderPlanner.normalize` 把提前分钟限制在 10/15/30、阈值限制在 10/20/50；偏好通过 `OnlineStore.loadReminderSettings/saveReminderSettings` 存 `slu_online_prefs`（无凭据）。
-- `ReminderPlanner.planClassReminders(week, periodTimes, lead, now)`：只处理已加载的 `XqeWeek`；对每个 `week.days` 的课程用 `dateForXqeWeekday(firstMonday, week.week, weekday)` 得到日期，开始时间优先 `course.startTime` 否则 `periodTimes[startSection/endSection]`；`trigger = startAt - lead`，仅保留 `trigger > now && trigger <= now+7天` 的课程，按时间排序最多 64 条，生成稳定 `requestCode`、`courseName/room/startTime/endTime/lead/dateLabel`。`todayCourseLines(week, periodTimes, today, maxLines)` 供小组件使用，格式 `"HH:mm 课程名 · 教室"`。
+- `ReminderSettings` 增加 `classReminderMode(SINGLE/MULTIPLE)`、`classReminderOffsetsMinutes` 与 `backgroundKeepAliveEnabled`。单次和多次槽位都允许 1–1440 分钟任意整数；`normalizeClassLeadOffsets` 统一做范围校验、去重、升序、最多 8 槽；阈值仍限制在 10/20/50。偏好通过 `OnlineStore` 存 `slu_online_prefs`，并随配置备份导出/导入（旧备份按单次口径迁移）。
+- `ReminderPlanner.planClassReminders(week, periodTimes, leadMinutes, now, nextWeek)`：遍历当前周及可用的下一周缓存，支持周日提前 24 小时提醒周一早课；每个 (课程, 槽位) 生成计划，`requestCode` 由稳定哈希加碰撞探测分配唯一值，不截断计划列表（不再存在 64/128 条静默丢失）。
 
 **调度与通知（`widget/ReminderScheduler.kt`、`ReminderNotifications.kt`、`ReminderReceivers.kt`）**
 
-- 三个通知 channel：`slu_class_reminders`（HIGH）、`slu_device_reminders`（DEFAULT）、`slu_balance_reminders`（DEFAULT）；`ReminderNotifications` 统一 `NotificationCompat.Builder`（small icon `ic_stat_slu`，点击打开 `MainActivity`，`areNotificationsEnabled()` 为 false 时不发），异常全部 runCatching 不崩溃。
-- 上课提醒：`applyClassReminders` 先取消上一批已保存 requestCode 的 `PendingIntent`，再对 `planClassReminders` 的每条用 `AlarmManager` 安排 `RTC_WAKEUP`：`Build>=S && canScheduleExactAlarms()` 时 `setExactAndAllowWhileIdle`，否则 `setAndAllowWhileIdle`（未声明 `SCHEDULE_EXACT_ALARM` 特殊权限）；计划 JSON（含 requestCode/时间/课程/教室/节次/提前量）写入 `slu_reminder_prefs`。`ClassReminderReceiver` 收到后显示「N 分钟后上课：课程名」+ 日期/时间/教室。`BootCompletedReceiver`（BOOT_COMPLETED / MY_PACKAGE_REPLACED）读取计划 JSON 重新安排未来闹钟。
-- 设备结束提醒：`scheduleDeviceReminder(context, settings, kind, endAtMs, modeName)` 对 `DeviceKind.WASHER(7201)/HAIRDRYER(7202)` 安排一次闹钟（`max(endAt,now+1.5s)`；关闭开关时 `cancelDeviceReminder`）；`DeviceReminderReceiver` 发「洗衣机/吹风机预计已结束」并提示打开 App 查状态与扣费。ViewModel `syncDeviceReminders()` 从 `washer.ownStatus`（`refreshedAtMs+remainingSeconds`）和 `hairdryer.order`（`startedAtMs+modeTimeSeconds`）计算并调度；`finishWasherBusy`/`finishHairdryerBusy`、`expireQzxySession`/`logoutQzxy`、`updateReminderSettings` 与 `CampusApp` 的 LaunchedEffect 会触发同步/取消。
+- 通知 channel：上课、设备结束、消费金额、余额、图书、设备实时倒计时与后台保活服务；`ReminderNotifications` 统一构建通知，点击打开 `MainActivity` 对应路由，异常全部 runCatching 不崩溃。
+- 上课提醒：`applyClassReminders` 取消上一批已保存 requestCode 后安排所有新计划；有精确闹钟权限时用 `setExactAndAllowWhileIdle`，否则降级 `setAndAllowWhileIdle`。`ClassReminderReceiver` 用可读时长（如「1 小时 30 分钟后上课」）提醒。`syncPeriodicFeatures` 同时传入当前周与周日晚间预取/缓存的下一周，`nextWeekCache` 更新会触发重新排期。
+- 设备结束/消费提醒：`DeviceKind` 支持 WASHER、HAIRDRYER、SHOWER、DRINKING；`scheduleDeviceReminder` 保存账号、设备 SN、订单号、设备显示名与模式名。ViewModel `syncDeviceReminders()` 为洗衣机、吹风机、热水器与直饮水机计算倒计时；热水/饮水有 `autoDisConSeconds` 时即使关闭倒计时开关也单独安排消费结算查询。`DeviceReminderReceiver` 通过 `QzxyBackgroundSettlements` 只读取已加密会话并调用 `QzxyRemote.consumeResult`，确认金额后发「本次消费 ¥x.xx」，8 秒内未结算每 12 秒重试至多 8 次，仍无结果才发「金额待同步」。
+- 后台保活：`CampusKeepAliveService` 为 `specialUse` 前台服务，常驻低优先级通知、无 wake lock/轮询；`START_STICKY` + `stopWithTask=false`，`onTaskRemoved/onDestroy` 安排重启与 15 分钟心跳，`KeepAliveReceiver` 重新恢复所有本地提醒。`AlertsScreen` 提供忽略电池优化与厂商自启动/后台管理入口，并在缺少精确闹钟权限时提示后台拉回可能被 Android 12+ 拦截（此时仍保留已持久化闹钟恢复）。
 - 低余额：`maybeNotifyLowBalance` 仅在余额低于阈值时发通知，`low_balance_last_day` 限制同一自然日一次；高于等于阈值或退出登录重置。
 - `syncPeriodicFeatures()` 由 `CampusApp` 的 `LaunchedEffect(state.reminders, state.qzxy.washer.ownStatus, state.qzxy.hairdryer.order, state.xqe.week, state.xqe.periodTimes, state.xqe.currentWeek)` 触发：重排上课提醒、同步设备提醒。2.9.1 已删除桌面小组件快照发布逻辑。
 
 **提醒设置界面（`ui/screens/AlertsScreen.kt` + `DetailRoute.Alerts`）**
 
-- 「我的 → 提醒与通知」`MenuRow` 汇总显示已启用的提醒；`AlertsScreen` 用 `DetailScaffold`，顶部检查 `NotificationManagerCompat.areNotificationsEnabled()`：未开启显示警告卡与「开启通知权限」按钮（Android 13+ `RequestPermission(POST_NOTIFICATIONS)`；否则跳 `ACTION_APP_NOTIFICATION_SETTINGS`），`LifecycleEventObserver ON_RESUME` 重新检查。三个开关与 ChoicePill 选项（10/15/30 分钟、¥10/20/50）即时调用 `updateReminderSettings` 并持久化；开启上课提醒时根据当前是否绑定/是否加载当前周课表显示说明；设备提醒明确标注为预计时间；低余额根据一卡通登录/余额状态显示说明。
-- Android 清单新增权限 `POST_NOTIFICATIONS`、`RECEIVE_BOOT_COMPLETED`，以及 `ClassReminderReceiver`/`DeviceReminderReceiver`（exported=false）、`BootCompletedReceiver`（exported=true，BOOT_COMPLETED/MY_PACKAGE_REPLACED）。
+- `AlertsScreen` 提供权限/精确闹钟/电池优化状态卡片、后台保活开关与厂商设置入口；上课提醒可选单次/多次、自定义 1–1440 分钟输入与预设胶囊；设备提醒开关只影响倒计时/预计结束提醒，不影响用水后的消费金额通知。
+- Android 清单包含 `POST_NOTIFICATIONS`、`RECEIVE_BOOT_COMPLETED`、`FOREGROUND_SERVICE`、`FOREGROUND_SERVICE_SPECIAL_USE`、`REQUEST_IGNORE_BATTERY_OPTIMIZATIONS`，以及两个设备/课程 receiver、`KeepAliveReceiver`、`BootCompletedReceiver` 与 `CampusKeepAliveService`（specialUse，property 声明）。
 
 ## 4. 喜鹊儿协议
 

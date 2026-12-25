@@ -240,10 +240,12 @@ class SluBellScheduleTest {
         // O13 1 (1) + O15 2 (1) + TP1 3 (1) + TP3 9 (1) = 4
         assertEquals(4, withUnreturned.borrowedCount)
         assertEquals(3, withUnreturned.activeUnreturnedCount)
+        assertEquals(3, withUnreturned.countedUnreturnedCount)
+        assertEquals(1, withUnreturned.returnedThisMonthCount)
         assertEquals(8, withUnreturned.remainingCount)
         assertFalse(withUnreturned.completed)
 
-        // Mode 2: strict target-month new borrows only (excludes Nov-originated cross-month renewal TP1 3)
+        // Mode 2: switch off excludes every currently unreturned copy; only returned Dec borrow remains.
         val monthOnly = calculateMonthlyBorrowProgress(
             loans = loans,
             history = history,
@@ -252,10 +254,11 @@ class SluBellScheduleTest {
             includesHistory = true,
             includeAllUnreturned = false,
         )
-        // O13 1 (1) + O15 2 (1) + TP3 9 (1) = 3
-        assertEquals(3, monthOnly.borrowedCount)
-        assertEquals(2, monthOnly.activeUnreturnedCount)
-        assertEquals(9, monthOnly.remainingCount)
+        assertEquals(1, monthOnly.borrowedCount)
+        assertEquals(3, monthOnly.activeUnreturnedCount)
+        assertEquals(0, monthOnly.countedUnreturnedCount)
+        assertEquals(1, monthOnly.returnedThisMonthCount)
+        assertEquals(11, monthOnly.remainingCount)
         assertFalse(monthOnly.completed)
 
         val customReached = calculateMonthlyBorrowProgress(

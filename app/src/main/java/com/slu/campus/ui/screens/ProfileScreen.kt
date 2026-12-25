@@ -20,6 +20,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.MenuBook
 import androidx.compose.material.icons.rounded.Apartment
+import androidx.compose.material.icons.rounded.Backup
 import androidx.compose.material.icons.rounded.BrightnessAuto
 import androidx.compose.material.icons.rounded.BarChart
 import androidx.compose.material.icons.rounded.CalendarMonth
@@ -56,6 +57,8 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.slu.campus.BuildConfig
 import com.slu.campus.data.Accent
+import com.slu.campus.data.ClassReminderMode
+import com.slu.campus.data.ReminderPlanner
 import com.slu.campus.data.ThemeMode
 import com.slu.campus.online.maskPhone
 import com.slu.campus.ui.CampusUiState
@@ -90,6 +93,7 @@ fun ProfileScreen(
     var showLogoutSecondClassroomDialog by remember { mutableStateOf(false) }
     var showLogoutDormDialog by remember { mutableStateOf(false) }
     var showLibraryGoalDialog by remember { mutableStateOf(false) }
+    var showConfigBackupDialog by remember { mutableStateOf(false) }
     val displayName = qzxy.accountName?.takeIf { it.isNotBlank() }
         ?: qzxy.session?.name?.takeIf { it.isNotBlank() }
         ?: xqe.session?.name?.takeIf { it.isNotBlank() }
@@ -327,7 +331,7 @@ fun ProfileScreen(
                     subtitle = if (state.library.goalIncludeUnreturned) {
                         "统计口径：含当前已借未还（续借只计 1 次）"
                     } else {
-                        "统计口径：仅本月新借图书（续借只计 1 次）"
+                        "统计口径：仅本月已归还图书，不含当前未还（续借只计 1 次）"
                     },
                     trailingText = "${state.library.monthlyBorrowGoal} 本",
                     onClick = { showLibraryGoalDialog = true },
@@ -363,7 +367,15 @@ fun ProfileScreen(
                     accent = Accent.ORANGE,
                     title = "提醒与通知",
                     subtitle = buildList {
-                        if (state.reminders.classReminderEnabled) add("上课提醒 ${state.reminders.classLeadMinutes} 分钟")
+                        if (state.reminders.classReminderEnabled) {
+                            add(
+                                if (state.reminders.classReminderMode == ClassReminderMode.SINGLE) {
+                                    "上课提前 ${ReminderPlanner.formatClassLead(state.reminders.classLeadMinutes)}"
+                                } else {
+                                    "上课提醒 ${state.reminders.classLeadOffsetsMinutes.size} 次"
+                                },
+                            )
+                        }
                         if (state.reminders.deviceReminderEnabled) add("设备结束提醒")
                         if (state.reminders.lowBalanceReminderEnabled) {
                             add("一卡通低于 ¥${state.reminders.lowBalanceThresholdYuan}")
@@ -391,6 +403,18 @@ fun ProfileScreen(
         }
         item {
             CampusCard {
+                MenuRow(
+                    icon = Icons.Rounded.Backup,
+                    accent = Accent.BLUE,
+                    title = "配置备份与导入",
+                    subtitle = "导出或恢复主题外观、自定义作息、设备备注与提醒（不含密码）",
+                    trailingText = "备份",
+                    onClick = { showConfigBackupDialog = true },
+                )
+                HorizontalDivider(
+                    modifier = Modifier.padding(horizontal = 14.dp),
+                    color = colors.outlineVariant.copy(alpha = 0.65f),
+                )
                 MenuRow(
                     icon = Icons.Rounded.SystemUpdate,
                     accent = Accent.GREEN,
@@ -548,6 +572,13 @@ fun ProfileScreen(
                 }
             },
             onDismiss = { showLibraryGoalDialog = false },
+        )
+    }
+    if (showConfigBackupDialog) {
+        ConfigBackupDialog(
+            state = state,
+            viewModel = viewModel,
+            onDismiss = { showConfigBackupDialog = false },
         )
     }
     if (showLogoutXqeDialog) {

@@ -9,6 +9,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import com.slu.campus.ui.CampusApp
+import com.slu.campus.widget.CampusKeepAliveService
 import com.slu.campus.widget.ReminderNotifications
 
 class MainActivity : ComponentActivity() {
@@ -16,6 +17,7 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        CampusKeepAliveService.startIfEnabled(this)
         enableEdgeToEdge()
         consumeNavIntent(intent)
         setContent {

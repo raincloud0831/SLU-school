@@ -6,6 +6,10 @@ import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.slu.campus.BuildConfig
 import com.slu.campus.data.AppearanceConfig
+import com.slu.campus.data.BackgroundImageStore
+import com.slu.campus.data.ConfigBackupCodec
+import com.slu.campus.data.ConfigImportMode
+import com.slu.campus.data.LocalConfigBackup
 import com.slu.campus.data.MainTab
 import com.slu.campus.data.ReminderPlanner
 import com.slu.campus.data.ReminderSettings
@@ -61,12 +65,14 @@ import com.slu.campus.ui.controllers.SecondClassroomFeatureController
 import com.slu.campus.ui.controllers.XqeFeatureController
 import com.slu.campus.ui.controllers.YktFeatureController
 import com.slu.campus.widget.CampusWidgets
+import com.slu.campus.widget.CampusKeepAliveService
 import com.slu.campus.widget.DeviceKind
 import com.slu.campus.widget.LibraryReminderScheduler
 import com.slu.campus.widget.ReminderNotifications
 import com.slu.campus.widget.ReminderScheduler
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableSharedFlow
@@ -77,7 +83,9 @@ import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import java.time.LocalDate
+import java.util.Base64
 
 /**
  * Facade ViewModel assembling domain controllers ([QzxyFeatureController], [YktFeatureController],
@@ -192,9 +200,33 @@ class CampusViewModel @JvmOverloads constructor(
                 qzxyController.bleSessionsByProject[activeProjectId] = persisted.bleSessions
             }
         }
-        val activeDevices = activeProjectId?.let { qzxyController.devicesByProject[it] } ?: persisted.devices
-        val activeSelected = activeProjectId?.let { qzxyController.selectedByProject[it] } ?: persisted.selectedDevices
-        val activeBleSessions = activeProjectId?.let { qzxyController.bleSessionsByProject[it] } ?: persisted.bleSessions
+        // Migrate legacy rows that had no explicit projectId and aggregate every project so one
+        // project's binding never hides devices bound under another project.
+        qzxyController.devicesByProject.entries.forEach { entry ->
+            val projectId = entry.key
+            entry.setValue(entry.value.map { device ->
+                if (device.projectId.isNullOrBlank() || device.projectId == "0") device.copy(projectId = projectId)
+                else device
+            })
+        }
+        val activeDevices = qzxyController.devicesByProject.values.flatten()
+            .distinctBy { QzxyDeviceInfo.normalizeMac(it.macAddress).ifBlank { it.snCode } }
+        val activeSelected = buildMap {
+            qzxyController.selectedByProject.forEach { (projectId, selected) ->
+                if (projectId != activeProjectId) selected.forEach { (category, mac) -> putIfAbsent(category, mac) }
+            }
+            val activeMap = activeProjectId?.let { qzxyController.selectedByProject[it] }
+                ?: persisted.selectedDevices
+            putAll(activeMap)
+        }
+        val activeBleSessions = buildMap {
+            qzxyController.bleSessionsByProject.forEach { (projectId, sessions) ->
+                if (projectId != activeProjectId) putAll(sessions)
+            }
+            val activeMap = activeProjectId?.let { qzxyController.bleSessionsByProject[it] }
+                ?: persisted.bleSessions
+            putAll(activeMap)
+        }
 
         val cachedQzxy = qzxySession?.let { offlineCache.loadQzxyWallets(it.userId) }
         val cachedQzxyProjectWallets = buildMap<String, ProjectWalletSummary> {
@@ -369,11 +401,7 @@ class CampusViewModel @JvmOverloads constructor(
         val xqe = state.xqe
         val ykt = state.ykt
         val projectId = qzxy.session?.projectId
-        if (!projectId.isNullOrBlank()) {
-            qzxyController.devicesByProject[projectId] = qzxy.devices
-            qzxyController.selectedByProject[projectId] = qzxy.selectedDevices
-            qzxyController.bleSessionsByProject[projectId] = qzxy.bleSessions
-        }
+        if (!projectId.isNullOrBlank()) qzxyController.syncProjectMapsFromState()
         val hasSession = qzxy.session != null
         store.saveOnlineState(
             StoredOnlineState(
@@ -382,9 +410,9 @@ class CampusViewModel @JvmOverloads constructor(
                 qzxyAccountName = qzxy.accountName,
                 qzxyStudentNumber = qzxy.studentNumber,
                 qzxySchoolName = qzxy.schoolName ?: qzxy.session?.schoolName,
-                devices = qzxy.devices,
-                selectedDevices = qzxy.selectedDevices,
-                bleSessions = qzxy.bleSessions,
+                devices = projectId?.let { qzxyController.devicesByProject[it] }.orEmpty(),
+                selectedDevices = projectId?.let { qzxyController.selectedByProject[it] }.orEmpty(),
+                bleSessions = projectId?.let { qzxyController.bleSessionsByProject[it] }.orEmpty(),
                 qzxyProjects = qzxy.projects,
                 projectDevices = if (hasSession) qzxyController.devicesByProject.toMap() else emptyMap(),
                 projectSelectedDevices = if (hasSession) qzxyController.selectedByProject.toMap() else emptyMap(),
@@ -425,14 +453,12 @@ class CampusViewModel @JvmOverloads constructor(
     }
 
     fun selectTab(tab: MainTab) {
-        qzxyController.clearPendingDetailSwitch()
         if (_uiState.value.detail != null || _uiState.value.qzxy.ble.connected) qzxyController.disconnectBleTransport()
         _uiState.update { it.copy(tab = tab, detailStack = emptyList()) }
         if (tab == MainTab.TIMETABLE) focusXqeCurrentWeek()
     }
 
     fun openDetail(route: DetailRoute) {
-        qzxyController.clearPendingDetailSwitch()
         _uiState.update { it.copy(detailStack = pushDetail(it.detailStack, route)) }
     }
 
@@ -458,6 +484,15 @@ class CampusViewModel @JvmOverloads constructor(
                 if (qzxy.isLoggedIn && qzxy.selectedDevice(LifeCategory.SHOWER) != null) {
                     _uiState.update { it.copy(tab = MainTab.LIFE, detailStack = listOf(DetailRoute.LifeDevice(LifeCategory.SHOWER))) }
                     refreshLifeUsage(LifeCategory.SHOWER)
+                } else {
+                    selectTab(MainTab.LIFE)
+                }
+            }
+            ReminderNotifications.NAV_DRINKING -> {
+                val qzxy = _uiState.value.qzxy
+                if (qzxy.isLoggedIn && qzxy.selectedDevice(LifeCategory.DRINKING) != null) {
+                    _uiState.update { it.copy(tab = MainTab.LIFE, detailStack = listOf(DetailRoute.LifeDevice(LifeCategory.DRINKING))) }
+                    refreshLifeUsage(LifeCategory.DRINKING)
                 } else {
                     selectTab(MainTab.LIFE)
                 }
@@ -500,6 +535,16 @@ class CampusViewModel @JvmOverloads constructor(
             }
             ReminderNotifications.NAV_ALERTS -> {
                 _uiState.update { it.copy(detailStack = pushDetail(it.detailStack, DetailRoute.Alerts)) }
+            }
+            ReminderNotifications.NAV_EXAMS -> {
+                _uiState.update { it.copy(detailStack = pushDetail(it.detailStack, DetailRoute.XqeAcademic(initialSection = 1))) }
+            }
+            ReminderNotifications.NAV_GRADES -> {
+                _uiState.update { it.copy(detailStack = pushDetail(it.detailStack, DetailRoute.XqeAcademic(initialSection = 0))) }
+            }
+            ReminderNotifications.NAV_DORM -> {
+                val targetRoute = if (_uiState.value.dorm.isBound) DetailRoute.DormLeave else DetailRoute.DormLogin
+                _uiState.update { it.copy(detailStack = pushDetail(it.detailStack, targetRoute)) }
             }
         }
     }
@@ -565,6 +610,135 @@ class CampusViewModel @JvmOverloads constructor(
     }
 
     // ---------------------------------------------------------------------
+    // Local non-secret configuration backup & import (never touches CredentialVault)
+    // ---------------------------------------------------------------------
+
+    private suspend fun buildCurrentConfigBackup(includeWallpapers: Boolean): LocalConfigBackup =
+        withContext(Dispatchers.IO) {
+            val appearance = store.loadAppearance()
+            val globalBgB64 = if (includeWallpapers) {
+                BackgroundImageStore.encodeBackgroundAsBase64(appContext, appearance.globalBgImagePath)
+            } else {
+                null
+            }
+            val timetableBgB64 = if (includeWallpapers) {
+                BackgroundImageStore.encodeBackgroundAsBase64(appContext, appearance.timetable.customBgImagePath)
+            } else {
+                null
+            }
+            LocalConfigBackup(
+                schemaVersion = ConfigBackupCodec.CURRENT_SCHEMA_VERSION,
+                appVersionName = BuildConfig.VERSION_NAME,
+                exportedAtMs = System.currentTimeMillis(),
+                themeMode = store.loadThemeMode(),
+                appearance = appearance,
+                reminders = store.loadReminderSettings(),
+                deviceAliases = store.loadDeviceAliases(),
+                pinnedDeviceMacs = store.loadPinnedDeviceMacs(),
+                monthlyBudgetYuan = store.loadMonthlyBudgetYuan(),
+                libraryMonthlyGoal = store.loadLibraryMonthlyGoal(),
+                libraryGoalIncludeUnreturned = store.loadLibraryGoalIncludeUnreturned(),
+                librarySearchHistory = store.loadLibrarySearchHistory(),
+                courseCustomRooms = store.loadCourseCustomRooms(),
+                courseCustomTimes = store.loadCourseCustomTimes(),
+                courseCustomRoomsByTerm = store.loadAllScopedCourseCustomRoomsByTerm(),
+                courseCustomTimesByTerm = store.loadAllScopedCourseCustomTimesByTerm(),
+                globalBgBase64 = globalBgB64,
+                timetableBgBase64 = timetableBgB64,
+            )
+        }
+
+    suspend fun exportConfigBackupJson(includeWallpapers: Boolean): String {
+        val snapshot = buildCurrentConfigBackup(includeWallpapers = includeWallpapers)
+        return ConfigBackupCodec.encode(snapshot)
+    }
+
+    fun parseConfigBackupJson(rawJson: String): Result<LocalConfigBackup> =
+        ConfigBackupCodec.decode(rawJson)
+
+    suspend fun applyConfigBackup(incoming: LocalConfigBackup, mode: ConfigImportMode) {
+        val currentAppearance = store.loadAppearance()
+        val currentSnapshot = buildCurrentConfigBackup(includeWallpapers = false)
+        val merged = ConfigBackupCodec.merge(currentSnapshot, incoming, mode)
+
+        // Restore embedded wallpapers safely into app-private sandbox; otherwise preserve local wallpaper paths.
+        val resolvedGlobalPath = if (!merged.globalBgBase64.isNullOrBlank()) {
+            val bytes = runCatching { Base64.getDecoder().decode(merged.globalBgBase64) }.getOrNull()
+            bytes?.let { BackgroundImageStore.importImageBytes(appContext, it, BackgroundImageStore.SLOT_GLOBAL) }
+                ?: currentAppearance.globalBgImagePath
+        } else {
+            currentAppearance.globalBgImagePath
+        }
+        val resolvedTimetablePath = if (!merged.timetableBgBase64.isNullOrBlank()) {
+            val bytes = runCatching { Base64.getDecoder().decode(merged.timetableBgBase64) }.getOrNull()
+            bytes?.let { BackgroundImageStore.importImageBytes(appContext, it, BackgroundImageStore.SLOT_TIMETABLE) }
+                ?: currentAppearance.timetable.customBgImagePath
+        } else {
+            currentAppearance.timetable.customBgImagePath
+        }
+        val restoredAppearance = merged.appearance.copy(
+            globalBgImagePath = resolvedGlobalPath,
+            timetable = merged.appearance.timetable.copy(customBgImagePath = resolvedTimetablePath),
+        ).normalized()
+
+        withContext(Dispatchers.IO) {
+            store.saveThemeMode(merged.themeMode)
+            store.saveAppearance(restoredAppearance)
+            store.saveReminderSettings(merged.reminders)
+            store.saveDeviceAliases(merged.deviceAliases)
+            store.savePinnedDeviceMacs(merged.pinnedDeviceMacs)
+            store.saveMonthlyBudgetYuan(merged.monthlyBudgetYuan)
+            store.saveLibraryMonthlyGoal(merged.libraryMonthlyGoal)
+            store.saveLibraryGoalIncludeUnreturned(merged.libraryGoalIncludeUnreturned)
+            store.saveLibrarySearchHistory(merged.librarySearchHistory)
+            store.saveCourseCustomRooms(merged.courseCustomRooms)
+            store.saveCourseCustomTimes(merged.courseCustomTimes)
+
+            val xqeSession = _uiState.value.xqe.session
+            if (xqeSession != null && xqeSession.userId.isNotBlank()) {
+                if (mode == ConfigImportMode.OVERWRITE) {
+                    store.clearAllScopedCourseCustomOverrides()
+                }
+                merged.courseCustomRoomsByTerm.forEach { (termCode, rooms) ->
+                    val scope = SluBellSchedule.scheduleScopeKey(xqeSession.schoolCode, xqeSession.userId, termCode)
+                    store.saveScopedCourseCustomRooms(scope, rooms)
+                }
+                merged.courseCustomTimesByTerm.forEach { (termCode, times) ->
+                    val scope = SluBellSchedule.scheduleScopeKey(xqeSession.schoolCode, xqeSession.userId, termCode)
+                    store.saveScopedCourseCustomTimes(scope, times)
+                }
+            }
+        }
+
+        _uiState.update { state ->
+            state.copy(
+                themeMode = merged.themeMode,
+                appearance = restoredAppearance,
+                reminders = merged.reminders,
+                monthlyBudgetYuan = merged.monthlyBudgetYuan,
+                qzxy = state.qzxy.copy(
+                    deviceAliases = merged.deviceAliases,
+                    pinnedDeviceMacs = merged.pinnedDeviceMacs,
+                ),
+                library = state.library.copy(
+                    monthlyBorrowGoal = merged.libraryMonthlyGoal,
+                    goalIncludeUnreturned = merged.libraryGoalIncludeUnreturned,
+                    searchHistory = merged.librarySearchHistory,
+                ),
+            )
+        }
+        xqeController.reloadCustomScheduleOverrides()
+        runCatching { CampusKeepAliveService.sync(appContext, merged.reminders.backgroundKeepAliveEnabled) }
+        runCatching { LibraryReminderScheduler.syncWithSettings(appContext, merged.reminders) }
+        syncPeriodicFeatures()
+        CampusWidgets.refreshAll(appContext)
+        emitMessage(
+            if (mode == ConfigImportMode.OVERWRITE) "已完整恢复本地配置备份"
+            else "已合并导入本地配置备份",
+        )
+    }
+
+    // ---------------------------------------------------------------------
     // Local reminders & live ongoing device countdown notifications
     // ---------------------------------------------------------------------
 
@@ -572,6 +746,7 @@ class CampusViewModel @JvmOverloads constructor(
         val normalized = ReminderPlanner.normalize(settings)
         _uiState.update { it.copy(reminders = normalized) }
         store.saveReminderSettings(normalized)
+        runCatching { CampusKeepAliveService.sync(appContext, normalized.backgroundKeepAliveEnabled) }
         runCatching { LibraryReminderScheduler.syncWithSettings(appContext, normalized) }
         syncPeriodicFeatures()
         if (normalized.lowBalanceReminderEnabled) {
@@ -587,21 +762,30 @@ class CampusViewModel @JvmOverloads constructor(
         )
     }
 
-    private fun resolveActualCurrentWeekForReminders(state: CampusUiState): XqeWeek? {
+    private fun resolveActualWeekForReminders(state: CampusUiState, weekOffset: Int = 0): XqeWeek? {
         val xqe = state.xqe
         val session = xqe.session ?: return null
         val currentTerm = xqe.terms.firstOrNull { it.isCurrent } ?: xqe.selectedTerm
         val termCode = currentTerm?.code ?: xqe.week?.termCode ?: return null
         val today = LocalDate.now()
-        val inMemoryCurrent = xqe.week?.takeIf { week ->
-            week.termCode == termCode &&
-                week.week == weekOfTerm(week.firstMonday, today, week.maxWeek.coerceAtLeast(1))
+        val anchorWeek = xqe.week ?: xqe.nextWeekCache
+        if (anchorWeek != null && anchorWeek.termCode == termCode) {
+            val maxWeek = maxOf(xqe.maxWeek, anchorWeek.maxWeek, 1)
+            val targetWeekNo = weekOfTerm(anchorWeek.firstMonday, today, maxWeek) + weekOffset
+            val inMemory = if (weekOffset == 0) {
+                xqe.week?.takeIf { it.termCode == termCode && it.week == targetWeekNo }
+            } else {
+                xqe.nextWeekCache?.takeIf { it.termCode == termCode && it.week == targetWeekNo }
+            }
+            if (inMemory != null) return inMemory
         }
-        if (inMemoryCurrent != null) return inMemoryCurrent
         val cached = offlineCache.loadXqeTimetable(session.userId) ?: return null
         val anchor = cached.weeks.values.firstOrNull { it.termCode == termCode } ?: return null
         val maxWeek = maxOf(cached.maxWeek, anchor.maxWeek, 1)
-        val actualWeekNo = weekOfTerm(anchor.firstMonday, today, maxWeek)
+        val actualWeekNo = weekOfTerm(anchor.firstMonday, today, maxWeek) + weekOffset
+        if (weekOffset != 0) {
+            xqe.nextWeekCache?.takeIf { it.termCode == termCode && it.week == actualWeekNo }?.let { return it }
+        }
         val rawWeek = cached.weekFor(termCode, actualWeekNo) ?: return null
         val scope = SluBellSchedule.scheduleScopeKey(session.schoolCode, session.userId, termCode)
         val rooms = store.loadScopedCourseCustomRooms(scope)
@@ -615,9 +799,17 @@ class CampusViewModel @JvmOverloads constructor(
             if (!state.reminders.classReminderEnabled || !state.xqe.isBound) {
                 ReminderScheduler.applyClassReminders(appContext, state.reminders, null, emptyMap())
             } else {
-                val actualCurrentWeek = resolveActualCurrentWeekForReminders(state)
+                xqeController.prefetchNextWeekForPreview()
+                val actualCurrentWeek = resolveActualWeekForReminders(state, 0)
                 if (actualCurrentWeek != null) {
-                    ReminderScheduler.applyClassReminders(appContext, state.reminders, actualCurrentWeek, state.xqe.periodTimes)
+                    val actualNextWeek = resolveActualWeekForReminders(state, 1)
+                    ReminderScheduler.applyClassReminders(
+                        context = appContext,
+                        settings = state.reminders,
+                        week = actualCurrentWeek,
+                        periods = state.xqe.periodTimes,
+                        nextWeek = actualNextWeek,
+                    )
                 }
             }
         }
@@ -723,28 +915,63 @@ class CampusViewModel @JvmOverloads constructor(
                 ReminderNotifications.cancelOngoingDeviceStatus(appContext, DeviceKind.HAIRDRYER)
             }
 
-            val showerMine = qzxy.usage[LifeCategory.SHOWER] as? LifeUsageState.Mine
-            val showerDevice = qzxy.selectedDevice(LifeCategory.SHOWER)
-            if (settings.deviceReminderEnabled && showerMine != null) {
-                val now = System.currentTimeMillis()
-                val started = showerMine.startedAtMs ?: now
-                val autoOff = showerMine.autoDisConSeconds?.takeIf { it > 0 }
-                val isCountdown = autoOff != null
-                val anchor = if (autoOff != null) started + autoOff * 1000L else started
-                val remSec = if (autoOff != null) ((anchor - now) / 1000L).toInt().coerceAtLeast(0) else 0
-                ReminderNotifications.showOngoingDeviceStatus(
-                    context = appContext,
-                    kind = DeviceKind.SHOWER,
-                    title = "热水器使用中",
-                    subtitle = showerDevice?.let { qzxy.deviceLabel(it) }.orEmpty().ifBlank { "点击进入热水控制页结算关闭" },
-                    anchorTimeMs = anchor,
-                    countDown = isCountdown,
-                    totalSeconds = autoOff ?: 0,
-                    remainingSeconds = remSec,
-                    navTarget = ReminderNotifications.NAV_SHOWER,
-                )
-            } else {
-                ReminderNotifications.cancelOngoingDeviceStatus(appContext, DeviceKind.SHOWER)
+            listOf(LifeCategory.SHOWER, LifeCategory.DRINKING).forEach { category ->
+                val kind = if (category == LifeCategory.SHOWER) DeviceKind.SHOWER else DeviceKind.DRINKING
+                val mine = qzxy.usage[category] as? LifeUsageState.Mine
+                val device = qzxy.selectedDevice(category)
+                val stateKnown = !qzxy.isLoggedIn || device == null || qzxy.usage[category] !is LifeUsageState.Unknown
+                if (mine != null) {
+                    val now = System.currentTimeMillis()
+                    val startedAt = mine.startedAtMs
+                    val autoOff = mine.autoDisConSeconds?.takeIf { it > 0 }
+                    val canCountdown = autoOff != null && startedAt != null
+                    val anchor = if (autoOff != null && startedAt != null) {
+                        startedAt + autoOff * 1000L
+                    } else {
+                        startedAt ?: now
+                    }
+                    val remSec = if (canCountdown) ((anchor - now) / 1000L).toInt().coerceAtLeast(0) else 0
+                    if (canCountdown) {
+                        ReminderScheduler.scheduleDeviceReminder(
+                            context = appContext,
+                            settings = settings,
+                            kind = kind,
+                            endAtMs = anchor,
+                            modeName = category.label,
+                            displayName = device?.let { qzxy.deviceLabel(it) }.orEmpty().ifBlank { category.label },
+                            accountId = accountId,
+                            deviceSn = device?.snCode.orEmpty(),
+                            orderId = mine.order.orderNo.orEmpty(),
+                            requireUserSetting = false,
+                        )
+                    } else {
+                        ReminderScheduler.cancelDeviceReminder(appContext, kind)
+                    }
+                    if (settings.deviceReminderEnabled) {
+                        ReminderNotifications.showOngoingDeviceStatus(
+                            context = appContext,
+                            kind = kind,
+                            title = if (category == LifeCategory.SHOWER) "热水器使用中" else "直饮水机使用中",
+                            subtitle = device?.let { qzxy.deviceLabel(it) }.orEmpty().ifBlank {
+                                if (category == LifeCategory.SHOWER) "点击进入热水控制页结算关闭" else "点击进入饮水控制页结算关闭"
+                            },
+                            anchorTimeMs = anchor,
+                            countDown = canCountdown,
+                            totalSeconds = if (canCountdown) autoOff else 0,
+                            remainingSeconds = remSec,
+                            navTarget = if (category == LifeCategory.SHOWER) {
+                                ReminderNotifications.NAV_SHOWER
+                            } else {
+                                ReminderNotifications.NAV_DRINKING
+                            },
+                        )
+                    } else {
+                        ReminderNotifications.cancelOngoingDeviceStatus(appContext, kind)
+                    }
+                } else if (!settings.deviceReminderEnabled || stateKnown) {
+                    ReminderScheduler.cancelDeviceReminder(appContext, kind)
+                    ReminderNotifications.cancelOngoingDeviceStatus(appContext, kind)
+                }
             }
         }
     }
@@ -753,6 +980,8 @@ class CampusViewModel @JvmOverloads constructor(
         runCatching {
             ReminderScheduler.cancelDeviceReminder(appContext, DeviceKind.WASHER)
             ReminderScheduler.cancelDeviceReminder(appContext, DeviceKind.HAIRDRYER)
+            ReminderScheduler.cancelDeviceReminder(appContext, DeviceKind.SHOWER)
+            ReminderScheduler.cancelDeviceReminder(appContext, DeviceKind.DRINKING)
             ReminderNotifications.cancelAllOngoingDeviceStatuses(appContext)
         }
     }
@@ -778,12 +1007,22 @@ class CampusViewModel @JvmOverloads constructor(
     fun submitQzxySmsLogin(phoneInput: String, code: String) = qzxyController.submitSmsLogin(phoneInput, code)
     fun logoutQzxy() = qzxyController.logout()
     fun refreshQzxy() = qzxyController.refresh()
+    /** Header / pull-to-refresh on 生活 refreshes both independent accounts when logged in. */
+    fun refreshLifeOverview() {
+        val state = _uiState.value
+        if (state.qzxy.isLoggedIn) refreshQzxy()
+        if (state.qzxy.isLoggedIn) qzxyController.refreshBoundDeviceStatuses()
+        if (state.ykt.isLoggedIn) refreshYktBalance(announce = false)
+    }
+    fun refreshBoundDeviceStatuses() = qzxyController.refreshBoundDeviceStatuses()
     fun loadQzxyProjects(force: Boolean = false) = qzxyController.loadProjects(force)
     fun switchQzxyProject(project: QzxyProject): Boolean = qzxyController.switchProject(project)
     fun rechargeProject(project: QzxyProject) = qzxyController.rechargeProject(project)
     fun loadProjectWalletSummaries(force: Boolean = false) = qzxyController.loadProjectWalletSummaries(force)
     fun loadAllProjectBills(force: Boolean = false) = qzxyController.loadAllProjectBills(force)
     fun submitDeviceCode(raw: String, fromBle: Boolean = false) = qzxyController.submitDeviceCode(raw, fromBle)
+    fun clearNearbyBleHints() = qzxyController.clearNearbyBleHints()
+    fun resolveNearbyBleDeviceLabel(macAddress: String) = qzxyController.resolveNearbyBleDeviceLabel(macAddress)
     fun selectDevice(category: LifeCategory, macAddress: String) = qzxyController.selectDevice(category, macAddress)
     fun unbindDevice(device: QzxyDeviceInfo) = qzxyController.unbindDevice(device)
     fun refreshLifeUsage(category: LifeCategory, announce: Boolean = false) = qzxyController.refreshLifeUsage(category, announce)

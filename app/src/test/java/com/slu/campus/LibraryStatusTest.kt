@@ -1,6 +1,7 @@
 package com.slu.campus
 
 import com.slu.campus.domain.libraryDueStatus
+import com.slu.campus.domain.calculateMonthlyBorrowProgress
 import com.slu.campus.domain.mergeLibraryHistoryWithLoans
 import com.slu.campus.domain.normalizeLibraryHistory
 import com.slu.campus.online.LibraryHistoryItem
@@ -12,6 +13,7 @@ import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.time.LocalDate
+import java.time.YearMonth
 
 class LibraryStatusTest {
     private val today = LocalDate.of(2026, 12, 20)
@@ -234,5 +236,117 @@ class LibraryStatusTest {
         assertEquals("2026-12-21 10:28:55", anesthesia.returnDate)
         assertEquals("2026-12-20 23:11:59", anesthesia.renewDate)
         assertEquals(1, anesthesia.renewCount)
+    }
+
+    @Test
+    fun `month only count excludes cross-month renewed loan when OPAC shifted borrow date to renewal`() {
+        val month = YearMonth.of(2026, 12)
+        // Borrowing.aspx keeps the latest renewal timestamp in its "借书时间" field.
+        // Without the corroborating BorrowHistory chain, that timestamp must not be
+        // mistaken for the original borrow date in the strict "本月新借" mode.
+        val renewedFromLastMonth = LibraryLoan(
+            key = "renewed-cross-month",
+            title = "跨月续借未还",
+            callNumber = "TP1 3",
+            renewCount = 1,
+            borrowDate = "2026-12-12 09:30:00",
+            dueDate = "2027-01-12",
+        )
+        val includeUnreturned = calculateMonthlyBorrowProgress(
+            loans = listOf(renewedFromLastMonth),
+            history = emptyList(),
+            goal = 12,
+            targetMonth = month,
+            includesHistory = false,
+            includeAllUnreturned = true,
+        )
+        val strictMonthOnly = calculateMonthlyBorrowProgress(
+            loans = listOf(renewedFromLastMonth),
+            history = emptyList(),
+            goal = 12,
+            targetMonth = month,
+            includesHistory = false,
+            includeAllUnreturned = false,
+        )
+        assertEquals(1, includeUnreturned.borrowedCount)
+        assertEquals(0, strictMonthOnly.borrowedCount)
+        assertEquals(1, includeUnreturned.countedUnreturnedCount)
+        assertEquals(0, strictMonthOnly.countedUnreturnedCount)
+        assertEquals(1, strictMonthOnly.activeUnreturnedCount)
+    }
+
+    @Test
+    fun `switch off excludes same-month active loan while switch on counts it once`() {
+        val month = YearMonth.of(2026, 12)
+        val renewedThisMonth = LibraryLoan(
+            key = "renewed-this-month",
+            title = "本月续借未还",
+            callNumber = "O13 1",
+            renewCount = 2,
+            borrowDate = "2026-12-18 10:00:00",
+            dueDate = "2027-02-18",
+        )
+        val history = listOf(
+            LibraryHistoryItem(
+                title = "本月续借未还",
+                callNumber = "O13 1",
+                borrowDate = "2026-12-01 08:00:00",
+                returnDate = "2026-12-10 09:00:00",
+            ),
+            LibraryHistoryItem(
+                title = "本月续借未还",
+                callNumber = "O13 1",
+                borrowDate = "2026-12-10 09:00:00",
+                returnDate = "2026-12-18 10:00:00",
+            ),
+        )
+        val includeUnreturned = calculateMonthlyBorrowProgress(
+            loans = listOf(renewedThisMonth),
+            history = history,
+            goal = 12,
+            targetMonth = month,
+            includesHistory = true,
+            includeAllUnreturned = true,
+        )
+        val strictMonthOnly = calculateMonthlyBorrowProgress(
+            loans = listOf(renewedThisMonth),
+            history = history,
+            goal = 12,
+            targetMonth = month,
+            includesHistory = true,
+            includeAllUnreturned = false,
+        )
+        assertEquals(1, includeUnreturned.borrowedCount)
+        assertEquals(0, strictMonthOnly.borrowedCount)
+        assertEquals(1, strictMonthOnly.activeUnreturnedCount)
+        assertEquals(0, strictMonthOnly.countedUnreturnedCount)
+        assertEquals(0, strictMonthOnly.returnedThisMonthCount)
+    }
+
+    @Test
+    fun `returned book from stale cached active history is demoted when absent from fresh loans`() {
+        val staleCachedHistory = listOf(
+            LibraryHistoryItem(
+                title = "已归还但缓存仍标记在借",
+                callNumber = "TP9 1",
+                borrowDate = "2026-11-02 09:00:00",
+                renewDate = "",
+                returnDate = "",
+                currentlyBorrowed = true,
+                dueDate = "2026-12-02",
+            ),
+        )
+        val normalized = normalizeLibraryHistory(staleCachedHistory, emptyList())
+        assertFalse(normalized.single().currentlyBorrowed)
+        val progress = calculateMonthlyBorrowProgress(
+            loans = emptyList(),
+            history = staleCachedHistory,
+            goal = 12,
+            targetMonth = YearMonth.of(2026, 12),
+            includesHistory = true,
+            includeAllUnreturned = true,
+        )
+        assertEquals(0, progress.activeUnreturnedCount)
+        assertEquals(0, progress.borrowedCount)
     }
 }

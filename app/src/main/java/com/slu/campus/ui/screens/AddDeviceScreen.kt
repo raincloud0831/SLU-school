@@ -11,6 +11,7 @@ import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -23,14 +24,17 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.Sort
 import androidx.compose.material.icons.rounded.Bluetooth
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.ContentPaste
 import androidx.compose.material.icons.rounded.Link
+import androidx.compose.material.icons.rounded.LocationOn
 import androidx.compose.material.icons.rounded.QrCodeScanner
 import androidx.compose.material.icons.rounded.WaterDrop
 import androidx.compose.material3.Icon
@@ -60,11 +64,16 @@ import androidx.core.content.ContextCompat
 import com.journeyapps.barcodescanner.ScanContract
 import com.journeyapps.barcodescanner.ScanOptions
 import com.slu.campus.online.ble.BleScanner
+import com.slu.campus.online.ble.BleSignalStrength
 import com.slu.campus.online.ble.NearbyBleDevice
+import com.slu.campus.online.ble.mergeNearbyBleDevice
+import com.slu.campus.online.QzxyDeviceInfo
 import com.slu.campus.online.parseQzxyQrCode
+import com.slu.campus.data.Accent
 import com.slu.campus.ui.CampusUiState
 import com.slu.campus.ui.CampusViewModel
 import com.slu.campus.ui.DetailRoute
+import com.slu.campus.ui.components.AccentIconBox
 import com.slu.campus.ui.components.CampusCard
 import com.slu.campus.ui.components.CampusMotion
 import com.slu.campus.ui.components.DetailScaffold
@@ -75,8 +84,10 @@ import com.slu.campus.ui.components.LoadingRow
 import com.slu.campus.ui.components.PagePadding
 import com.slu.campus.ui.components.PrimaryActionButton
 import com.slu.campus.ui.components.SecondaryActionButton
+import com.slu.campus.ui.components.StatusBadge
 import com.slu.campus.ui.components.pressScale
 import com.slu.campus.ui.scan.PortraitCaptureActivity
+import com.slu.campus.ui.theme.accentColors
 import com.slu.campus.ui.theme.heroTealBlueGradient
 
 @Composable
@@ -92,6 +103,7 @@ fun AddDeviceScreen(
     val adding = "device" in state.qzxy.loading
     var scanError by remember { mutableStateOf<String?>(null) }
     var bleScanning by remember { mutableStateOf(false) }
+    var bleScanCompleted by remember { mutableStateOf(false) }
     var bleError by remember { mutableStateOf<String?>(null) }
     var nearbyDevices by remember { mutableStateOf<List<NearbyBleDevice>>(emptyList()) }
     var scanner by remember { mutableStateOf<BleScanner?>(null) }
@@ -105,17 +117,23 @@ fun AddDeviceScreen(
         scanError = null
         nearbyDevices = emptyList()
         bleScanning = true
+        bleScanCompleted = false
+        viewModel.clearNearbyBleHints()
         scanner?.stop()
         val created = BleScanner(
             context = context.applicationContext,
             onDeviceFound = { device ->
-                if (nearbyDevices.none { it.normalizedMac == device.normalizedMac }) {
-                    nearbyDevices = nearbyDevices + device
-                }
+                nearbyDevices = mergeNearbyBleDevice(nearbyDevices, device)
+                viewModel.resolveNearbyBleDeviceLabel(device.normalizedMac)
             },
-            onFinished = { bleScanning = false },
+            onFinished = {
+                nearbyDevices = com.slu.campus.online.ble.sortNearbyBleDevices(nearbyDevices)
+                bleScanning = false
+                bleScanCompleted = true
+            },
             onError = {
                 bleScanning = false
+                bleScanCompleted = true
                 bleError = it
             },
         )
@@ -240,7 +258,7 @@ fun AddDeviceScreen(
             }
             Spacer(modifier = Modifier.height(16.dp))
 
-            CampusCard(contentPadding = PaddingValues(18.dp)) {
+            CampusCard(contentPadding = PaddingValues(16.dp)) {
                 Column(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalAlignment = Alignment.CenterHorizontally,
@@ -296,25 +314,48 @@ fun AddDeviceScreen(
                 modifier = Modifier.animateContentSize(
                     animationSpec = tween(CampusMotion.STANDARD_MS, easing = CampusMotion.EaseOut),
                 ),
-                contentPadding = PaddingValues(18.dp),
+                contentPadding = PaddingValues(16.dp),
             ) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    AccentIconBox(
+                        icon = Icons.Rounded.Bluetooth,
+                        accent = Accent.CYAN,
+                        size = 40.dp,
+                        iconSize = 20.dp,
+                    )
+                    Spacer(modifier = Modifier.width(12.dp))
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = "附近蓝牙设备",
+                            style = MaterialTheme.typography.titleSmall,
+                            color = colors.onSurface,
+                        )
+                        Spacer(modifier = Modifier.height(2.dp))
+                        Text(
+                            text = "扫描结束后按信号由强到弱排序 · 仅发现趣智校园水控广播",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = colors.onSurfaceVariant,
+                        )
+                    }
+                }
+                Spacer(modifier = Modifier.height(10.dp))
                 Text(
-                    text = "附近蓝牙设备",
-                    style = MaterialTheme.typography.titleSmall,
-                    color = colors.onSurface,
-                )
-                Spacer(modifier = Modifier.height(4.dp))
-                Text(
-                    text = "打开手机蓝牙，扫描附近广播 KLCXKJ-Water 的热水器。点击设备后会按趣智校园流程查询并绑定；设备是否使用蓝牙直连由服务端设备信息和你的选择决定。",
+                    text = "数值越大越靠前、信号越强：≥-70 dBm 为绿，-71～-85 dBm 为黄，≤-86 dBm 为红。位置优先显示已绑定备注或服务端设备名称（通常含楼栋、楼层、房间）；广播不含定位信息，未查询到的会标为位置未知。",
                     style = MaterialTheme.typography.bodySmall,
                     color = colors.onSurfaceVariant,
                 )
+                Spacer(modifier = Modifier.height(10.dp))
+                Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                    BleSignalLegendItem("信号强", accentColors(Accent.GREEN).content)
+                    BleSignalLegendItem("信号中等", accentColors(Accent.ORANGE).content)
+                    BleSignalLegendItem("信号弱", accentColors(Accent.RED).content)
+                }
                 Spacer(modifier = Modifier.height(12.dp))
                 SecondaryActionButton(
                     text = if (bleScanning) "正在扫描附近设备…" else "扫描附近蓝牙设备",
                     enabled = !bleScanning && !adding,
                     onClick = { requestBleScan() },
-                    leadingIcon = Icons.Rounded.Bluetooth,
+                    leadingIcon = Icons.AutoMirrored.Rounded.Sort,
                 )
                 if (bleScanning) {
                     Spacer(modifier = Modifier.height(8.dp))
@@ -335,61 +376,62 @@ fun AddDeviceScreen(
                 ) {
                     Column(modifier = Modifier.fillMaxWidth().padding(top = 10.dp)) {
                         nearbyDevices.forEach { device ->
-                            val interactionSource = remember { MutableInteractionSource() }
-                            Surface(
+                            val bound = state.qzxy.devices.firstOrNull {
+                                QzxyDeviceInfo.normalizeMac(it.macAddress) == device.normalizedMac
+                            }
+                            NearbyBleDeviceRow(
+                                device = device,
+                                boundLabel = bound?.let { state.qzxy.deviceLabel(it) },
+                                serverLabel = state.qzxy.nearbyBleLabels[device.normalizedMac],
+                                binding = adding,
                                 onClick = {
                                     scanner?.stop()
                                     bleScanning = false
+                                    bleScanCompleted = true
                                     input = device.normalizedMac
                                     bleError = null
                                     viewModel.clearQzxyDeviceError()
                                     viewModel.submitDeviceCode(device.normalizedMac, fromBle = true)
                                 },
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(bottom = 8.dp)
-                                    .pressScale(interactionSource, pressedScale = 0.98f),
-                                shape = RoundedCornerShape(14.dp),
-                                color = colors.surfaceContainerLow,
-                                border = BorderStroke(1.dp, colors.outlineVariant.copy(alpha = 0.6f)),
-                                interactionSource = interactionSource,
-                            ) {
-                                Row(
-                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                ) {
-                                    Column(modifier = Modifier.weight(1f)) {
-                                        Text(
-                                            text = device.displayName,
-                                            style = MaterialTheme.typography.titleSmall,
-                                            color = colors.onSurface,
-                                        )
-                                        Text(
-                                            text = "${device.normalizedMac} · 信号 ${device.rssi} dBm",
-                                            style = MaterialTheme.typography.bodySmall,
-                                            color = colors.onSurfaceVariant,
-                                        )
-                                    }
-                                    Text(
-                                        text = if (adding) "查询中…" else "连接",
-                                        style = MaterialTheme.typography.labelMedium,
-                                        color = colors.primary,
-                                    )
-                                }
-                            }
+                            )
                         }
                     }
+                }
+                if (bleScanCompleted && nearbyDevices.isEmpty() && bleError == null) {
+                    Spacer(modifier = Modifier.height(8.dp))
+                    Text(
+                        text = "扫描完成，附近暂未发现趣智校园水控设备。可靠近设备重试，或使用上方扫码 / 下方手动输入。",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = colors.onSurfaceVariant,
+                    )
                 }
             }
             Spacer(modifier = Modifier.height(14.dp))
 
-            CampusCard(contentPadding = PaddingValues(18.dp)) {
-                Text(
-                    text = "手动输入设备编码",
-                    style = MaterialTheme.typography.titleSmall,
-                    color = colors.onSurface,
-                )
-                Spacer(modifier = Modifier.height(8.dp))
+            CampusCard(contentPadding = PaddingValues(16.dp)) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    AccentIconBox(
+                        icon = Icons.Rounded.Link,
+                        accent = Accent.INDIGO,
+                        size = 40.dp,
+                        iconSize = 20.dp,
+                    )
+                    Spacer(modifier = Modifier.width(12.dp))
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = "手动输入设备编码",
+                            style = MaterialTheme.typography.titleSmall,
+                            color = colors.onSurface,
+                        )
+                        Spacer(modifier = Modifier.height(2.dp))
+                        Text(
+                            text = "支持 12 位 MAC 或趣智校园二维码内容",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = colors.onSurfaceVariant,
+                        )
+                    }
+                }
+                Spacer(modifier = Modifier.height(10.dp))
                 OutlinedTextField(
                     value = input,
                     onValueChange = {
@@ -461,6 +503,127 @@ fun AddDeviceScreen(
             }
             Spacer(modifier = Modifier.height(14.dp))
             InfoNote("设备需要属于当前登录账号所在学校项目。扫码与附近蓝牙设备都会先向趣智校园查询设备信息，以服务端返回的设备类型和序列号为准；支持蓝牙直连的洗澡热水器会自动使用手机蓝牙通道，失败时会提示并切回云端。")
+        }
+    }
+}
+
+@Composable
+private fun BleSignalLegendItem(label: String, color: Color) {
+    Row(verticalAlignment = Alignment.CenterVertically) {
+        Surface(modifier = Modifier.size(7.dp), shape = CircleShape, color = color) {}
+        Spacer(modifier = Modifier.width(5.dp))
+        Text(
+            text = label,
+            style = MaterialTheme.typography.labelSmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+    }
+}
+
+@Composable
+private fun NearbyBleDeviceRow(
+    device: NearbyBleDevice,
+    boundLabel: String?,
+    serverLabel: String?,
+    binding: Boolean,
+    onClick: () -> Unit,
+) {
+    val colors = MaterialTheme.colorScheme
+    val interactionSource = remember { MutableInteractionSource() }
+    val signal = device.signalStrength
+    val signalAccent = when (signal) {
+        BleSignalStrength.STRONG -> accentColors(Accent.GREEN)
+        BleSignalStrength.MEDIUM -> accentColors(Accent.ORANGE)
+        BleSignalStrength.WEAK -> accentColors(Accent.RED)
+    }
+    val locationText = when {
+        boundLabel != null -> "已绑定 · $boundLabel"
+        serverLabel != null -> "位置参考 · $serverLabel"
+        else -> "位置未知 · 广播不包含位置，绑定后显示服务端设备名"
+    }
+    val hasLocation = boundLabel != null || serverLabel != null
+
+    Surface(
+        onClick = onClick,
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(bottom = 8.dp)
+            .pressScale(interactionSource, pressedScale = 0.98f),
+        shape = RoundedCornerShape(16.dp),
+        color = colors.surfaceContainerLow,
+        border = BorderStroke(1.dp, colors.outlineVariant.copy(alpha = 0.65f)),
+        interactionSource = interactionSource,
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 12.dp, vertical = 11.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Surface(
+                modifier = Modifier.size(42.dp),
+                shape = RoundedCornerShape(14.dp),
+                color = signalAccent.container,
+                border = BorderStroke(1.dp, signalAccent.content.copy(alpha = 0.28f)),
+            ) {
+                Box(contentAlignment = Alignment.Center) {
+                    Icon(
+                        imageVector = Icons.Rounded.Bluetooth,
+                        contentDescription = null,
+                        tint = signalAccent.content,
+                        modifier = Modifier.size(21.dp),
+                    )
+                }
+            }
+            Spacer(modifier = Modifier.width(11.dp))
+            Column(modifier = Modifier.weight(1f)) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text(
+                        text = device.displayName,
+                        style = MaterialTheme.typography.titleSmall,
+                        color = colors.onSurface,
+                        maxLines = 1,
+                        modifier = Modifier.weight(1f),
+                    )
+                    Text(
+                        text = if (binding) "查询中…" else "查询并绑定",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = colors.primary,
+                    )
+                }
+                Spacer(modifier = Modifier.height(4.dp))
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Icon(
+                        imageVector = Icons.Rounded.LocationOn,
+                        contentDescription = null,
+                        tint = if (hasLocation) colors.primary else colors.onSurfaceVariant,
+                        modifier = Modifier.size(14.dp),
+                    )
+                    Spacer(modifier = Modifier.width(4.dp))
+                    Text(
+                        text = locationText,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = if (hasLocation) colors.onSurface else colors.onSurfaceVariant,
+                        maxLines = 2,
+                        overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
+                    )
+                }
+                Spacer(modifier = Modifier.height(5.dp))
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    StatusBadge(
+                        text = "${signal.label} · ${device.rssi} dBm",
+                        containerColor = signalAccent.container,
+                        contentColor = signalAccent.content,
+                        showDot = true,
+                    )
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Text(
+                        text = device.normalizedMac,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = colors.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
+                    )
+                }
+            }
         }
     }
 }

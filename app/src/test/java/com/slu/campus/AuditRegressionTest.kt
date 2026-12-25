@@ -560,7 +560,13 @@ class AuditRegressionTest {
         // Switch view to week 6 and trigger syncPeriodicFeatures
         vm.selectXqeWeek(6)
         vm.syncPeriodicFeatures()
-        assertEquals(beforeCount, ReminderScheduler.loadScheduleSnapshot(app).upcomingClassCount)
+        // Viewing week 6 may make the cached next week eligible for long-lead reminders, so the
+        // total can grow; the original current-week late course must still remain scheduled.
+        assertTrue(ReminderScheduler.loadScheduleSnapshot(app).upcomingClassCount >= beforeCount)
+        val plansJson = app.getSharedPreferences("slu_reminder_prefs", 0)
+            .getString("class_plans", "[]")
+            .orEmpty()
+        assertTrue(plansJson.contains("晚间测试课"))
     }
 
     // -------------------------------------------------------------------------

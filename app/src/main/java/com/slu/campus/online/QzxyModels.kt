@@ -295,6 +295,8 @@ data class QzxyConsumeResult(
     val consumeTime: String? = null,
     val orderNo: String? = null,
     val preDeductAfterRaw: Double? = null,
+    /** False when the server omitted consumeMoney instead of explicitly settling at zero. */
+    val amountConfirmed: Boolean = true,
 )
 
 enum class WasherStage {

@@ -135,6 +135,7 @@ private fun CampusAppShell(
             state.xqe.week,
             state.xqe.periodTimes,
             state.xqe.currentWeek,
+            state.xqe.nextWeekCache,
         ) {
             viewModel.syncPeriodicFeatures()
         }

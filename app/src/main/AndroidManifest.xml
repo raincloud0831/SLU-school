@@ -14,6 +14,9 @@
     <uses-permission android:name="android.permission.ACCESS_FINE_LOCATION" android:maxSdkVersion="30" />
     <uses-permission android:name="android.permission.WRITE_EXTERNAL_STORAGE" android:maxSdkVersion="28" />
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SPECIAL_USE" />
+    <uses-permission android:name="android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS" />
     <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
     <uses-permission android:name="android.permission.SCHEDULE_EXACT_ALARM" />
     <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
@@ -102,6 +105,19 @@
             </intent-filter>
         </receiver>
         <receiver
+            android:name=".widget.KeepAliveReceiver"
+            android:exported="false" />
+        <service
+            android:name=".widget.CampusKeepAliveService"
+            android:enabled="true"
+            android:exported="false"
+            android:foregroundServiceType="specialUse"
+            android:stopWithTask="false">
+            <property
+                android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
+                android:value="Keep local class, device and water-settlement reminders reliable" />
+        </service>
+        <receiver
             android:name=".widget.TimetableAppWidgetProvider"
             android:exported="true"
             android:label="@string/widget_timetable_label">
@@ -124,6 +140,30 @@
             <meta-data
                 android:name="android.appwidget.provider"
                 android:resource="@xml/widget_campus_quick_info" />
+        </receiver>
+        <receiver
+            android:name=".widget.NextClassCompactWidgetProvider"
+            android:exported="true"
+            android:label="@string/widget_next_class_label">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+                <action android:name="com.slu.campus.action.WIDGET_REFRESH" />
+            </intent-filter>
+            <meta-data
+                android:name="android.appwidget.provider"
+                android:resource="@xml/widget_next_class_compact_info" />
+        </receiver>
+        <receiver
+            android:name=".widget.CampusDigestWidgetProvider"
+            android:exported="true"
+            android:label="@string/widget_digest_label">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+                <action android:name="com.slu.campus.action.WIDGET_REFRESH" />
+            </intent-filter>
+            <meta-data
+                android:name="android.appwidget.provider"
+                android:resource="@xml/widget_campus_digest_info" />
         </receiver>
         <provider
             android:name="androidx.core.content.FileProvider"

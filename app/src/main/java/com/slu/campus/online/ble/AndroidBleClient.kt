@@ -353,16 +353,6 @@ class AndroidBleClient(context: Context) : BleClient {
     }
 }
 
-data class NearbyBleDevice(
-    val name: String,
-    val macAddress: String,
-    val rssi: Int,
-) {
-    val normalizedMac: String get() = MacFormat.normalize(macAddress) ?: macAddress
-    val displayName: String
-        get() = if (name.contains("KLCXKJ-Water", ignoreCase = true)) "校园热水器" else name.ifBlank { "校园热水器" }
-}
-
 /** Discovers devices whose advertised name contains KLCXKJ-Water; server lookup still authorizes binding. */
 @SuppressLint("MissingPermission")
 class BleScanner(

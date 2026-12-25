@@ -108,19 +108,14 @@ object QzxyController {
         }
         if (!closed) return StopWaterOutcome(closedConfirmed = false)
 
-        var lastResult: QzxyConsumeResult? = null
-        for (index in 0 until settleAttempts) {
-            if (index > 0 && delayMs > 0) delay(delayMs)
-            try {
-                val result = remote.consumeResult(session, snCode, orderNo)
-                if (result != null) {
-                    lastResult = result
-                    if (result.amountYuan > 0.0) break
-                }
-            } catch (e: OnlineException) {
-                if (e.sessionExpired) throw e
-            }
-        }
+        val lastResult = QzxySettlement.awaitConsumeResult(
+            remote = remote,
+            session = session,
+            snCode = snCode,
+            orderNo = orderNo,
+            attempts = settleAttempts,
+            delayMs = delayMs,
+        )
         return StopWaterOutcome(closedConfirmed = true, consume = lastResult)
     }
 

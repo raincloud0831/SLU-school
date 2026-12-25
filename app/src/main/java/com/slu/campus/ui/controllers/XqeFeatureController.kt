@@ -98,6 +98,29 @@ internal class XqeFeatureController(
         rawNextWeek = nextWeek
     }
 
+    /** Reloads custom classroom/time overrides for the active term (e.g. after config import). */
+    fun reloadCustomScheduleOverrides() {
+        val xqe = host.state.xqe
+        val termCode = xqe.selectedTerm?.code ?: xqe.week?.termCode
+        val scope = scopeKeyFor(xqe.session, termCode)
+        val rooms = if (scope != null) host.store.loadScopedCourseCustomRooms(scope) else host.store.loadCourseCustomRooms()
+        val times = if (scope != null) host.store.loadScopedCourseCustomTimes(scope) else host.store.loadCourseCustomTimes()
+        host.updateXqe { state ->
+            val periods = state.periodTimes
+            val baseWeek = rawCurrentWeek ?: state.week
+            val updatedWeek = baseWeek?.let { SluBellSchedule.applyToWeek(it, rooms, periods, times) }
+            val baseNext = rawNextWeek ?: state.nextWeekCache
+            val updatedNext = baseNext?.let { SluBellSchedule.applyToWeek(it, rooms, periods, times) }
+            state.copy(
+                courseCustomRooms = rooms,
+                courseCustomTimes = times,
+                week = updatedWeek,
+                nextWeekCache = updatedNext,
+            )
+        }
+        saveTimetableCache()
+    }
+
     private fun resolveWeek(
         raw: XqeWeek,
         periods: Map<Int, XqePeriodTime>,

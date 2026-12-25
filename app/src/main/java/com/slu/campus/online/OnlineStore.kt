@@ -2,6 +2,7 @@ package com.slu.campus.online
 
 import android.content.Context
 import com.slu.campus.data.AppearanceConfig
+import com.slu.campus.data.ClassReminderMode
 import com.slu.campus.data.ThemeMode
 import com.slu.campus.data.ReminderPlanner
 import com.slu.campus.data.ReminderSettings
@@ -59,11 +60,28 @@ class OnlineStore(context: Context) {
         ReminderSettings(
             classReminderEnabled = prefs.getBoolean(KEY_REMINDER_CLASS_ENABLED, false),
             classLeadMinutes = prefs.getInt(KEY_REMINDER_CLASS_LEAD, 10),
+            classReminderMode = runCatching {
+                ClassReminderMode.valueOf(
+                    prefs.getString(KEY_REMINDER_CLASS_MODE, ClassReminderMode.SINGLE.name)
+                        ?: ClassReminderMode.SINGLE.name,
+                )
+            }.getOrDefault(ClassReminderMode.SINGLE),
+            classReminderOffsetsMinutes = runCatching {
+                val raw = prefs.getString(KEY_REMINDER_CLASS_OFFSETS, null) ?: return@runCatching emptyList()
+                val array = JSONArray(raw)
+                val parsed = buildList {
+                    for (index in 0 until array.length()) {
+                        add(array.optInt(index, -1))
+                    }
+                }
+                ReminderPlanner.normalizeClassLeadOffsets(parsed)
+            }.getOrDefault(emptyList()),
             deviceReminderEnabled = prefs.getBoolean(KEY_REMINDER_DEVICE_ENABLED, true),
             lowBalanceReminderEnabled = prefs.getBoolean(KEY_REMINDER_LOW_BALANCE_ENABLED, false),
             lowBalanceThresholdYuan = prefs.getInt(KEY_REMINDER_LOW_BALANCE_THRESHOLD, 20),
             libraryReminderEnabled = prefs.getBoolean(KEY_REMINDER_LIBRARY_ENABLED, true),
             libraryLeadDays = prefs.getInt(KEY_REMINDER_LIBRARY_LEAD_DAYS, 3),
+            backgroundKeepAliveEnabled = prefs.getBoolean(KEY_REMINDER_KEEP_ALIVE_ENABLED, true),
         ),
     )
 
@@ -72,11 +90,17 @@ class OnlineStore(context: Context) {
         prefs.edit()
             .putBoolean(KEY_REMINDER_CLASS_ENABLED, normalized.classReminderEnabled)
             .putInt(KEY_REMINDER_CLASS_LEAD, normalized.classLeadMinutes)
+            .putString(KEY_REMINDER_CLASS_MODE, normalized.classReminderMode.name)
+            .putString(
+                KEY_REMINDER_CLASS_OFFSETS,
+                JSONArray(normalized.classReminderOffsetsMinutes).toString(),
+            )
             .putBoolean(KEY_REMINDER_DEVICE_ENABLED, normalized.deviceReminderEnabled)
             .putBoolean(KEY_REMINDER_LOW_BALANCE_ENABLED, normalized.lowBalanceReminderEnabled)
             .putInt(KEY_REMINDER_LOW_BALANCE_THRESHOLD, normalized.lowBalanceThresholdYuan)
             .putBoolean(KEY_REMINDER_LIBRARY_ENABLED, normalized.libraryReminderEnabled)
             .putInt(KEY_REMINDER_LIBRARY_LEAD_DAYS, normalized.libraryLeadDays)
+            .putBoolean(KEY_REMINDER_KEEP_ALIVE_ENABLED, normalized.backgroundKeepAliveEnabled)
             .apply()
     }
 
@@ -298,6 +322,56 @@ class OnlineStore(context: Context) {
         if (root.length() == 0) editor.remove(KEY_COURSE_CUSTOM_TIMES_SCOPED)
         else editor.putString(KEY_COURSE_CUSTOM_TIMES_SCOPED, root.toString())
         editor.apply()
+    }
+
+    /**
+     * Exports all scoped custom rooms keyed solely by trailing `termCode` so student userId /
+     * schoolCode never leave the device in a local config backup.
+     */
+    fun loadAllScopedCourseCustomRoomsByTerm(): Map<String, Map<String, String>> = runCatching {
+        val raw = prefs.getString(KEY_COURSE_CUSTOM_ROOMS_SCOPED, null) ?: return emptyMap()
+        val root = JSONObject(raw)
+        val out = LinkedHashMap<String, MutableMap<String, String>>()
+        root.keys().forEach { scopeKey ->
+            val termCode = scopeKey.substringAfterLast('|').trim()
+            val scopeObj = root.optJSONObject(scopeKey) ?: return@forEach
+            if (termCode.isBlank()) return@forEach
+            val bucket = out.getOrPut(termCode) { LinkedHashMap() }
+            scopeObj.keys().forEach { courseKey ->
+                val room = scopeObj.optString(courseKey).trim().take(MAX_CUSTOM_ROOM_LENGTH)
+                if (courseKey.isNotBlank() && room.isNotBlank()) bucket[courseKey.trim()] = room
+            }
+        }
+        out.filterValues { it.isNotEmpty() }
+    }.getOrDefault(emptyMap())
+
+    /** Exports all scoped custom course times keyed solely by trailing `termCode`. */
+    fun loadAllScopedCourseCustomTimesByTerm(): Map<String, Map<String, com.slu.campus.domain.CourseTimeOverride>> = runCatching {
+        val raw = prefs.getString(KEY_COURSE_CUSTOM_TIMES_SCOPED, null) ?: return emptyMap()
+        val root = JSONObject(raw)
+        val out = LinkedHashMap<String, MutableMap<String, com.slu.campus.domain.CourseTimeOverride>>()
+        root.keys().forEach { scopeKey ->
+            val termCode = scopeKey.substringAfterLast('|').trim()
+            val scopeObj = root.optJSONObject(scopeKey) ?: return@forEach
+            if (termCode.isBlank()) return@forEach
+            val bucket = out.getOrPut(termCode) { LinkedHashMap() }
+            scopeObj.keys().forEach { courseKey ->
+                val row = scopeObj.optJSONObject(courseKey) ?: return@forEach
+                val parsed = com.slu.campus.domain.SluBellSchedule.parseTimeOverride(
+                    row.optString("start"),
+                    row.optString("end"),
+                )
+                if (courseKey.isNotBlank() && parsed != null) bucket[courseKey.trim()] = parsed
+            }
+        }
+        out.filterValues { it.isNotEmpty() }
+    }.getOrDefault(emptyMap())
+
+    fun clearAllScopedCourseCustomOverrides() {
+        prefs.edit()
+            .remove(KEY_COURSE_CUSTOM_ROOMS_SCOPED)
+            .remove(KEY_COURSE_CUSTOM_TIMES_SCOPED)
+            .apply()
     }
     fun loadIgnoredUpdateVersion(): String =
         prefs.getString(KEY_IGNORED_UPDATE_VERSION, "").orEmpty().trim()
@@ -761,11 +835,14 @@ class OnlineStore(context: Context) {
         const val KEY_THEME_MODE = "theme_mode"
         const val KEY_REMINDER_CLASS_ENABLED = "reminder_class_enabled"
         const val KEY_REMINDER_CLASS_LEAD = "reminder_class_lead_minutes"
+        const val KEY_REMINDER_CLASS_MODE = "reminder_class_mode"
+        const val KEY_REMINDER_CLASS_OFFSETS = "reminder_class_offsets_minutes"
         const val KEY_REMINDER_DEVICE_ENABLED = "reminder_device_enabled"
         const val KEY_REMINDER_LOW_BALANCE_ENABLED = "reminder_low_balance_enabled"
         const val KEY_REMINDER_LOW_BALANCE_THRESHOLD = "reminder_low_balance_threshold_yuan"
         const val KEY_REMINDER_LIBRARY_ENABLED = "reminder_library_enabled"
         const val KEY_REMINDER_LIBRARY_LEAD_DAYS = "reminder_library_lead_days"
+        const val KEY_REMINDER_KEEP_ALIVE_ENABLED = "reminder_background_keep_alive"
         const val KEY_DEVICE_ALIASES = "device_aliases_json"
         const val KEY_PINNED_DEVICES = "pinned_devices_json"
         const val KEY_MONTHLY_BUDGET_YUAN = "monthly_budget_yuan"

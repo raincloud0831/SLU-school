@@ -17,8 +17,13 @@ data class MonthlyBorrowProgress(
     val borrowedCount: Int,
     val remainingCount: Int,
     val includesHistory: Boolean,
+    /** Every currently unreturned copy, independent of the selected counting mode. */
     val activeUnreturnedCount: Int = 0,
     val includeAllUnreturned: Boolean = true,
+    /** Currently unreturned copies that are actually included in [borrowedCount]. */
+    val countedUnreturnedCount: Int = 0,
+    /** Returned copies originally borrowed in [month] and not overlapping an active copy. */
+    val returnedThisMonthCount: Int = 0,
 ) {
     val completed: Boolean get() = remainingCount <= 0
     val progressFraction: Float
@@ -59,11 +64,12 @@ private fun sameLibraryTimestamp(a: String, b: String): Boolean {
  * splits renewals into multiple history rows or shifts Borrowing.aspx's borrow date to the renewal
  * timestamp.
  *
- * Two configurable modes:
- * - [includeAllUnreturned] = `true` (default): counts every currently borrowed (unreturned) copy
- *   plus returned copies originally borrowed in [targetMonth].
- * - [includeAllUnreturned] = `false`: counts only copies whose original borrow date falls in
- *   [targetMonth] (cross-month renewals and prior-month unreturned loans are excluded).
+ * Two configurable modes, literally matching the UI switch "统计含当前已借未还":
+ * - [includeAllUnreturned] = `true` (default): returned copies originally borrowed in
+ *   [targetMonth] **plus every currently unreturned copy** (regardless of borrow month).
+ * - [includeAllUnreturned] = `false`: only returned copies originally borrowed in [targetMonth];
+ *   currently unreturned copies are excluded entirely. Turning the switch on therefore always
+ *   adds exactly the current unreturned book count (deduplicated once per copy).
  */
 fun calculateMonthlyBorrowProgress(
     loans: List<LibraryLoan>,
@@ -75,8 +81,8 @@ fun calculateMonthlyBorrowProgress(
 ): MonthlyBorrowProgress {
     val safeGoal = normalizeLibraryMonthlyGoal(goal)
     val merged = mergeLibraryHistoryWithLoans(history, loans)
-    val countedCopies = LinkedHashSet<String>()
-    var activeCount = 0
+    val allActiveCopies = LinkedHashSet<String>()
+    val returnedTargetMonth = LinkedHashSet<String>()
 
     // Resolve earliest original borrow date for chained renewal rows of the same copy.
     val historyByCopy = merged.groupBy { bookCopyIdentity(it.callNumber, it.title) }
@@ -98,38 +104,31 @@ fun calculateMonthlyBorrowProgress(
         return parseLibraryDate(cursor.borrowDate) ?: ownDate
     }
 
-    if (includeAllUnreturned) {
-        // 1. Count all currently borrowed (unreturned) copies first, deduplicated by copy identity.
-        merged.forEach { item ->
-            if (!item.currentlyBorrowed) return@forEach
-            val identity = bookCopyIdentity(item.callNumber, item.title)
-            if (identity.isBlank()) return@forEach
-            if (countedCopies.add(identity)) {
-                activeCount += 1
-            }
-        }
-        // 2. Count returned copies borrowed in targetMonth without double-counting any renewed active copy.
-        merged.forEach { item ->
-            if (item.currentlyBorrowed) return@forEach
+    merged.forEach { item ->
+        val identity = bookCopyIdentity(item.callNumber, item.title)
+        if (identity.isBlank()) return@forEach
+        if (item.currentlyBorrowed) {
+            allActiveCopies.add(identity)
+        } else {
+            // A stale cached active row is demoted by normalizeLibraryHistory without inventing
+            // a return timestamp; only rows with a real return/renewal timestamp count as returned.
+            if (item.returnDate.isBlank() && item.renewDate.isBlank()) return@forEach
             val date = originalBorrowDateOf(item) ?: return@forEach
-            if (YearMonth.from(date) != targetMonth) return@forEach
-            val identity = bookCopyIdentity(item.callNumber, item.title)
-            if (identity.isBlank()) return@forEach
-            countedCopies.add(identity)
-        }
-    } else {
-        // Strict target-month mode: only copies whose original borrow date falls in targetMonth.
-        merged.forEach { item ->
-            val date = originalBorrowDateOf(item) ?: return@forEach
-            if (YearMonth.from(date) != targetMonth) return@forEach
-            val identity = bookCopyIdentity(item.callNumber, item.title)
-            if (identity.isBlank()) return@forEach
-            if (countedCopies.add(identity) && item.currentlyBorrowed) {
-                activeCount += 1
-            }
+            if (YearMonth.from(date) == targetMonth) returnedTargetMonth.add(identity)
         }
     }
 
+    // Keep the two sides disjoint so ON minus OFF is exactly the number of current unreturned
+    // copies, even for a copy that was returned and borrowed again in the same month.
+    val returnedOnly = returnedTargetMonth.filterTo(LinkedHashSet()) { it !in allActiveCopies }
+    val countedCopies = if (includeAllUnreturned) {
+        LinkedHashSet<String>().apply {
+            addAll(allActiveCopies)
+            addAll(returnedOnly)
+        }
+    } else {
+        returnedOnly
+    }
     val count = countedCopies.size
     return MonthlyBorrowProgress(
         month = targetMonth,
@@ -137,8 +136,10 @@ fun calculateMonthlyBorrowProgress(
         borrowedCount = count,
         remainingCount = (safeGoal - count).coerceAtLeast(0),
         includesHistory = includesHistory,
-        activeUnreturnedCount = activeCount,
+        activeUnreturnedCount = allActiveCopies.size,
         includeAllUnreturned = includeAllUnreturned,
+        countedUnreturnedCount = if (includeAllUnreturned) allActiveCopies.size else 0,
+        returnedThisMonthCount = returnedOnly.size,
     )
 }
 
@@ -175,7 +176,7 @@ fun normalizeLibraryHistory(
     items: List<LibraryHistoryItem>,
     activeLoans: List<LibraryLoan>,
 ): List<LibraryHistoryItem> {
-    if (items.isEmpty() || activeLoans.isEmpty()) return items
+    if (items.isEmpty()) return items
     val currentIndices = mutableSetOf<Int>()
     for (loan in activeLoans) {
         // After a renewal Borrowing.aspx's "借书时间" becomes the renewal time, which matches
@@ -215,7 +216,10 @@ fun normalizeLibraryHistory(
                 currentlyBorrowed = true,
             )
         } else {
-            item
+            // Cached history rows may still carry currentlyBorrowed=true from an earlier sync.
+            // When a fresh active-loan list no longer contains that copy, it must be demoted so a
+            // returned book is not counted as unreturned forever until history is re-fetched.
+            if (item.currentlyBorrowed) item.copy(currentlyBorrowed = false) else item
         }
     }
 }

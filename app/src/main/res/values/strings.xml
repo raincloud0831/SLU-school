@@ -4,7 +4,11 @@
     <string name="widget_timetable_label">今日课表</string>
     <string name="widget_timetable_desc">在桌面查看今日下一节课、教室与明日早课预告，点击直达课表。</string>
     <string name="widget_quick_label">余额与校园快捷</string>
-    <string name="widget_quick_desc">在桌面查看一卡通与趣智钱包缓存余额，一键直达课表、一卡通、洗澡与扫码。</string>
+    <string name="widget_quick_desc">在桌面查看一卡通与趣智多项目钱包余额（支持低余额高亮），一键直达课表、洗澡、扫码与图书馆。</string>
+    <string name="widget_next_class_label">下一节课胶囊</string>
+    <string name="widget_next_class_desc">4×1 紧凑桌面横条，实时展示距离上课倒计时、课程名与分楼栋作息教室。</string>
+    <string name="widget_digest_label">校园动态与考试倒计时</string>
+    <string name="widget_digest_desc">一屏速览最近考试倒计时、图书馆本月借阅目标进度与宿舍外出报备状态。</string>
     <string name="shortcut_timetable_short">今日课表</string>
     <string name="shortcut_timetable_long">打开今日课程表</string>
     <string name="shortcut_scan_short">扫码绑定</string>

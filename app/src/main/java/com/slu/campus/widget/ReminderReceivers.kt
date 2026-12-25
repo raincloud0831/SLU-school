@@ -1,8 +1,18 @@
 package com.slu.campus.widget
 
+import android.app.AlarmManager
+import android.app.PendingIntent
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
+import com.slu.campus.data.ReminderPlanner
+import com.slu.campus.online.LifeCategory
+import com.slu.campus.online.QzxyBackgroundSettlements
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
 
 class ClassReminderReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
@@ -23,7 +33,7 @@ class ClassReminderReceiver : BroadcastReceiver() {
         ReminderNotifications.showClassReminder(
             context = context,
             requestCode = intent.getIntExtra(EXTRA_REQUEST_CODE, 0),
-            title = if (lead > 0) "$lead 分钟后上课：$course" else "即将上课：$course",
+            title = if (lead > 0) "${ReminderPlanner.formatClassLead(lead)}后上课：$course" else "即将上课：$course",
             text = detail,
         )
     }
@@ -43,19 +53,109 @@ class ClassReminderReceiver : BroadcastReceiver() {
 class DeviceReminderReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
         val kindKey = intent.getStringExtra(EXTRA_DEVICE_KIND).orEmpty()
-        ReminderScheduler.clearFiredDevicePlan(context, kindKey)
-        ReminderNotifications.cancelOngoingDeviceStatusByKey(context, kindKey)
+        val modeName = intent.getStringExtra(EXTRA_MODE_NAME).orEmpty()
+        val deviceSn = intent.getStringExtra(EXTRA_DEVICE_SN).orEmpty()
+        val orderId = intent.getStringExtra(EXTRA_ORDER_ID).orEmpty()
+        val retryAttempt = intent.getIntExtra(EXTRA_RETRY_ATTEMPT, 0)
+        val isRetry = intent.action == ACTION_WATER_SETTLEMENT_RETRY || retryAttempt > 0
+        if (!isRetry) {
+            ReminderScheduler.clearFiredDevicePlan(context, kindKey)
+            ReminderNotifications.cancelOngoingDeviceStatusByKey(context, kindKey)
+        }
+        val kind = DeviceKind.entries.firstOrNull { it.key == kindKey }
+        if ((kind == DeviceKind.SHOWER || kind == DeviceKind.DRINKING) &&
+            deviceSn.isNotBlank() && orderId.isNotBlank()
+        ) {
+            val pendingResult = goAsync()
+            val appContext = context.applicationContext
+            CoroutineScope(SupervisorJob() + Dispatchers.IO).launch {
+                try {
+                    val category = if (kind == DeviceKind.DRINKING) LifeCategory.DRINKING else LifeCategory.SHOWER
+                    val amount = withTimeoutOrNull(8_000L) {
+                        QzxyBackgroundSettlements.awaitConfirmedAmount(
+                            context = appContext,
+                            snCode = deviceSn,
+                            orderNo = orderId,
+                            attempts = if (isRetry) 3 else 2,
+                            delayMs = 1_000L,
+                        )
+                    }
+                    if (amount != null) {
+                        ReminderNotifications.showWaterFinished(
+                            context = appContext,
+                            category = category,
+                            deviceLabel = modeName.ifBlank { kind.label },
+                            amountYuan = amount,
+                            orderNo = orderId,
+                        )
+                    } else if (retryAttempt < MAX_WATER_SETTLEMENT_RETRIES) {
+                        scheduleWaterSettlementRetry(
+                            context = appContext,
+                            kind = kind,
+                            displayName = modeName,
+                            deviceSn = deviceSn,
+                            orderId = orderId,
+                            nextAttempt = retryAttempt + 1,
+                        )
+                    } else {
+                        ReminderNotifications.showWaterAmountPending(
+                            context = appContext,
+                            category = category,
+                            deviceLabel = modeName.ifBlank { kind.label },
+                        )
+                    }
+                } finally {
+                    pendingResult.finish()
+                }
+            }
+            return
+        }
         ReminderNotifications.showDeviceReminder(
             context = context,
             kindKey = kindKey,
-            modeName = intent.getStringExtra(EXTRA_MODE_NAME).orEmpty(),
+            modeName = modeName,
         )
+    }
+
+    private fun scheduleWaterSettlementRetry(
+        context: Context,
+        kind: DeviceKind,
+        displayName: String,
+        deviceSn: String,
+        orderId: String,
+        nextAttempt: Int,
+    ) {
+        runCatching {
+            val manager = context.getSystemService(AlarmManager::class.java) ?: return
+            val intent = Intent(context, DeviceReminderReceiver::class.java).apply {
+                action = ACTION_WATER_SETTLEMENT_RETRY
+                putExtra(EXTRA_DEVICE_KIND, kind.key)
+                putExtra(EXTRA_MODE_NAME, displayName)
+                putExtra(EXTRA_DEVICE_SN, deviceSn)
+                putExtra(EXTRA_ORDER_ID, orderId)
+                putExtra(EXTRA_RETRY_ATTEMPT, nextAttempt)
+            }
+            val pending = PendingIntent.getBroadcast(
+                context,
+                WATER_RETRY_REQUEST_BASE + kind.requestCode,
+                intent,
+                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+            )
+            ReminderScheduler.scheduleAlarm(manager, System.currentTimeMillis() + 12_000L, pending)
+        }
     }
 
     companion object {
         const val ACTION_DEVICE_REMINDER = "com.slu.campus.action.DEVICE_REMINDER"
+        const val ACTION_WATER_SETTLEMENT_RETRY = "com.slu.campus.action.WATER_SETTLEMENT_RETRY"
         const val EXTRA_DEVICE_KIND = "device_kind"
         const val EXTRA_MODE_NAME = "mode_name"
+        const val EXTRA_ACCOUNT_ID = "account_id"
+        const val EXTRA_DEVICE_SN = "device_sn"
+        const val EXTRA_ORDER_ID = "order_id"
+        const val EXTRA_RETRY_ATTEMPT = "retry_attempt"
+        const val WATER_RETRY_REQUEST_BASE = 73_000
+        const val MAX_WATER_SETTLEMENT_RETRIES = 8
     }
 }
 
@@ -63,10 +163,9 @@ class BootCompletedReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
         if (intent.action == Intent.ACTION_BOOT_COMPLETED || intent.action == Intent.ACTION_MY_PACKAGE_REPLACED) {
             ReminderNotifications.ensureChannels(context)
-            ReminderScheduler.restoreClassAlarms(context)
-            ReminderScheduler.restoreDeviceAlarms(context)
-            LibraryReminderScheduler.restore(context)
+            ReminderScheduler.restoreAll(context)
             CampusWidgets.refreshAll(context)
+            CampusKeepAliveService.startIfEnabled(context)
         }
     }
 }

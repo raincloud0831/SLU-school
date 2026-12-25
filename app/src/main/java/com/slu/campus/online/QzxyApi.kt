@@ -423,12 +423,14 @@ class QzxyApi(
         }
         val data = envelope.dataObject() ?: return null
         // consumeMoney is in 厘 (1/1000 yuan) for this endpoint, unlike the bill list.
-        val milliYuan = data.doubleOrNull("consumeMoney") ?: 0.0
+        val rawMoney = data.doubleOrNull("consumeMoney")
+            ?: data.stringOrNull("consumeMoney")?.trim()?.toDoubleOrNull()
         return QzxyConsumeResult(
-            amountYuan = milliYuan / 1000.0,
+            amountYuan = (rawMoney ?: 0.0) / 1000.0,
             consumeTime = data.stringOrNull("consumeTime") ?: data.stringOrNull("consumeDate"),
             orderNo = data.stringOrNull("orderNo") ?: orderNo,
             preDeductAfterRaw = data.doubleOrNull("preDeductMoneyAfter"),
+            amountConfirmed = rawMoney != null,
         )
     }
 

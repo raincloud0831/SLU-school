@@ -16,6 +16,7 @@ data class CachedQzxyWallets(
     val wallet: QzxyWallet?,
     val projectWallets: Map<String, QzxyWallet>,
     val updatedAtMs: Long,
+    val projectNames: Map<String, String> = emptyMap(),
 )
 
 data class CachedYktBalance(
@@ -170,6 +171,12 @@ class OfflineCacheStore(context: Context) {
                 put(activeProjectId, wallet)
             }
         }
+        val namesMap = buildMap<String, String> {
+            projectWallets.forEach { (projectId, summary) ->
+                val label = summary.projectName.trim()
+                if (projectId.isNotBlank() && label.isNotBlank()) put(projectId, label)
+            }
+        }
         if (wallet == null && walletsMap.isEmpty()) return
         runCatching {
             val root = JSONObject()
@@ -183,6 +190,14 @@ class OfflineCacheStore(context: Context) {
                     walletsMap.forEach { (pid, w) -> put(pid, encodeQzxyWallet(w)) }
                 },
             )
+            if (namesMap.isNotEmpty()) {
+                root.put(
+                    "projectNames",
+                    JSONObject().apply {
+                        namesMap.forEach { (pid, name) -> put(pid, name) }
+                    },
+                )
+            }
             prefs.edit().putString(KEY_QZXY_WALLETS, root.toString()).apply()
         }
     }
@@ -202,6 +217,14 @@ class OfflineCacheStore(context: Context) {
                     }
                 }
             }
+            val projectNames = buildMap<String, String> {
+                root.optJSONObject("projectNames")?.let { obj ->
+                    obj.keys().forEach { pid ->
+                        val name = obj.optString(pid).trim()
+                        if (pid.isNotBlank() && name.isNotBlank()) put(pid, name)
+                    }
+                }
+            }
             if (wallet == null && projectWallets.isEmpty()) return null
             CachedQzxyWallets(
                 userId = userId,
@@ -209,6 +232,7 @@ class OfflineCacheStore(context: Context) {
                 wallet = wallet,
                 projectWallets = projectWallets,
                 updatedAtMs = root.long("updatedAtMs"),
+                projectNames = projectNames,
             )
         }.getOrNull()
     }

@@ -112,6 +112,9 @@ fun WasherScreen(
     LaunchedEffect(device?.macAddress, session?.loginCode) {
         if (session != null && device != null) {
             viewModel.refreshWasher()
+            // refreshWasher currently owns the busy slot; the controller queues this request
+            // and loads modes automatically as soon as the status refresh completes.
+            viewModel.loadWasherModes()
         }
     }
     LaunchedEffect(ownRunning, othersRunning) {
@@ -226,9 +229,6 @@ fun WasherScreen(
 
                     if (device.needsBluetoothControl) {
                         InfoNote("该设备被标记为蓝牙设备，云端启动可能不可用；如启动失败请使用趣智校园官方 App。")
-                        Spacer(modifier = Modifier.height(10.dp))
-                    } else if (!device.belongsToProject(session.projectId)) {
-                        InfoNote("该设备属于其他校园项目，请重新扫码该设备以自动切换项目后重试。")
                         Spacer(modifier = Modifier.height(10.dp))
                     }
 
@@ -361,7 +361,7 @@ fun WasherScreen(
                                         Spacer(modifier = Modifier.height(16.dp))
                                         PrimaryActionButton(
                                             text = if (washer.busy == "start") "正在启动…" else "选择洗衣模式",
-                                            enabled = washer.busy == null && !device.needsBluetoothControl && device.belongsToProject(session.projectId),
+                                            enabled = washer.busy == null && !device.needsBluetoothControl,
                                             onClick = { showModes = true },
                                             leadingIcon = Icons.Rounded.LocalLaundryService,
                                         )

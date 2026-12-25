@@ -204,6 +204,13 @@ class QzxyProtocolTest {
         val result = api.consumeResult(session, "SN-1", "ORDER-1")
         assertEquals(0.04, result!!.amountYuan, 0.0000001)
         assertEquals("ORDER-1", result.orderNo)
+        assertTrue(result.amountConfirmed)
+
+        enqueueJson("""{"success":true,"errorCode":0,"data":{}}""")
+        val missingMoney = api.consumeResult(session, "SN-1", "ORDER-2")
+        assertNotNull(missingMoney)
+        assertEquals(0.0, missingMoney!!.amountYuan, 0.0)
+        assertFalse(missingMoney.amountConfirmed)
     }
 
     @Test

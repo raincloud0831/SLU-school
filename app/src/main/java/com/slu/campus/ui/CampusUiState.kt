@@ -137,6 +137,9 @@ sealed interface QzxyPaymentLaunch {
 }
 
 data class QzxyRechargeUiState(
+    /** Project this recharge page targets; independent from the active wallet/project session. */
+    val targetProjectId: String? = null,
+    val targetProjectName: String = "",
     val loaded: Boolean = false,
     val loading: Boolean = false,
     val channels: List<QzxyRechargeChannel> = emptyList(),
@@ -296,6 +299,8 @@ data class QzxyUiState(
     val deviceAliases: Map<String, String> = emptyMap(),
     /** Favourite devices pinned to the top of their category's switcher. */
     val pinnedDeviceMacs: Set<String> = emptySet(),
+    /** Read-only server device names used as location hints for nearby Bluetooth scan results. */
+    val nearbyBleLabels: Map<String, String> = emptyMap(),
 ) {
     val isLoggedIn: Boolean get() = session != null
 

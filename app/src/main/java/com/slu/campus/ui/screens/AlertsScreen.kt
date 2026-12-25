@@ -22,7 +22,9 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Alarm
@@ -31,8 +33,10 @@ import androidx.compose.material.icons.rounded.Notifications
 import androidx.compose.material.icons.rounded.NotificationsActive
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
@@ -44,12 +48,14 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import androidx.core.app.NotificationManagerCompat
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
+import com.slu.campus.data.ClassReminderMode
 import com.slu.campus.data.ReminderPlanner
 import com.slu.campus.data.ReminderSettings
 import com.slu.campus.ui.CampusUiState
@@ -64,6 +70,7 @@ import com.slu.campus.ui.components.PrimaryActionButton
 import com.slu.campus.ui.components.SecondaryActionButton
 import com.slu.campus.ui.components.SectionHeader
 import com.slu.campus.widget.LibraryReminderScheduler
+import com.slu.campus.widget.KeepAliveHelper
 import com.slu.campus.widget.ReminderNotifications
 import com.slu.campus.widget.ReminderScheduler
 
@@ -77,6 +84,10 @@ fun AlertsScreen(
     val xqe = state.xqe
     var notificationsEnabled by remember { mutableStateOf(NotificationManagerCompat.from(context).areNotificationsEnabled()) }
     var exactAlarmAllowed by remember { mutableStateOf(ReminderNotifications.canScheduleExactAlarms(context)) }
+    var batteryOptimizationIgnored by remember { mutableStateOf(KeepAliveHelper.isIgnoringBatteryOptimizations(context)) }
+    var customSingleInput by remember(settings.classLeadMinutes) { mutableStateOf(settings.classLeadMinutes.toString()) }
+    var customMultiInput by remember { mutableStateOf("") }
+    var customMultiInvalid by remember { mutableStateOf(false) }
     var refreshTick by remember { mutableIntStateOf(0) }
     val scheduleSnapshot = remember(
         refreshTick,
@@ -103,6 +114,7 @@ fun AlertsScreen(
             if (event == Lifecycle.Event.ON_RESUME) {
                 notificationsEnabled = NotificationManagerCompat.from(context).areNotificationsEnabled()
                 exactAlarmAllowed = ReminderNotifications.canScheduleExactAlarms(context)
+                batteryOptimizationIgnored = KeepAliveHelper.isIgnoringBatteryOptimizations(context)
                 refreshTick++
             }
         }
@@ -146,6 +158,68 @@ fun AlertsScreen(
     fun update(next: ReminderSettings, turningOn: Boolean = false) {
         if (turningOn) requestPermission()
         viewModel.updateReminderSettings(next)
+    }
+
+    fun applySingleLead() {
+        val minutes = customSingleInput.trim().toIntOrNull()
+        if (minutes == null || minutes !in ReminderPlanner.MIN_CLASS_LEAD_MINUTES..ReminderPlanner.MAX_CLASS_LEAD_MINUTES) {
+            viewModel.notify("请输入 1–1440 之间的提前分钟数")
+            return
+        }
+        update(settings.copy(classLeadMinutes = minutes, classReminderOffsetsMinutes = emptyList()))
+    }
+
+    fun updateMultipleOffsets(offsets: List<Int>) {
+        val cleaned = ReminderPlanner.normalizeClassLeadOffsets(offsets)
+        if (cleaned.isEmpty()) {
+            viewModel.notify("多次提醒至少保留一个提前时间")
+            return
+        }
+        update(
+            settings.copy(
+                classReminderMode = ClassReminderMode.MULTIPLE,
+                classReminderOffsetsMinutes = cleaned,
+            ),
+        )
+    }
+
+    fun toggleMultipleOffset(minutes: Int) {
+        val current = settings.classLeadOffsetsMinutes
+        if (minutes in current) {
+            if (current.size <= 1) {
+                viewModel.notify("多次提醒至少保留一个提前时间")
+            } else {
+                updateMultipleOffsets(current - minutes)
+            }
+        } else if (current.size >= ReminderPlanner.MAX_CLASS_REMINDER_SLOTS) {
+            viewModel.notify("最多设置 ${ReminderPlanner.MAX_CLASS_REMINDER_SLOTS} 个提醒时间")
+        } else {
+            updateMultipleOffsets(current + minutes)
+        }
+    }
+
+    fun addCustomMultipleOffset() {
+        val minutes = customMultiInput.trim().toIntOrNull()
+        val current = settings.classLeadOffsetsMinutes
+        when {
+            minutes == null || minutes !in ReminderPlanner.MIN_CLASS_LEAD_MINUTES..ReminderPlanner.MAX_CLASS_LEAD_MINUTES -> {
+                customMultiInvalid = true
+                viewModel.notify("请输入 1–1440 之间的提前分钟数")
+            }
+            minutes in current -> {
+                customMultiInvalid = false
+                viewModel.notify("已包含提前 ${ReminderPlanner.formatClassLead(minutes)}的提醒")
+            }
+            current.size >= ReminderPlanner.MAX_CLASS_REMINDER_SLOTS -> {
+                customMultiInvalid = false
+                viewModel.notify("最多设置 ${ReminderPlanner.MAX_CLASS_REMINDER_SLOTS} 个提醒时间")
+            }
+            else -> {
+                customMultiInvalid = false
+                customMultiInput = ""
+                updateMultipleOffsets(current + minutes)
+            }
+        }
     }
 
     DetailScaffold(title = "提醒与通知", onBack = viewModel::closeDetail) {
@@ -203,7 +277,7 @@ fun AlertsScreen(
                             Text(
                                 text = buildString {
                                     if (scheduleSnapshot.upcomingClassCount > 0) {
-                                        append("本周已排期 ${scheduleSnapshot.upcomingClassCount} 节上课提醒")
+                                        append("本周已排期 ${scheduleSnapshot.upcomingClassCount} 次上课提醒")
                                         scheduleSnapshot.nextClassSummary?.let { append("（下一条：$it）") }
                                     } else {
                                         append("当前暂无待触发的上课提醒")
@@ -256,6 +330,76 @@ fun AlertsScreen(
             Spacer(modifier = Modifier.height(18.dp))
 
             SectionHeader(
+                title = "后台保活与提醒可靠性",
+                supporting = "前台常驻服务 + 系统闹钟 + 重启恢复",
+            )
+            Spacer(modifier = Modifier.height(10.dp))
+            CampusCard(contentPadding = PaddingValues(16.dp)) {
+                SettingSwitchRow(
+                    title = "后台常驻保活服务",
+                    subtitle = "划掉最近任务后仍尽量保持提醒进程；状态栏会有一条低优先级常驻通知",
+                    checked = settings.backgroundKeepAliveEnabled,
+                    onCheckedChange = { checked ->
+                        update(settings.copy(backgroundKeepAliveEnabled = checked), turningOn = checked)
+                    },
+                )
+                Spacer(modifier = Modifier.height(8.dp))
+                Text(
+                    text = if (batteryOptimizationIgnored) {
+                        "已允许忽略电池优化。建议同时在厂商的「自启动 / 后台运行」页面将本应用设为允许。"
+                    } else {
+                        "系统可能仍限制电池优化下的后台进程。请允许忽略电池优化，并在厂商的「自启动 / 后台管理」中允许本应用后台运行。"
+                    },
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                if (!exactAlarmAllowed && settings.backgroundKeepAliveEnabled) {
+                    Spacer(modifier = Modifier.height(6.dp))
+                    Text(
+                        text = "尚未开启精确闹钟权限：常驻服务若被系统清理，后台自动拉回可能被 Android 12+ 拦截。请开启上方的「精确闹钟」权限以提升恢复成功率。",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.error,
+                    )
+                }
+                Spacer(modifier = Modifier.height(6.dp))
+                Text(
+                    text = "保活建议：${KeepAliveHelper.backgroundPolicyHint(context)}",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                if (!batteryOptimizationIgnored) {
+                    Spacer(modifier = Modifier.height(10.dp))
+                    SecondaryActionButton(
+                        text = "允许忽略电池优化",
+                        onClick = {
+                            if (!KeepAliveHelper.requestIgnoreBatteryOptimizations(context)) {
+                                viewModel.notify("无法打开电池优化设置，请在系统应用设置中手动允许后台运行")
+                            }
+                        },
+                        leadingIcon = Icons.Rounded.Alarm,
+                    )
+                }
+                Spacer(modifier = Modifier.height(8.dp))
+                SecondaryActionButton(
+                    text = "打开自启动 / 后台管理",
+                    onClick = {
+                        batteryOptimizationIgnored = KeepAliveHelper.isIgnoringBatteryOptimizations(context)
+                        if (!KeepAliveHelper.openManufacturerBackgroundSettings(context)) {
+                            viewModel.notify("无法打开厂商后台设置，请在系统应用设置中手动允许自启动与后台运行")
+                        }
+                    },
+                    leadingIcon = Icons.Rounded.NotificationsActive,
+                )
+                Spacer(modifier = Modifier.height(8.dp))
+                Text(
+                    text = "提示：手动在系统设置里「强行停止」应用后，Android 会清除闹钟并禁止应用自行恢复，需要再次打开本应用。部分厂商系统还需在最近任务中锁定本应用。",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+            Spacer(modifier = Modifier.height(18.dp))
+
+            SectionHeader(
                 title = "上课提醒",
                 supporting = if (xqe.isBound) "按已同步的当前周课表提醒" else "绑定喜鹊儿并同步课表后生效",
             )
@@ -282,19 +426,126 @@ fun AlertsScreen(
                     Column(modifier = Modifier.fillMaxWidth()) {
                         Spacer(modifier = Modifier.height(12.dp))
                         Text(
-                            text = "提前时间",
+                            text = "提醒方式",
                             style = MaterialTheme.typography.labelMedium,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
                         Spacer(modifier = Modifier.height(8.dp))
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            ReminderPlanner.CLASS_LEAD_OPTIONS.forEach { minutes ->
+                            ClassReminderMode.entries.forEach { mode ->
                                 ChoicePill(
-                                    text = "$minutes 分钟",
-                                    selected = settings.classLeadMinutes == minutes,
-                                    onClick = { update(settings.copy(classLeadMinutes = minutes)) },
+                                    text = mode.label,
+                                    selected = settings.classReminderMode == mode,
+                                    onClick = {
+                                        if (settings.classReminderMode != mode) {
+                                            if (mode == ClassReminderMode.SINGLE) {
+                                                update(
+                                                    settings.copy(
+                                                        classReminderMode = ClassReminderMode.SINGLE,
+                                                        classReminderOffsetsMinutes = emptyList(),
+                                                    ),
+                                                )
+                                            } else {
+                                                updateMultipleOffsets(settings.classLeadOffsetsMinutes)
+                                            }
+                                        }
+                                    },
                                 )
                             }
+                        }
+                        Spacer(modifier = Modifier.height(12.dp))
+                        if (settings.classReminderMode == ClassReminderMode.SINGLE) {
+                            Text(
+                                text = "单次提醒 · 提前时间",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                            Spacer(modifier = Modifier.height(8.dp))
+                            Row(
+                                modifier = Modifier.horizontalScroll(rememberScrollState()),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                ReminderPlanner.CLASS_SINGLE_PRESETS.forEach { minutes ->
+                                    ChoicePill(
+                                        text = ReminderPlanner.formatClassLead(minutes),
+                                        selected = settings.classLeadMinutes == minutes,
+                                        onClick = { update(settings.copy(classLeadMinutes = minutes)) },
+                                    )
+                                }
+                            }
+                            Spacer(modifier = Modifier.height(8.dp))
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                val singleValue = customSingleInput.trim().toIntOrNull()
+                                val singleValid = singleValue != null && singleValue in ReminderPlanner.MIN_CLASS_LEAD_MINUTES..ReminderPlanner.MAX_CLASS_LEAD_MINUTES
+                                OutlinedTextField(
+                                    value = customSingleInput,
+                                    onValueChange = { raw -> customSingleInput = raw.filter { it.isDigit() }.take(4) },
+                                    modifier = Modifier.weight(1f),
+                                    singleLine = true,
+                                    isError = customSingleInput.isNotBlank() && !singleValid,
+                                    label = { Text("自定义提前分钟（1–1440）") },
+                                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                                )
+                                Spacer(modifier = Modifier.width(6.dp))
+                                TextButton(enabled = singleValid, onClick = ::applySingleLead) {
+                                    Text("应用")
+                                }
+                            }
+                            Spacer(modifier = Modifier.height(6.dp))
+                            Text(
+                                text = "当前：每节课提前 ${ReminderPlanner.formatClassLead(settings.classLeadMinutes)}提醒 1 次，可自由输入 1–1440 分钟。",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        } else {
+                            Text(
+                                text = "多次提醒 · 提前时间（可自由组合，最多 ${ReminderPlanner.MAX_CLASS_REMINDER_SLOTS} 个）",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                            Spacer(modifier = Modifier.height(8.dp))
+                            Row(
+                                modifier = Modifier.horizontalScroll(rememberScrollState()),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                ReminderPlanner.CLASS_MULTI_PRESETS.forEach { minutes ->
+                                    ChoicePill(
+                                        text = ReminderPlanner.formatClassLead(minutes),
+                                        selected = minutes in settings.classLeadOffsetsMinutes,
+                                        onClick = { toggleMultipleOffset(minutes) },
+                                    )
+                                }
+                            }
+                            Spacer(modifier = Modifier.height(8.dp))
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                OutlinedTextField(
+                                    value = customMultiInput,
+                                    onValueChange = { raw ->
+                                        customMultiInput = raw.filter { it.isDigit() }.take(4)
+                                        customMultiInvalid = false
+                                    },
+                                    modifier = Modifier.weight(1f),
+                                    singleLine = true,
+                                    isError = customMultiInvalid,
+                                    label = { Text("自定义提前分钟（1–1440）") },
+                                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                                )
+                                Spacer(modifier = Modifier.width(6.dp))
+                                TextButton(
+                                    enabled = customMultiInput.isNotBlank(),
+                                    onClick = ::addCustomMultipleOffset,
+                                ) {
+                                    Text("添加")
+                                }
+                            }
+                            Spacer(modifier = Modifier.height(6.dp))
+                            Text(
+                                text = "已选 ${settings.classLeadOffsetsMinutes.size} 次：" +
+                                    settings.classLeadOffsetsMinutes.joinToString("、") { ReminderPlanner.formatClassLead(it) } +
+                                    "。每节课会在这些时间点分别提醒。",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
                         }
                         Spacer(modifier = Modifier.height(10.dp))
                         Text(
@@ -446,7 +697,7 @@ fun AlertsScreen(
                 }
             }
             Spacer(modifier = Modifier.height(14.dp))
-            InfoNote("以上提醒均为本机定时与重启自动恢复（设备提醒重启后也会保留）：上课提醒基于当前周课表，设备提醒按套餐时长估算，低余额与图书到期提醒均每日去重。")
+            InfoNote("以上提醒均为本机定时、重启自动恢复，并由后台常驻保活服务尽量维持：上课提醒支持任意单次或多次提前时间，设备提醒按套餐时长估算，用水结束会提示实际消费，低余额与图书到期提醒均每日去重。")
         }
     }
 }

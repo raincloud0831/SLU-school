@@ -84,6 +84,13 @@ internal class FakeQzxyRemoteForTests : QzxyRemote {
     var rechargeOrderCalls = 0
     var lastRechargeChannel: QzxyRechargeChannel? = null
     var lastRechargeAmount: String? = null
+    var lastRechargeOptionsProjectId: String? = null
+    var lastRechargePackagesProjectId: String? = null
+    var lastRechargeOrderProjectId: String? = null
+    var lastQueryUsingProjectId: String? = null
+    var lastWasherStatusProjectId: String? = null
+    var lastStartWasherProjectId: String? = null
+    var lastHairdryerModesProjectId: String? = null
 
     var walletValue = QzxyWallet(268.50, 200.0, 68.50)
     var walletByProject: MutableMap<String, QzxyWallet> = mutableMapOf()
@@ -240,6 +247,7 @@ internal class FakeQzxyRemoteForTests : QzxyRemote {
 
     override suspend fun queryUsing(session: QzxySession, snCode: String): QzxyUsingOrder? {
         queryUsingCalls++
+        lastQueryUsingProjectId = session.projectId
         return usingQueue.removeFirstOrNull()
     }
 
@@ -263,16 +271,19 @@ internal class FakeQzxyRemoteForTests : QzxyRemote {
     override suspend fun washerModes(session: QzxySession, smallTypeId: Int): List<WasherMode> = modes
 
     override suspend fun hairdryerModes(session: QzxySession, device: QzxyDeviceInfo): List<WasherMode> =
-        hairdryerModesValue
+        hairdryerModesValue.also { lastHairdryerModesProjectId = session.projectId }
 
     override suspend fun startWasher(session: QzxySession, device: QzxyDeviceInfo, modeId: Int): WasherStartResponse {
         startWasherCalls++
         lastWasherModeId = modeId
+        lastStartWasherProjectId = session.projectId
         return startWasherResponse
     }
 
-    override suspend fun washerStatus(session: QzxySession, device: QzxyDeviceInfo): WasherStatus =
-        washerStatusQueue.removeFirstOrNull() ?: WasherStatus(isOwner = true)
+    override suspend fun washerStatus(session: QzxySession, device: QzxyDeviceInfo): WasherStatus {
+        lastWasherStatusProjectId = session.projectId
+        return washerStatusQueue.removeFirstOrNull() ?: WasherStatus(isOwner = true)
+    }
 
     override suspend fun lastOrderByMac(session: QzxySession, device: QzxyDeviceInfo): WasherLastOrder? =
         lastOrderValue
@@ -283,11 +294,13 @@ internal class FakeQzxyRemoteForTests : QzxyRemote {
     }
 
     override suspend fun rechargeOptions(session: QzxySession): QzxyRechargeOptions {
+        lastRechargeOptionsProjectId = session.projectId
         rechargeOptionsFailure?.let { throw it }
         return rechargeOptionsValue
     }
 
     override suspend fun rechargePackages(session: QzxySession): List<QzxyRechargePackage> {
+        lastRechargePackagesProjectId = session.projectId
         rechargePackagesFailure?.let { throw it }
         return rechargePackagesValue
     }
@@ -300,6 +313,7 @@ internal class FakeQzxyRemoteForTests : QzxyRemote {
         rechargeOrderCalls++
         lastRechargeChannel = channel
         lastRechargeAmount = amount
+        lastRechargeOrderProjectId = session.projectId
         rechargeOrderFailure?.let { throw it }
         return rechargeOrderFactory(channel, amount)
     }
