@@ -260,6 +260,115 @@ class QzxyControllerTest {
     }
 
     @Test
+    fun `refreshWasher rejects active status owned by another account`() = runBlocking {
+        val remote = FakeQzxyRemote()
+        remote.washerStatuses.add(
+            WasherStatus(
+                isOwner = true,
+                modeName = "标准洗",
+                modeTimeSeconds = 2400,
+                remainingSeconds = 1800,
+                orderKey = "OTHER-ACTIVE",
+                liquidOrderStatus = 0,
+            ),
+        )
+        remote.lastOrder = WasherLastOrder(
+            orderKey = "OTHER-ACTIVE",
+            typeName = "标准洗",
+            modeTimeSeconds = 2400,
+            liquidOrderStatus = 0,
+            consumeDate = "2026-12-26 10:00:00",
+            accountId = "someone-else",
+        )
+        val snapshot = QzxyController.refreshWasher(remote, session, device)
+        assertFalse(snapshot.ownStatus.isRunning)
+        assertTrue(snapshot.ownStatus.isOtherRunning)
+        assertTrue(snapshot.othersRunning)
+        assertFalse(snapshot.ownRunning)
+        assertEquals("someone-else", snapshot.lastOrder!!.accountId)
+    }
+
+    @Test
+    fun `refreshWasher keeps active order when ownership matches current account`() = runBlocking {
+        val remote = FakeQzxyRemote()
+        remote.washerStatuses.add(
+            WasherStatus(
+                isOwner = true,
+                accountId = "aid",
+                modeName = "标准洗",
+                modeTimeSeconds = 2400,
+                remainingSeconds = 1800,
+                orderKey = "MY-ACTIVE",
+                liquidOrderStatus = 0,
+            ),
+        )
+        remote.lastOrder = WasherLastOrder(
+            orderKey = "MY-ACTIVE",
+            typeName = "标准洗",
+            modeTimeSeconds = 2400,
+            liquidOrderStatus = 0,
+            accountId = "aid",
+        )
+        val snapshot = QzxyController.refreshWasher(remote, session, device)
+        assertTrue(snapshot.ownRunning)
+        assertFalse(snapshot.othersRunning)
+        assertNull(snapshot.lastOrder)
+        assertEquals(1800, snapshot.ownStatus.remainingSeconds)
+    }
+
+    @Test
+    fun `refreshWasher non-owner status never reports own running time`() = runBlocking {
+        val remote = FakeQzxyRemote()
+        remote.washerStatuses.add(
+            WasherStatus(
+                isOwner = false,
+                modeName = "标准洗",
+                modeTimeSeconds = 2400,
+                remainingSeconds = 1200,
+                orderKey = "OTHER-2",
+                liquidOrderStatus = 0,
+            ),
+        )
+        val snapshot = QzxyController.refreshWasher(remote, session, device)
+        assertFalse(snapshot.ownRunning)
+        assertTrue(snapshot.othersRunning)
+        assertTrue(snapshot.ownStatus.isOtherRunning)
+        assertEquals("OTHER-2", snapshot.lastOrder!!.orderKey)
+    }
+
+    @Test
+    fun `refreshWasher keeps other user occupancy when status has no order and last order omits liquid status`() = runBlocking {
+        val remote = FakeQzxyRemote()
+        // Captured shape from the real server: 307 + isOwner=false + only expireTimes.
+        remote.washerStatuses.add(
+            WasherStatus(
+                isOwner = false,
+                remainingSeconds = 409,
+                orderKey = "",
+                modeName = null,
+                modeTimeSeconds = 0,
+                liquidOrderStatus = 0,
+            ),
+        )
+        // Device-perspective last order has null liquidOrderStatus, parsed conservatively as 1.
+        remote.lastOrder = WasherLastOrder(
+            orderKey = "13202612261937588881",
+            typeName = "快速洗",
+            modeTimeSeconds = 1500,
+            liquidOrderStatus = 1,
+            consumeDate = "2026-12-26 19:37:58",
+            accountId = "17900",
+        )
+        val snapshot = QzxyController.refreshWasher(remote, session, device)
+        assertFalse(snapshot.ownRunning)
+        assertTrue(snapshot.ownStatus.isOtherRunning)
+        assertTrue(snapshot.othersRunning)
+        assertEquals("13202612261937588881", snapshot.lastOrder!!.orderKey)
+        assertEquals(0, snapshot.lastOrder!!.liquidOrderStatus)
+        assertTrue(snapshot.lastOrder!!.isRunning)
+    }
+
+    @Test
     fun `hairdryer start polls downRateResult and refresh uses consumeResult`() = runBlocking {
         val remote = FakeQzxyRemote()
         remote.downResults.add(

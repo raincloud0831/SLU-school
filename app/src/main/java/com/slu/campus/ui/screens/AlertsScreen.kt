@@ -70,7 +70,6 @@ import com.slu.campus.ui.components.PrimaryActionButton
 import com.slu.campus.ui.components.SecondaryActionButton
 import com.slu.campus.ui.components.SectionHeader
 import com.slu.campus.widget.LibraryReminderScheduler
-import com.slu.campus.widget.KeepAliveHelper
 import com.slu.campus.widget.ReminderNotifications
 import com.slu.campus.widget.ReminderScheduler
 
@@ -84,7 +83,6 @@ fun AlertsScreen(
     val xqe = state.xqe
     var notificationsEnabled by remember { mutableStateOf(NotificationManagerCompat.from(context).areNotificationsEnabled()) }
     var exactAlarmAllowed by remember { mutableStateOf(ReminderNotifications.canScheduleExactAlarms(context)) }
-    var batteryOptimizationIgnored by remember { mutableStateOf(KeepAliveHelper.isIgnoringBatteryOptimizations(context)) }
     var customSingleInput by remember(settings.classLeadMinutes) { mutableStateOf(settings.classLeadMinutes.toString()) }
     var customMultiInput by remember { mutableStateOf("") }
     var customMultiInvalid by remember { mutableStateOf(false) }
@@ -114,7 +112,6 @@ fun AlertsScreen(
             if (event == Lifecycle.Event.ON_RESUME) {
                 notificationsEnabled = NotificationManagerCompat.from(context).areNotificationsEnabled()
                 exactAlarmAllowed = ReminderNotifications.canScheduleExactAlarms(context)
-                batteryOptimizationIgnored = KeepAliveHelper.isIgnoringBatteryOptimizations(context)
                 refreshTick++
             }
         }
@@ -330,65 +327,21 @@ fun AlertsScreen(
             Spacer(modifier = Modifier.height(18.dp))
 
             SectionHeader(
-                title = "后台保活与提醒可靠性",
-                supporting = "前台常驻服务 + 系统闹钟 + 重启恢复",
+                title = "提醒可靠性",
+                supporting = "系统闹钟 + 开机恢复，无非运行期常驻通知",
             )
             Spacer(modifier = Modifier.height(10.dp))
             CampusCard(contentPadding = PaddingValues(16.dp)) {
-                SettingSwitchRow(
-                    title = "后台常驻保活服务",
-                    subtitle = "划掉最近任务后仍尽量保持提醒进程；状态栏会有一条低优先级常驻通知",
-                    checked = settings.backgroundKeepAliveEnabled,
-                    onCheckedChange = { checked ->
-                        update(settings.copy(backgroundKeepAliveEnabled = checked), turningOn = checked)
-                    },
-                )
-                Spacer(modifier = Modifier.height(8.dp))
                 Text(
-                    text = if (batteryOptimizationIgnored) {
-                        "已允许忽略电池优化。建议同时在厂商的「自启动 / 后台运行」页面将本应用设为允许。"
-                    } else {
-                        "系统可能仍限制电池优化下的后台进程。请允许忽略电池优化，并在厂商的「自启动 / 后台管理」中允许本应用后台运行。"
-                    },
+                    text = "已移除以前常驻通知栏的「后台保活服务」。上课、设备结束、用水消费等提醒继续由 Android 系统闹钟定时触发，并在重启或更新后恢复；没有设备运行时通知栏不会常驻任何应用通知。",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
-                if (!exactAlarmAllowed && settings.backgroundKeepAliveEnabled) {
-                    Spacer(modifier = Modifier.height(6.dp))
-                    Text(
-                        text = "尚未开启精确闹钟权限：常驻服务若被系统清理，后台自动拉回可能被 Android 12+ 拦截。请开启上方的「精确闹钟」权限以提升恢复成功率。",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.error,
-                    )
-                }
                 Spacer(modifier = Modifier.height(6.dp))
                 Text(
-                    text = "保活建议：${KeepAliveHelper.backgroundPolicyHint(context)}",
+                    text = "在厂商的「自启动 / 后台运行」中允许本应用，可提高系统闹钟按时送达的概率。",
                     style = MaterialTheme.typography.labelSmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-                if (!batteryOptimizationIgnored) {
-                    Spacer(modifier = Modifier.height(10.dp))
-                    SecondaryActionButton(
-                        text = "允许忽略电池优化",
-                        onClick = {
-                            if (!KeepAliveHelper.requestIgnoreBatteryOptimizations(context)) {
-                                viewModel.notify("无法打开电池优化设置，请在系统应用设置中手动允许后台运行")
-                            }
-                        },
-                        leadingIcon = Icons.Rounded.Alarm,
-                    )
-                }
-                Spacer(modifier = Modifier.height(8.dp))
-                SecondaryActionButton(
-                    text = "打开自启动 / 后台管理",
-                    onClick = {
-                        batteryOptimizationIgnored = KeepAliveHelper.isIgnoringBatteryOptimizations(context)
-                        if (!KeepAliveHelper.openManufacturerBackgroundSettings(context)) {
-                            viewModel.notify("无法打开厂商后台设置，请在系统应用设置中手动允许自启动与后台运行")
-                        }
-                    },
-                    leadingIcon = Icons.Rounded.NotificationsActive,
                 )
                 Spacer(modifier = Modifier.height(8.dp))
                 Text(
@@ -697,7 +650,7 @@ fun AlertsScreen(
                 }
             }
             Spacer(modifier = Modifier.height(14.dp))
-            InfoNote("以上提醒均为本机定时、重启自动恢复，并由后台常驻保活服务尽量维持：上课提醒支持任意单次或多次提前时间，设备提醒按套餐时长估算，用水结束会提示实际消费，低余额与图书到期提醒均每日去重。")
+            InfoNote("以上提醒均使用 Android 系统闹钟在本机定时，并在重启后恢复；不再运行后台常驻保活服务：上课提醒支持任意单次或多次提前时间，设备提醒按套餐时长估算，用水结束会提示实际消费，低余额与图书到期提醒均每日去重。仅当设备正在运行时才会显示实时倒计时/进度通知，结束后自动移除。")
         }
     }
 }

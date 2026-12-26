@@ -1,5 +1,6 @@
 package com.slu.campus.online
 
+
 import com.slu.campus.online.ble.BleDeviceState
 import com.slu.campus.online.ble.BleDownRateData
 import com.slu.campus.online.ble.BleSignBuilder
@@ -718,6 +719,7 @@ internal fun parseWasherStatus(json: JSONObject): WasherStatus {
         ?: json.stringOrNull("liquidOrderNo").orEmpty()
     return WasherStatus(
         isOwner = json.boolOrNull("isOwner") ?: true,
+        accountId = json.stringOrNull("accountId") ?: json.stringOrNull("userId").orEmpty(),
         modeName = json.stringOrNull("modelName")
             ?: json.stringOrNull("modeName")
             ?: json.stringOrNull("xfModelName"),

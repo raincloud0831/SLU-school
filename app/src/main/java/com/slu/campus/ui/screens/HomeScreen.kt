@@ -85,6 +85,7 @@ import com.slu.campus.ui.lifeCategoryIcon
 import com.slu.campus.ui.theme.LocalAppearanceConfig
 import com.slu.campus.ui.theme.accentColors
 import com.slu.campus.ui.theme.heroBlueGradient
+import com.slu.campus.ui.theme.occupiedBadgeColors
 import java.time.LocalDate
 import java.time.LocalTime
 import java.time.format.DateTimeFormatter
@@ -1169,7 +1170,7 @@ private fun QuickLifeCard(
         "使用中", "运行中" -> Accent.BLUE
         else -> Accent.GREEN
     }
-    val badgeColor = accentColors(badgeAccent)
+    val badgeColor = if (badge == "他人使用中") occupiedBadgeColors() else accentColors(badgeAccent)
     CampusCard(
         onClick = onClick,
         modifier = modifier.height(132.dp),
@@ -1307,7 +1308,8 @@ private fun lifeStatusBadge(qzxy: QzxyUiState, category: LifeCategory): String? 
     return if (category == LifeCategory.WASHER) {
         when {
             qzxy.washer.ownStatus?.isRunning == true -> "运行中"
-            qzxy.washer.ownStatus?.looksActive != true && qzxy.washer.lastOrder?.isRunning == true -> "他人使用中"
+            qzxy.washer.ownStatus?.isOtherRunning == true ||
+                (qzxy.washer.ownStatus?.isRunning != true && qzxy.washer.lastOrder?.isRunning == true) -> "他人使用中"
             else -> null
         }
     } else {

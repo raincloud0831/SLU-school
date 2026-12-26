@@ -131,8 +131,6 @@ class ReminderPlannerTest {
         assertEquals(30, valid.classLeadMinutes)
         assertEquals(50, valid.lowBalanceThresholdYuan)
         assertEquals(5, valid.libraryLeadDays)
-        assertTrue(ReminderSettings().backgroundKeepAliveEnabled)
-        assertTrue(valid.copy(backgroundKeepAliveEnabled = false).let(ReminderPlanner::normalize).let { !it.backgroundKeepAliveEnabled })
     }
 
     @Test

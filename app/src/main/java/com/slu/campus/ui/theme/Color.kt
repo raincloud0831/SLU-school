@@ -152,3 +152,23 @@ fun accentColors(accent: Accent): AccentColors {
         container = content.copy(alpha = if (isDark) 0.22f else 0.12f),
     )
 }
+
+/** High-contrast amber/orange reserved for "someone else is using this device" warnings. */
+@Composable
+fun occupiedBadgeColors(): AccentColors {
+    return if (isDarkSurface()) {
+        AccentColors(
+            content = Color(0xFF321600),
+            container = Color(0xFFFFB020),
+        )
+    } else {
+        AccentColors(
+            content = Color(0xFF3A1500),
+            container = Color(0xFFFF9500),
+        )
+    }
+}
+
+/** Strong warning text color paired with [occupiedBadgeColors]. */
+@Composable
+fun occupiedStatusColor(): Color = if (isDarkSurface()) Color(0xFFFFB74D) else Color(0xFFD84315)

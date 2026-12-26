@@ -2165,7 +2165,7 @@ internal class QzxyFeatureController(
                     is WasherStartOutcome.Started -> {
                         if (!isCurrentSession(session, gen)) return@launch
                         val now = System.currentTimeMillis()
-                        val status = outcome.status?.takeIf { it.looksActive } ?: WasherStatus(
+                        val status = outcome.status?.takeIf { it.isRunning } ?: WasherStatus(
                             isOwner = true,
                             modeName = mode.name,
                             modeTimeSeconds = mode.durationSeconds,

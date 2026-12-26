@@ -81,7 +81,6 @@ class OnlineStore(context: Context) {
             lowBalanceThresholdYuan = prefs.getInt(KEY_REMINDER_LOW_BALANCE_THRESHOLD, 20),
             libraryReminderEnabled = prefs.getBoolean(KEY_REMINDER_LIBRARY_ENABLED, true),
             libraryLeadDays = prefs.getInt(KEY_REMINDER_LIBRARY_LEAD_DAYS, 3),
-            backgroundKeepAliveEnabled = prefs.getBoolean(KEY_REMINDER_KEEP_ALIVE_ENABLED, true),
         ),
     )
 
@@ -100,7 +99,6 @@ class OnlineStore(context: Context) {
             .putInt(KEY_REMINDER_LOW_BALANCE_THRESHOLD, normalized.lowBalanceThresholdYuan)
             .putBoolean(KEY_REMINDER_LIBRARY_ENABLED, normalized.libraryReminderEnabled)
             .putInt(KEY_REMINDER_LIBRARY_LEAD_DAYS, normalized.libraryLeadDays)
-            .putBoolean(KEY_REMINDER_KEEP_ALIVE_ENABLED, normalized.backgroundKeepAliveEnabled)
             .apply()
     }
 
@@ -842,7 +840,6 @@ class OnlineStore(context: Context) {
         const val KEY_REMINDER_LOW_BALANCE_THRESHOLD = "reminder_low_balance_threshold_yuan"
         const val KEY_REMINDER_LIBRARY_ENABLED = "reminder_library_enabled"
         const val KEY_REMINDER_LIBRARY_LEAD_DAYS = "reminder_library_lead_days"
-        const val KEY_REMINDER_KEEP_ALIVE_ENABLED = "reminder_background_keep_alive"
         const val KEY_DEVICE_ALIASES = "device_aliases_json"
         const val KEY_PINNED_DEVICES = "pinned_devices_json"
         const val KEY_MONTHLY_BUDGET_YUAN = "monthly_budget_yuan"

@@ -26,8 +26,6 @@ data class ReminderSettings(
     val lowBalanceThresholdYuan: Int = 20,
     val libraryReminderEnabled: Boolean = true,
     val libraryLeadDays: Int = 3,
-    /** Foreground keep-alive service for reliable local reminders after swiping the task away. */
-    val backgroundKeepAliveEnabled: Boolean = true,
 ) {
     val classLeadOffsetsMinutes: List<Int>
         get() = when (classReminderMode) {

@@ -63,6 +63,7 @@ import com.slu.campus.domain.formatClock
 import com.slu.campus.domain.formatMoney
 import com.slu.campus.online.LifeCategory
 import com.slu.campus.online.QzxyDeviceInfo
+import com.slu.campus.online.WasherLastOrder
 import com.slu.campus.online.WasherMode
 import com.slu.campus.online.WasherStatus
 import com.slu.campus.ui.CampusUiState
@@ -83,6 +84,8 @@ import com.slu.campus.ui.components.SecondaryActionButton
 import com.slu.campus.ui.components.StatusBadge
 import com.slu.campus.ui.components.pressScale
 import com.slu.campus.ui.theme.heroWasherGradient
+import com.slu.campus.ui.theme.occupiedBadgeColors
+import com.slu.campus.ui.theme.occupiedStatusColor
 import kotlinx.coroutines.delay
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -92,6 +95,8 @@ fun WasherScreen(
     viewModel: CampusViewModel,
 ) {
     val colors = MaterialTheme.colorScheme
+    val occupiedBadge = occupiedBadgeColors()
+    val occupiedText = occupiedStatusColor()
     val qzxy = state.qzxy
     val session = qzxy.session
     val devices = qzxy.orderedDevicesFor(LifeCategory.WASHER)
@@ -100,7 +105,18 @@ fun WasherScreen(
     val ownStatus = washer.ownStatus
     val lastOrder = washer.lastOrder
     val ownRunning = ownStatus?.isRunning == true
-    val othersRunning = ownStatus?.looksActive != true && lastOrder?.isRunning == true
+    val otherStatusRunning = ownStatus?.isOtherRunning == true
+    val othersRunning = otherStatusRunning || (ownStatus?.isRunning != true && lastOrder?.isRunning == true)
+    val otherOrder = lastOrder ?: ownStatus?.takeIf { it.isOtherRunning }?.let { status ->
+        WasherLastOrder(
+            orderKey = status.orderKey,
+            typeName = status.modeName,
+            modeTimeSeconds = status.modeTimeSeconds,
+            liquidOrderStatus = status.liquidOrderStatus,
+            liquidOrderStatusDisplay = status.statusDisplay,
+            accountId = status.accountId.takeIf { it.isNotBlank() },
+        )
+    }
 
     var showModes by remember { mutableStateOf(false) }
     var selectedModeId by rememberSaveable { mutableStateOf<Int?>(null) }
@@ -234,7 +250,7 @@ fun WasherScreen(
 
                     val visualPhase = when {
                         ownRunning && ownStatus != null -> 0
-                        othersRunning && lastOrder != null -> 1
+                        othersRunning && otherOrder != null -> 1
                         else -> 2
                     }
                     CampusCard(
@@ -264,18 +280,19 @@ fun WasherScreen(
                                             leadingIcon = Icons.Rounded.Refresh,
                                         )
                                     }
-                                    1 -> if (lastOrder != null) {
+                                    1 -> if (otherOrder != null) {
                                         Row(verticalAlignment = Alignment.CenterVertically) {
                                             Text(
                                                 text = "设备占用中",
                                                 style = MaterialTheme.typography.labelMedium,
-                                                color = colors.onSurfaceVariant,
+                                                color = occupiedText,
+                                                fontWeight = FontWeight.SemiBold,
                                                 modifier = Modifier.weight(1f),
                                             )
                                             StatusBadge(
                                                 text = "他人使用中",
-                                                containerColor = colors.secondaryContainer,
-                                                contentColor = colors.onSecondaryContainer,
+                                                containerColor = occupiedBadge.container,
+                                                contentColor = occupiedBadge.content,
                                                 showDot = true,
                                             )
                                         }
@@ -283,7 +300,8 @@ fun WasherScreen(
                                         Text(
                                             text = "正在被他人使用",
                                             style = MaterialTheme.typography.titleLarge,
-                                            color = colors.secondary,
+                                            color = occupiedText,
+                                            fontWeight = FontWeight.Bold,
                                         )
                                         Spacer(modifier = Modifier.height(4.dp))
                                         Text(
@@ -295,10 +313,10 @@ fun WasherScreen(
                                         Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                                             WasherMetric(
                                                 label = "使用模式",
-                                                value = lastOrder.typeName?.takeIf { it.isNotBlank() } ?: lastOrder.stageText,
+                                                value = otherOrder.typeName?.takeIf { it.isNotBlank() } ?: otherOrder.stageText,
                                                 modifier = Modifier.weight(1f),
                                             )
-                                            val estimate = lastOrder.estimateRemainingSeconds(nowMs)
+                                            val estimate = otherOrder.estimateRemainingSeconds(nowMs)
                                             WasherMetric(
                                                 label = "预计剩余",
                                                 value = if (estimate > 0) formatClock(estimate) else "以设备为准",
@@ -307,7 +325,7 @@ fun WasherScreen(
                                         }
                                         Spacer(modifier = Modifier.height(10.dp))
                                         Text(
-                                            text = "下单时间 ${lastOrder.consumeDate ?: "—"} · 订单 ${lastOrder.orderKey.ifBlank { "—" }}",
+                                            text = "下单时间 ${otherOrder.consumeDate ?: "—"} · 订单 ${otherOrder.orderKey.ifBlank { "—" }}",
                                             style = MaterialTheme.typography.labelSmall,
                                             color = colors.onSurfaceVariant,
                                             maxLines = 2,

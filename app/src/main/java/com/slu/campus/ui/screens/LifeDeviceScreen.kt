@@ -79,6 +79,7 @@ import com.slu.campus.ui.lifeCategoryIcon
 import com.slu.campus.ui.requiredBlePermissions
 import com.slu.campus.ui.theme.heroBlueGradient
 import com.slu.campus.ui.theme.heroDrinkingGradient
+import com.slu.campus.ui.theme.occupiedStatusColor
 import kotlinx.coroutines.delay
 
 @Composable
@@ -370,7 +371,8 @@ fun LifeDeviceScreen(
                                         Text(
                                             text = "设备占用中",
                                             style = MaterialTheme.typography.titleLarge,
-                                            color = colors.secondary,
+                                            color = occupiedStatusColor(),
+                                            fontWeight = FontWeight.Bold,
                                         )
                                         Spacer(modifier = Modifier.height(4.dp))
                                         Text(

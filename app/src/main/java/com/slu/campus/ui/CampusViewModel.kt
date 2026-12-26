@@ -65,11 +65,15 @@ import com.slu.campus.ui.controllers.SecondClassroomFeatureController
 import com.slu.campus.ui.controllers.XqeFeatureController
 import com.slu.campus.ui.controllers.YktFeatureController
 import com.slu.campus.widget.CampusWidgets
-import com.slu.campus.widget.CampusKeepAliveService
 import com.slu.campus.widget.DeviceKind
+import com.slu.campus.widget.DeviceLiveStatusService
 import com.slu.campus.widget.LibraryReminderScheduler
+import com.slu.campus.widget.LiveDeviceNotificationSpec
 import com.slu.campus.widget.ReminderNotifications
 import com.slu.campus.widget.ReminderScheduler
+import com.slu.campus.widget.nextLiveStatusTickDelayMs
+import com.slu.campus.widget.remainingSecondsUntil
+import com.slu.campus.widget.washerLiveEndAtMs
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -82,6 +86,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.time.LocalDate
@@ -113,6 +118,7 @@ class CampusViewModel @JvmOverloads constructor(
     private val offlineCache: OfflineCacheStore = OfflineCacheStore(application)
     private var updateCheckJob: Job? = null
     private var updateDownloadJob: Job? = null
+    private var liveStatusTickerJob: Job? = null
 
     private val _uiState = MutableStateFlow(CampusUiState())
     val uiState: StateFlow<CampusUiState> = _uiState.asStateFlow()
@@ -728,7 +734,6 @@ class CampusViewModel @JvmOverloads constructor(
             )
         }
         xqeController.reloadCustomScheduleOverrides()
-        runCatching { CampusKeepAliveService.sync(appContext, merged.reminders.backgroundKeepAliveEnabled) }
         runCatching { LibraryReminderScheduler.syncWithSettings(appContext, merged.reminders) }
         syncPeriodicFeatures()
         CampusWidgets.refreshAll(appContext)
@@ -746,7 +751,6 @@ class CampusViewModel @JvmOverloads constructor(
         val normalized = ReminderPlanner.normalize(settings)
         _uiState.update { it.copy(reminders = normalized) }
         store.saveReminderSettings(normalized)
-        runCatching { CampusKeepAliveService.sync(appContext, normalized.backgroundKeepAliveEnabled) }
         runCatching { LibraryReminderScheduler.syncWithSettings(appContext, normalized) }
         syncPeriodicFeatures()
         if (normalized.lowBalanceReminderEnabled) {
@@ -818,45 +822,80 @@ class CampusViewModel @JvmOverloads constructor(
         CampusWidgets.refreshAll(appContext)
     }
 
-    private fun syncDeviceReminders() {
+    private fun syncDeviceReminders(updateAlarms: Boolean = true, fromTicker: Boolean = false) {
         val state = _uiState.value
         runCatching {
             val settings = state.reminders
             val qzxy = state.qzxy
             val accountId = qzxy.session?.userId.orEmpty()
+            val liveHosts = mutableListOf<LiveDeviceNotificationSpec>()
+
+            fun showLive(spec: LiveDeviceNotificationSpec): Boolean {
+                val shown = ReminderNotifications.showOngoingDeviceStatus(appContext, spec)
+                if (shown && !spec.expired) liveHosts += spec
+                return shown
+            }
+
+            val now = System.currentTimeMillis()
             val washer = qzxy.washer.ownStatus?.takeIf { it.isRunning }
             val washerDevice = qzxy.selectedDevice(LifeCategory.WASHER)
             val washerStateKnown = !qzxy.isLoggedIn || washerDevice == null || qzxy.washer.refreshedAtMs != null
             if (settings.deviceReminderEnabled && washer != null) {
-                val now = System.currentTimeMillis()
-                val remSec = washer.remainingSeconds.coerceAtLeast(0)
-                val endAt = (qzxy.washer.refreshedAtMs ?: now) + remSec * 1000L
+                val endAt = washerLiveEndAtMs(washer, qzxy.washer.refreshedAtMs)
                 val modeName = washer.modeName ?: "洗衣"
-                if (endAt > now) {
-                    ReminderScheduler.scheduleDeviceReminder(
-                        context = appContext,
-                        settings = settings,
-                        kind = DeviceKind.WASHER,
-                        endAtMs = endAt,
-                        modeName = modeName,
-                        accountId = accountId,
-                        deviceSn = washerDevice?.snCode.orEmpty(),
-                        orderId = washer.orderKey,
+                if (endAt != null) {
+                    if (updateAlarms) {
+                        ReminderScheduler.scheduleDeviceReminder(
+                            context = appContext,
+                            settings = settings,
+                            kind = DeviceKind.WASHER,
+                            endAtMs = endAt,
+                            modeName = modeName,
+                            accountId = accountId,
+                            deviceSn = washerDevice?.snCode.orEmpty(),
+                            orderId = washer.orderKey,
+                        )
+                    }
+                    val remSec = remainingSecondsUntil(endAt, now)
+                    if (fromTicker && remSec <= 0) {
+                        // The finish alarm takes over; remove the countdown at zero instead of
+                        // letting Android's native Chronometer continue into negative values.
+                        ReminderNotifications.cancelOngoingDeviceStatus(appContext, DeviceKind.WASHER)
+                        DeviceLiveStatusService.stop(appContext)
+                    } else {
+                        val total = washer.modeTimeSeconds.coerceAtLeast(washer.remainingSeconds.coerceAtLeast(0))
+                        showLive(
+                            LiveDeviceNotificationSpec(
+                                kind = DeviceKind.WASHER,
+                                title = "洗衣机运行中 · $modeName",
+                                subtitle = washerDevice?.let { qzxy.deviceLabel(it) }.orEmpty().ifBlank { "点击查看剩余时间与状态" },
+                                anchorTimeMs = endAt,
+                                countDown = true,
+                                totalSeconds = total,
+                                remainingSeconds = remSec,
+                                navTarget = ReminderNotifications.NAV_WASHER,
+                            ),
+                        )
+                    }
+                } else if (!fromTicker) {
+                    if (updateAlarms) ReminderScheduler.cancelDeviceReminder(appContext, DeviceKind.WASHER)
+                    // A refreshed own order without a positive remainder is shown as pending, not
+                    // as a running timer that could go negative.
+                    showLive(
+                        LiveDeviceNotificationSpec(
+                            kind = DeviceKind.WASHER,
+                            title = "洗衣机运行中 · $modeName",
+                            subtitle = washerDevice?.let { qzxy.deviceLabel(it) }.orEmpty().ifBlank { "点击查看剩余时间与状态" },
+                            anchorTimeMs = qzxy.washer.refreshedAtMs ?: now,
+                            countDown = true,
+                            totalSeconds = washer.modeTimeSeconds.coerceAtLeast(1),
+                            remainingSeconds = 0,
+                            navTarget = ReminderNotifications.NAV_WASHER,
+                        ),
                     )
                 }
-                ReminderNotifications.showOngoingDeviceStatus(
-                    context = appContext,
-                    kind = DeviceKind.WASHER,
-                    title = "洗衣机运行中 · $modeName",
-                    subtitle = washerDevice?.let { qzxy.deviceLabel(it) }.orEmpty().ifBlank { "点击查看剩余时间与状态" },
-                    anchorTimeMs = endAt,
-                    countDown = true,
-                    totalSeconds = washer.modeTimeSeconds.coerceAtLeast(remSec),
-                    remainingSeconds = remSec,
-                    navTarget = ReminderNotifications.NAV_WASHER,
-                )
             } else if (!settings.deviceReminderEnabled || washerStateKnown) {
-                ReminderScheduler.cancelDeviceReminder(appContext, DeviceKind.WASHER)
+                if (updateAlarms) ReminderScheduler.cancelDeviceReminder(appContext, DeviceKind.WASHER)
                 ReminderNotifications.cancelOngoingDeviceStatus(appContext, DeviceKind.WASHER)
             }
 
@@ -864,54 +903,60 @@ class CampusViewModel @JvmOverloads constructor(
             val dryerDevice = qzxy.selectedDevice(LifeCategory.HAIR_DRYER)
             val dryerStateKnown = !qzxy.isLoggedIn || dryerDevice == null || qzxy.hairdryer.refreshedAtMs != null
             if (settings.deviceReminderEnabled && order != null) {
-                val now = System.currentTimeMillis()
-                val hasReliableEnd = order.hasReliableEndTime
-                if (hasReliableEnd) {
-                    val started = order.startedAtMs!!
+                if (order.hasReliableEndTime) {
                     val totalSec = order.modeTimeSeconds
-                    val endAt = started + totalSec * 1000L
-                    val remSec = ((endAt - now) / 1000L).toInt().coerceAtLeast(0)
-                    if (endAt > now) {
-                        ReminderScheduler.scheduleDeviceReminder(
-                            context = appContext,
-                            settings = settings,
-                            kind = DeviceKind.HAIRDRYER,
-                            endAtMs = endAt,
-                            modeName = order.modeName,
-                            accountId = accountId,
-                            deviceSn = dryerDevice?.snCode.orEmpty(),
-                            orderId = order.orderNo,
-                        )
-                    } else {
-                        ReminderScheduler.cancelDeviceReminder(appContext, DeviceKind.HAIRDRYER)
+                    val endAt = order.startedAtMs!! + totalSec * 1000L
+                    val remSec = remainingSecondsUntil(endAt, now)
+                    if (updateAlarms) {
+                        if (endAt > now) {
+                            ReminderScheduler.scheduleDeviceReminder(
+                                context = appContext,
+                                settings = settings,
+                                kind = DeviceKind.HAIRDRYER,
+                                endAtMs = endAt,
+                                modeName = order.modeName,
+                                accountId = accountId,
+                                deviceSn = dryerDevice?.snCode.orEmpty(),
+                                orderId = order.orderNo,
+                            )
+                        } else {
+                            ReminderScheduler.cancelDeviceReminder(appContext, DeviceKind.HAIRDRYER)
+                        }
                     }
-                    ReminderNotifications.showOngoingDeviceStatus(
-                        context = appContext,
-                        kind = DeviceKind.HAIRDRYER,
-                        title = "吹风机运行中 · ${order.modeName}",
-                        subtitle = dryerDevice?.let { qzxy.deviceLabel(it) }.orEmpty().ifBlank { "点击查看剩余时间或结束吹风" },
-                        anchorTimeMs = endAt,
-                        countDown = true,
-                        totalSeconds = totalSec,
-                        remainingSeconds = remSec,
-                        navTarget = ReminderNotifications.NAV_HAIRDRYER,
-                    )
+                    if (fromTicker && remSec <= 0) {
+                        ReminderNotifications.cancelOngoingDeviceStatus(appContext, DeviceKind.HAIRDRYER)
+                        DeviceLiveStatusService.stop(appContext)
+                    } else {
+                        showLive(
+                            LiveDeviceNotificationSpec(
+                                kind = DeviceKind.HAIRDRYER,
+                                title = "吹风机运行中 · ${order.modeName}",
+                                subtitle = dryerDevice?.let { qzxy.deviceLabel(it) }.orEmpty().ifBlank { "点击查看剩余时间或结束吹风" },
+                                anchorTimeMs = endAt,
+                                countDown = true,
+                                totalSeconds = totalSec,
+                                remainingSeconds = remSec,
+                                navTarget = ReminderNotifications.NAV_HAIRDRYER,
+                            ),
+                        )
+                    }
                 } else {
-                    ReminderScheduler.cancelDeviceReminder(appContext, DeviceKind.HAIRDRYER)
-                    ReminderNotifications.showOngoingDeviceStatus(
-                        context = appContext,
-                        kind = DeviceKind.HAIRDRYER,
-                        title = "吹风机运行中 · ${order.modeName}",
-                        subtitle = dryerDevice?.let { qzxy.deviceLabel(it) }.orEmpty().ifBlank { "点击查看状态或结束吹风" },
-                        anchorTimeMs = order.refreshedAtMs ?: now,
-                        countDown = false,
-                        totalSeconds = 0,
-                        remainingSeconds = 0,
-                        navTarget = ReminderNotifications.NAV_HAIRDRYER,
+                    if (updateAlarms) ReminderScheduler.cancelDeviceReminder(appContext, DeviceKind.HAIRDRYER)
+                    showLive(
+                        LiveDeviceNotificationSpec(
+                            kind = DeviceKind.HAIRDRYER,
+                            title = "吹风机运行中 · ${order.modeName}",
+                            subtitle = dryerDevice?.let { qzxy.deviceLabel(it) }.orEmpty().ifBlank { "点击查看状态或结束吹风" },
+                            anchorTimeMs = order.refreshedAtMs ?: now,
+                            countDown = false,
+                            totalSeconds = 0,
+                            remainingSeconds = 0,
+                            navTarget = ReminderNotifications.NAV_HAIRDRYER,
+                        ),
                     )
                 }
             } else if (!settings.deviceReminderEnabled || dryerStateKnown) {
-                ReminderScheduler.cancelDeviceReminder(appContext, DeviceKind.HAIRDRYER)
+                if (updateAlarms) ReminderScheduler.cancelDeviceReminder(appContext, DeviceKind.HAIRDRYER)
                 ReminderNotifications.cancelOngoingDeviceStatus(appContext, DeviceKind.HAIRDRYER)
             }
 
@@ -921,7 +966,6 @@ class CampusViewModel @JvmOverloads constructor(
                 val device = qzxy.selectedDevice(category)
                 val stateKnown = !qzxy.isLoggedIn || device == null || qzxy.usage[category] !is LifeUsageState.Unknown
                 if (mine != null) {
-                    val now = System.currentTimeMillis()
                     val startedAt = mine.startedAtMs
                     val autoOff = mine.autoDisConSeconds?.takeIf { it > 0 }
                     val canCountdown = autoOff != null && startedAt != null
@@ -930,48 +974,97 @@ class CampusViewModel @JvmOverloads constructor(
                     } else {
                         startedAt ?: now
                     }
-                    val remSec = if (canCountdown) ((anchor - now) / 1000L).toInt().coerceAtLeast(0) else 0
                     if (canCountdown) {
-                        ReminderScheduler.scheduleDeviceReminder(
-                            context = appContext,
-                            settings = settings,
-                            kind = kind,
-                            endAtMs = anchor,
-                            modeName = category.label,
-                            displayName = device?.let { qzxy.deviceLabel(it) }.orEmpty().ifBlank { category.label },
-                            accountId = accountId,
-                            deviceSn = device?.snCode.orEmpty(),
-                            orderId = mine.order.orderNo.orEmpty(),
-                            requireUserSetting = false,
-                        )
-                    } else {
+                        if (updateAlarms) {
+                            ReminderScheduler.scheduleDeviceReminder(
+                                context = appContext,
+                                settings = settings,
+                                kind = kind,
+                                endAtMs = anchor,
+                                modeName = category.label,
+                                displayName = device?.let { qzxy.deviceLabel(it) }.orEmpty().ifBlank { category.label },
+                                accountId = accountId,
+                                deviceSn = device?.snCode.orEmpty(),
+                                orderId = mine.order.orderNo.orEmpty(),
+                                requireUserSetting = false,
+                            )
+                        }
+                    } else if (updateAlarms) {
                         ReminderScheduler.cancelDeviceReminder(appContext, kind)
                     }
                     if (settings.deviceReminderEnabled) {
-                        ReminderNotifications.showOngoingDeviceStatus(
-                            context = appContext,
-                            kind = kind,
-                            title = if (category == LifeCategory.SHOWER) "热水器使用中" else "直饮水机使用中",
-                            subtitle = device?.let { qzxy.deviceLabel(it) }.orEmpty().ifBlank {
-                                if (category == LifeCategory.SHOWER) "点击进入热水控制页结算关闭" else "点击进入饮水控制页结算关闭"
-                            },
-                            anchorTimeMs = anchor,
-                            countDown = canCountdown,
-                            totalSeconds = if (canCountdown) autoOff else 0,
-                            remainingSeconds = remSec,
-                            navTarget = if (category == LifeCategory.SHOWER) {
-                                ReminderNotifications.NAV_SHOWER
-                            } else {
-                                ReminderNotifications.NAV_DRINKING
-                            },
-                        )
+                        val remSec = if (canCountdown) remainingSecondsUntil(anchor, now) else 0
+                        if (fromTicker && canCountdown && remSec <= 0) {
+                            ReminderNotifications.cancelOngoingDeviceStatus(appContext, kind)
+                            DeviceLiveStatusService.stop(appContext)
+                        } else {
+                            showLive(
+                                LiveDeviceNotificationSpec(
+                                    kind = kind,
+                                    title = if (category == LifeCategory.SHOWER) "热水器使用中" else "直饮水机使用中",
+                                    subtitle = device?.let { qzxy.deviceLabel(it) }.orEmpty().ifBlank {
+                                        if (category == LifeCategory.SHOWER) "点击进入热水控制页结算关闭" else "点击进入饮水控制页结算关闭"
+                                    },
+                                    anchorTimeMs = anchor,
+                                    countDown = canCountdown,
+                                    totalSeconds = if (canCountdown) autoOff else 0,
+                                    remainingSeconds = remSec,
+                                    navTarget = if (category == LifeCategory.SHOWER) {
+                                        ReminderNotifications.NAV_SHOWER
+                                    } else {
+                                        ReminderNotifications.NAV_DRINKING
+                                    },
+                                ),
+                            )
+                        }
                     } else {
                         ReminderNotifications.cancelOngoingDeviceStatus(appContext, kind)
                     }
                 } else if (!settings.deviceReminderEnabled || stateKnown) {
-                    ReminderScheduler.cancelDeviceReminder(appContext, kind)
+                    if (updateAlarms) ReminderScheduler.cancelDeviceReminder(appContext, kind)
                     ReminderNotifications.cancelOngoingDeviceStatus(appContext, kind)
                 }
+            }
+            // Exactly one active notification is promoted to a foreground service while a device
+            // is running; the permanent idle keep-alive notification is intentionally gone.
+            DeviceLiveStatusService.sync(appContext, liveHosts.firstOrNull())
+            if (updateAlarms) ensureLiveStatusTicker()
+        }
+    }
+
+    private fun liveCountdownDeadlines(state: CampusUiState, nowMs: Long): List<Long> {
+        val settings = state.reminders
+        val qzxy = state.qzxy
+        if (!settings.deviceReminderEnabled || !qzxy.isLoggedIn) return emptyList()
+        val deadlines = mutableListOf<Long>()
+        washerLiveEndAtMs(qzxy.washer.ownStatus?.takeIf { it.isRunning }, qzxy.washer.refreshedAtMs)
+            ?.takeIf { it > nowMs }?.let(deadlines::add)
+        val order = qzxy.hairdryer.order?.takeIf { it.isActive && it.hasReliableEndTime }
+        if (order != null && order.startedAtMs != null) {
+            val endAt = order.startedAtMs + order.modeTimeSeconds * 1000L
+            if (endAt > nowMs) deadlines += endAt
+        }
+        listOf(LifeCategory.SHOWER, LifeCategory.DRINKING).forEach { category ->
+            val mine = qzxy.usage[category] as? LifeUsageState.Mine ?: return@forEach
+            val startedAt = mine.startedAtMs ?: return@forEach
+            val autoOff = mine.autoDisConSeconds?.takeIf { it > 0 } ?: return@forEach
+            val endAt = startedAt + autoOff * 1000L
+            if (endAt > nowMs) deadlines += endAt
+        }
+        return deadlines
+    }
+
+    private fun ensureLiveStatusTicker() {
+        if (liveStatusTickerJob?.isActive == true) return
+        val initialNow = System.currentTimeMillis()
+        if (liveCountdownDeadlines(_uiState.value, initialNow).isEmpty()) return
+        liveStatusTickerJob = viewModelScope.launch {
+            while (isActive) {
+                val now = System.currentTimeMillis()
+                val delayMs = nextLiveStatusTickDelayMs(liveCountdownDeadlines(_uiState.value, now), now) ?: break
+                delay(delayMs)
+                // Notification-only tick: do not reschedule AlarmManager alarms every second.
+                syncDeviceReminders(updateAlarms = false, fromTicker = true)
             }
         }
     }

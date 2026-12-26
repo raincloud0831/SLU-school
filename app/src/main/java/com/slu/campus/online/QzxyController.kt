@@ -13,7 +13,8 @@ data class WasherSnapshot(
     val lastOrder: WasherLastOrder? = null,
 ) {
     val ownRunning: Boolean get() = ownStatus.isRunning
-    val othersRunning: Boolean get() = !ownStatus.looksActive && lastOrder?.isRunning == true
+    val othersRunning: Boolean
+        get() = !ownStatus.isRunning && (ownStatus.isOtherRunning || lastOrder?.isRunning == true)
 }
 
 data class HairdryerSnapshot(
@@ -125,17 +126,60 @@ object QzxyController {
         device: QzxyDeviceInfo,
     ): WasherSnapshot {
         val status = remote.washerStatus(session, device)
-        val lastOrder = if (status.looksActive) {
+        val lastOrder = try {
+            remote.lastOrderByMac(session, device)
+        } catch (e: OnlineException) {
+            if (e.sessionExpired) throw e
             null
-        } else {
-            try {
-                remote.lastOrderByMac(session, device)
-            } catch (e: OnlineException) {
-                if (e.sessionExpired) throw e
-                null
-            }
         }
-        return WasherSnapshot(ownStatus = status, lastOrder = lastOrder)
+        val activeStatus = status.takeIf {
+            it.looksActive && it.liquidOrderStatus != 1 && it.liquidOrderStatus != 2
+        }
+        if (activeStatus == null) return WasherSnapshot(ownStatus = status, lastOrder = lastOrder)
+
+        val runningOrder = lastOrder?.takeIf { it.isRunning }
+        val foreignStatusAccount = isForeignWasherAccount(activeStatus.accountId, session)
+        val foreignOrderAccount = isForeignWasherAccount(runningOrder?.accountId.orEmpty(), session)
+        val differentRunningOrder = runningOrder != null &&
+            activeStatus.orderKey.isNotBlank() &&
+            runningOrder.orderKey.isNotBlank() &&
+            runningOrder.orderKey != activeStatus.orderKey
+        val belongsToOther = !activeStatus.isOwner ||
+            foreignStatusAccount ||
+            foreignOrderAccount ||
+            differentRunningOrder
+        if (belongsToOther) {
+            // washer/status is authoritative that the machine is occupied by another account.
+            // Its data often omits orderNo/modeName, and lastOrder/byMac may omit
+            // liquidOrderStatus (null) for the currently running device order. In that case
+            // promote the latest device order to running instead of letting the missing field
+            // fall back to "finished" and hide the real occupancy behind an idle badge.
+            val otherOrder = runningOrder
+                ?: lastOrder?.takeIf { it.orderKey.isNotBlank() }?.copy(liquidOrderStatus = 0)
+                ?: WasherLastOrder(
+                    orderKey = activeStatus.orderKey.ifBlank { "占用中" },
+                    typeName = activeStatus.modeName,
+                    modeTimeSeconds = activeStatus.modeTimeSeconds,
+                    liquidOrderStatus = 0,
+                    liquidOrderStatusDisplay = activeStatus.statusDisplay,
+                    accountId = activeStatus.accountId.takeIf { it.isNotBlank() },
+                )
+            return WasherSnapshot(
+                ownStatus = activeStatus.copy(isOwner = false),
+                lastOrder = otherOrder,
+            )
+        }
+        return WasherSnapshot(ownStatus = activeStatus, lastOrder = null)
+    }
+
+    private fun isForeignWasherAccount(raw: String, session: QzxySession): Boolean {
+        val account = raw.trim()
+        if (account.isBlank()) return false
+        val own = listOf(session.accountId, session.userId, session.telephone)
+            .map { it.trim() }
+            .filter { it.isNotBlank() }
+        if (own.isEmpty()) return false
+        return own.none { it == account }
     }
 
     suspend fun startWasherAndConfirm(

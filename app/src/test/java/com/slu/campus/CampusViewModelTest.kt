@@ -1495,13 +1495,11 @@ class CampusViewModelTest {
             normalized.copy(
                 classReminderMode = ClassReminderMode.MULTIPLE,
                 classReminderOffsetsMinutes = listOf(47, 5, 47, 180),
-                backgroundKeepAliveEnabled = false,
             ),
         )
         val multiPersisted = OnlineStore(app).loadReminderSettings()
         assertEquals(ClassReminderMode.MULTIPLE, multiPersisted.classReminderMode)
         assertEquals(listOf(5, 47, 180), multiPersisted.classLeadOffsetsMinutes)
-        assertFalse(multiPersisted.backgroundKeepAliveEnabled)
         assertEquals(multiPersisted, viewModel.uiState.value.reminders)
     }
 

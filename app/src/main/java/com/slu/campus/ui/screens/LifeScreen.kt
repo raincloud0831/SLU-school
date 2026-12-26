@@ -79,6 +79,7 @@ import com.slu.campus.ui.components.pressScale
 import com.slu.campus.ui.lifeCategoryAccent
 import com.slu.campus.ui.lifeCategoryIcon
 import com.slu.campus.ui.theme.heroTealBlueGradient
+import com.slu.campus.ui.theme.occupiedBadgeColors
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -951,7 +952,7 @@ private fun lifeBadge(qzxy: QzxyUiState, category: LifeCategory): Pair<String, P
     return text to when (text) {
         "使用中", "运行中" -> MaterialTheme.colorScheme.primaryContainer to MaterialTheme.colorScheme.onPrimaryContainer
         "空闲" -> MaterialTheme.colorScheme.tertiaryContainer to MaterialTheme.colorScheme.onTertiaryContainer
-        "他人使用中" -> MaterialTheme.colorScheme.secondaryContainer to MaterialTheme.colorScheme.onSecondaryContainer
+        "他人使用中" -> occupiedBadgeColors().let { it.container to it.content }
         else -> MaterialTheme.colorScheme.surfaceVariant to MaterialTheme.colorScheme.onSurfaceVariant
     }
 }
@@ -966,7 +967,7 @@ internal fun lifeDeviceActivityLabel(qzxy: QzxyUiState, category: LifeCategory):
         val lastOrder = qzxy.washer.lastOrder
         when {
             own?.isRunning == true -> "运行中"
-            own?.looksActive != true && lastOrder?.isRunning == true -> "他人使用中"
+            own?.isOtherRunning == true || (own?.isRunning != true && lastOrder?.isRunning == true) -> "他人使用中"
             qzxy.washer.busy == "refresh" -> "刷新中"
             qzxy.washer.refreshedAtMs != null -> "空闲"
             else -> return null

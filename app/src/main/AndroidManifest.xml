@@ -104,18 +104,15 @@
                 <action android:name="android.intent.action.MY_PACKAGE_REPLACED" />
             </intent-filter>
         </receiver>
-        <receiver
-            android:name=".widget.KeepAliveReceiver"
-            android:exported="false" />
         <service
-            android:name=".widget.CampusKeepAliveService"
+            android:name=".widget.DeviceLiveStatusService"
             android:enabled="true"
             android:exported="false"
             android:foregroundServiceType="specialUse"
-            android:stopWithTask="false">
+            android:stopWithTask="true">
             <property
                 android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
-                android:value="Keep local class, device and water-settlement reminders reliable" />
+                android:value="Show live countdown and progress while this account's own device is running" />
         </service>
         <receiver
             android:name=".widget.TimetableAppWidgetProvider"

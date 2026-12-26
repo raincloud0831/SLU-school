@@ -40,7 +40,7 @@ online
   BleClient(接口) ← AndroidBleClient / BleScanner
   XiqueerApi (XqeRemote)        XiqueerCrypto
   YktApi (YktRemote)            YktProtocol（余额/通道/金额/支付校验/账单解析）
-  widget/                       ReminderScheduler / Receivers / Notifications / CampusKeepAliveService（本地提醒、保活与后台结算通知）
+  widget/                       ReminderScheduler / Receivers / Notifications / DeviceLiveStatusService（系统闹钟提醒、设备运行期动态通知与后台结算）
   OnlineStore ──▶ CredentialVault (Android Keystore AES-GCM)
   Http (OkHttp)  JsonExt  各协议数据模型与纯解析函数
                        │
@@ -164,9 +164,10 @@ Mine 下点击结束（立即执行，无二次确认弹窗）
 ```text
 进入洗衣页
   └─ refreshWasher: POST washer/status
-       ├─ 本账号有活跃订单 → 显示运行中（模式、状态、剩余时间）
-       ├─ 空闲 → GET lastOrder/byMac 补查设备视角最近订单
-       │         └─ liquidOrderStatus=0 且有订单号 → 显示“他人使用中”
+       ├─ 同时查询 lastOrder/byMac 获取设备视角订单归属
+       ├─ 状态 isOwner=true、订单号/账户归属本人 → 显示运行中（模式、状态、剩余时间）
+       ├─ isOwner=false、订单/状态 accountId 非本账号或运行订单号不一致 → 他人使用中
+       │         └─ 仅展示占用提示，不产生本人倒计时、预计结束提醒或进度通知
        └─ 其他 → 空闲
 
 选择洗衣模式
@@ -185,12 +186,13 @@ Mine 下点击结束（立即执行，无二次确认弹窗）
        └─ 请求成功但状态未确认 → Started(confirmed=false)，提示稍后刷新，不重复下单
 ```
 
-洗衣机状态字段兼容：`timeIds/orderNo/liquidOrderNo`、`time/expireTimes`、`modelName/modeName/xfModelName`、`perMoney/preDeductMoney`。剩余时间在 `refreshedAtMs` 之后由界面按秒递减，最低到 0 时显示“即将结束，请刷新”。
+洗衣机状态字段兼容：`timeIds/orderNo/liquidOrderNo`、`time/expireTimes`、`modelName/modeName/xfModelName`、`perMoney/preDeductMoney`、`accountId/userId`、`isOwner`。`WasherStatus.isRunning` 必须是本人订单；`isOtherRunning` 表示他人占用。剩余时间在 `refreshedAtMs` 之后由界面按秒递减，最低到 0 时显示“即将结束，请刷新”。
 
 **2.6.1 误报「正在被他人使用」修复**：
 
 - `parseWasherMode` 之前优先使用 `modeId`；v3 洗衣机模式列表中 `modeId` 可能是模板编号，下单真正需要的是 `typeId`。现在洗衣机 `washerModes` 使用 `preferTypeId=true`（typeId → 缺失才回退 modeId），吹风机保持 `preferModeId`。启动 `xfModel` 使用修正后的编号。
 - `lastOrderByMac` 的历史记录若缺少 `liquidOrderStatus`，不再默认 0（0=运行中）而默认 1（非运行），避免旧单/未带状态的记录被误显示为他人使用中；只有显式 `liquidOrderStatus=0` 且有订单号才判为运行中。
+- 但 `washer/status` 返回 `errorCode=307 / isOwner=false`（常见仅带 `expireTimes`，无 `orderNo/modeName`）时是设备被他人占用的权威信号；此时即使 `lastOrderByMac` 的 `liquidOrderStatus=null` 被保守解析为 1，控制器也会把该有效最近订单提升为运行中，使生活页/首页/详情显示“他人使用中/设备占用中”。该分支只产生占用提示，不产生本人剩余时间、预计结束闹钟或通知进度。
 - `/device/info/mac` 常不返回 `projectId`（参考实现 DeviceInfo 无此字段），之前自动切换项目的条件依赖 `device.projectId`，导致当前在「洗浴」项目时扫码洗衣机仍用洗浴上下文调用 washer/status/modeOrder，服务端把订单当作非本人/他项目订单，表现为「设备正在被他人使用」但官方 App（洗衣饮水吹风项目上下文）正常。`submitDeviceCode` 现按设备分类选择可访问项目：洗衣机→名称/描述含「洗衣/洗烘」的项目、吹风机→「吹风/洗衣」、饮水→「饮水/直饮/开水/洗衣」、洗浴→「洗浴/洗澡/热水/淋浴」；在无活跃订单时静默切到该项目上下文后再绑定/进入洗衣页。
 
 ### 3.6 扫码 / 附近设备绑定
@@ -394,22 +396,23 @@ signature = md5_hex(raw)
 
 **纯逻辑（`data/ReminderSettings.kt`）**
 
-- `ReminderSettings` 增加 `classReminderMode(SINGLE/MULTIPLE)`、`classReminderOffsetsMinutes` 与 `backgroundKeepAliveEnabled`。单次和多次槽位都允许 1–1440 分钟任意整数；`normalizeClassLeadOffsets` 统一做范围校验、去重、升序、最多 8 槽；阈值仍限制在 10/20/50。偏好通过 `OnlineStore` 存 `slu_online_prefs`，并随配置备份导出/导入（旧备份按单次口径迁移）。
+- `ReminderSettings` 包含 `classReminderMode(SINGLE/MULTIPLE)`、`classReminderOffsetsMinutes` 等提醒设置；旧版本的 `backgroundKeepAliveEnabled` 已移除，旧持久化/旧配置备份中的该字段会被忽略。单次和多次槽位都允许 1–1440 分钟任意整数；`normalizeClassLeadOffsets` 统一做范围校验、去重、升序、最多 8 槽；阈值仍限制在 10/20/50。偏好通过 `OnlineStore` 存 `slu_online_prefs`，并随配置备份导出/导入（旧备份按单次口径迁移）。
 - `ReminderPlanner.planClassReminders(week, periodTimes, leadMinutes, now, nextWeek)`：遍历当前周及可用的下一周缓存，支持周日提前 24 小时提醒周一早课；每个 (课程, 槽位) 生成计划，`requestCode` 由稳定哈希加碰撞探测分配唯一值，不截断计划列表（不再存在 64/128 条静默丢失）。
 
 **调度与通知（`widget/ReminderScheduler.kt`、`ReminderNotifications.kt`、`ReminderReceivers.kt`）**
 
-- 通知 channel：上课、设备结束、消费金额、余额、图书、设备实时倒计时与后台保活服务；`ReminderNotifications` 统一构建通知，点击打开 `MainActivity` 对应路由，异常全部 runCatching 不崩溃。
+- 通知 channel：上课、设备结束、消费金额、余额、图书与设备运行实时倒计时；旧 `slu_keep_alive` 渠道与通知 7090 在应用启动时删除/取消。`ReminderNotifications` 统一构建通知，点击打开 `MainActivity` 对应路由，异常全部 runCatching 不崩溃。
 - 上课提醒：`applyClassReminders` 取消上一批已保存 requestCode 后安排所有新计划；有精确闹钟权限时用 `setExactAndAllowWhileIdle`，否则降级 `setAndAllowWhileIdle`。`ClassReminderReceiver` 用可读时长（如「1 小时 30 分钟后上课」）提醒。`syncPeriodicFeatures` 同时传入当前周与周日晚间预取/缓存的下一周，`nextWeekCache` 更新会触发重新排期。
 - 设备结束/消费提醒：`DeviceKind` 支持 WASHER、HAIRDRYER、SHOWER、DRINKING；`scheduleDeviceReminder` 保存账号、设备 SN、订单号、设备显示名与模式名。ViewModel `syncDeviceReminders()` 为洗衣机、吹风机、热水器与直饮水机计算倒计时；热水/饮水有 `autoDisConSeconds` 时即使关闭倒计时开关也单独安排消费结算查询。`DeviceReminderReceiver` 通过 `QzxyBackgroundSettlements` 只读取已加密会话并调用 `QzxyRemote.consumeResult`，确认金额后发「本次消费 ¥x.xx」，8 秒内未结算每 12 秒重试至多 8 次，仍无结果才发「金额待同步」。
-- 后台保活：`CampusKeepAliveService` 为 `specialUse` 前台服务，常驻低优先级通知、无 wake lock/轮询；`START_STICKY` + `stopWithTask=false`，`onTaskRemoved/onDestroy` 安排重启与 15 分钟心跳，`KeepAliveReceiver` 重新恢复所有本地提醒。`AlertsScreen` 提供忽略电池优化与厂商自启动/后台管理入口，并在缺少精确闹钟权限时提示后台拉回可能被 Android 12+ 拦截（此时仍保留已持久化闹钟恢复）。
+- 无常驻后台保活：旧 `CampusKeepAliveService`、`KeepAliveReceiver`、心跳/重启闹钟与设置 UI 全部移除；`LegacyKeepAliveCleanup` 仅负责升级后清理旧通知渠道与残留闹钟。提醒由 `AlarmManager` 系统闹钟、`BootCompletedReceiver` 恢复保证，不使用常驻前台服务。
+- 设备运行期动态通知：仅当**本人**设备正在运行且设备提醒开启时，`syncDeviceReminders` 生成 `LiveDeviceNotificationSpec` 并把第一条有效通知临时提升为 `DeviceLiveStatusService`（specialUse）前台通知；该服务与已存在的设备进度通知共用同一通知 ID，不增加第二条常驻通知。ViewModel 的 `ensureLiveStatusTicker` 对齐整秒边界更新进度；服务自身也按 `anchorTimeMs` 每秒重算 `remainingSeconds=ceil((endAt-now)/1000)` 并重发 `setProgress(total, total-remaining)`，因此进度条随倒计时前进。到 0 时不再绘制倒计时 Chronometer：ticker 取消运行通知、Alarm 接收器接管结束提醒；普通刷新得到 0 时渲染静态“预计已结束，请打开应用刷新状态”（无负数），无有效剩余时间或非本人订单不会启动该服务。服务 `START_NOT_STICKY`、`stopWithTask=true`，空闲/结束后自动停止。
 - 低余额：`maybeNotifyLowBalance` 仅在余额低于阈值时发通知，`low_balance_last_day` 限制同一自然日一次；高于等于阈值或退出登录重置。
 - `syncPeriodicFeatures()` 由 `CampusApp` 的 `LaunchedEffect(state.reminders, state.qzxy.washer.ownStatus, state.qzxy.hairdryer.order, state.xqe.week, state.xqe.periodTimes, state.xqe.currentWeek)` 触发：重排上课提醒、同步设备提醒。2.9.1 已删除桌面小组件快照发布逻辑。
 
 **提醒设置界面（`ui/screens/AlertsScreen.kt` + `DetailRoute.Alerts`）**
 
-- `AlertsScreen` 提供权限/精确闹钟/电池优化状态卡片、后台保活开关与厂商设置入口；上课提醒可选单次/多次、自定义 1–1440 分钟输入与预设胶囊；设备提醒开关只影响倒计时/预计结束提醒，不影响用水后的消费金额通知。
-- Android 清单包含 `POST_NOTIFICATIONS`、`RECEIVE_BOOT_COMPLETED`、`FOREGROUND_SERVICE`、`FOREGROUND_SERVICE_SPECIAL_USE`、`REQUEST_IGNORE_BATTERY_OPTIMIZATIONS`，以及两个设备/课程 receiver、`KeepAliveReceiver`、`BootCompletedReceiver` 与 `CampusKeepAliveService`（specialUse，property 声明）。
+- `AlertsScreen` 提供权限/精确闹钟状态卡片与提醒可靠性说明（明确不再有后台保活开关/常驻通知）；上课提醒可选单次/多次、自定义 1–1440 分钟输入与预设胶囊；设备提醒开关只影响倒计时/预计结束提醒，不影响用水后的消费金额通知。
+- Android 清单包含 `POST_NOTIFICATIONS`、`RECEIVE_BOOT_COMPLETED`、`FOREGROUND_SERVICE`、`FOREGROUND_SERVICE_SPECIAL_USE`、`REQUEST_IGNORE_BATTERY_OPTIMIZATIONS`，以及设备/课程提醒 receiver、`BootCompletedReceiver` 与仅运行期使用的 `DeviceLiveStatusService`（specialUse，property 声明）。
 
 ## 4. 喜鹊儿协议
 

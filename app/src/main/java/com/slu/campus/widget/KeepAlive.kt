@@ -2,7 +2,6 @@ package com.slu.campus.widget
 
 import android.app.AlarmManager
 import android.app.PendingIntent
-import android.content.BroadcastReceiver
 import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
@@ -10,28 +9,22 @@ import android.net.Uri
 import android.os.Build
 import android.os.PowerManager
 import android.provider.Settings
-import androidx.core.content.ContextCompat
-import com.slu.campus.online.OnlineStore
 
 /** Battery-optimization and OEM background-permission helpers used by the Alerts screen. */
 object KeepAliveHelper {
     /** ROM-specific steps that genuinely matter because some vendors treat recents-swipe as force-stop. */
     fun backgroundPolicyHint(context: Context): String = when (Build.MANUFACTURER.orEmpty().lowercase()) {
         "oneplus", "oppo", "realme" ->
-            "OnePlus / OPPO / realme：系统会把上滑移除最近任务当作强行停止，服务无法自动拉起。请打开最近任务，长按本应用卡片（或点卡片菜单）选择「锁定」，并在「自启动 / 后台运行」中允许本应用。"
+            "OnePlus / OPPO / realme：系统会把上滑移除最近任务当作强行停止，提醒闹钟可能被清除。请打开最近任务锁定本应用，并在「自启动 / 后台运行」中允许本应用。"
         "xiaomi", "redmi", "poco" ->
             "小米 / Redmi / POCO：在最近任务中长按本应用卡片并锁定，在「自启动」中允许本应用，并将省电策略设为「无限制」。"
         "huawei", "honor" ->
-            "华为 / 荣耀：在最近任务中下拉或长按本应用卡片锁定，并在「应用启动管理」中关闭自动管理，允许自启动、关联启动和后台活动。"
+            "华为 / 荣耀：在最近任务中下拉或长按本应用卡片锁定，并在「应用启动管理」中关闭自动管理，允许自启动和后台活动。"
         "vivo", "iqoo" ->
             "vivo / iQOO：在最近任务中点击本应用卡片菜单并锁定，在「后台耗电管理」中允许后台高耗电运行。"
         else ->
             "请在系统设置中允许本应用自启动与后台运行，并在最近任务中锁定本应用，避免系统把移除任务视为强行停止。"
     }
-
-    fun isKeepAliveEnabled(context: Context): Boolean = runCatching {
-        OnlineStore(context.applicationContext).loadReminderSettings().backgroundKeepAliveEnabled
-    }.getOrDefault(true)
 
     fun isIgnoringBatteryOptimizations(context: Context): Boolean {
         val manager = context.getSystemService(PowerManager::class.java) ?: return false
@@ -110,76 +103,30 @@ object KeepAliveHelper {
     }
 }
 
-/** Watchdog / restart alarms that bring the keep-alive service back after a task swipe or process kill. */
-object KeepAliveScheduler {
-    private const val ACTION_HEARTBEAT = "com.slu.campus.action.KEEP_ALIVE_HEARTBEAT"
-    private const val ACTION_RESTART = "com.slu.campus.action.KEEP_ALIVE_RESTART"
-    private const val REQUEST_HEARTBEAT = 7901
-    private const val REQUEST_RESTART = 7902
-    private const val HEARTBEAT_INTERVAL_MS = 15L * 60L * 1000L
+/** One-time cleanup for the perpetual keep-alive service/alarms shipped in v1.3.0 and earlier. */
+object LegacyKeepAliveCleanup {
+    private const val OLD_SERVICE = "com.slu.campus.widget.CampusKeepAliveService"
+    private const val OLD_RECEIVER = "com.slu.campus.widget.KeepAliveReceiver"
 
-    fun scheduleHeartbeat(context: Context) {
+    fun cancel(context: Context) {
+        val appContext = context.applicationContext
+        ReminderNotifications.removeLegacyKeepAliveNotification(appContext)
+        runCatching { appContext.stopService(Intent().setClassName(appContext.packageName, OLD_SERVICE)) }
         runCatching {
-            val manager = context.getSystemService(AlarmManager::class.java) ?: return
-            val pending = pending(context, ACTION_HEARTBEAT, REQUEST_HEARTBEAT)
-            manager.setInexactRepeating(
-                AlarmManager.RTC_WAKEUP,
-                System.currentTimeMillis() + HEARTBEAT_INTERVAL_MS,
-                HEARTBEAT_INTERVAL_MS,
-                pending,
-            )
-        }
-    }
-
-    fun scheduleRestart(context: Context, delayMs: Long = 1_500L) {
-        if (!KeepAliveHelper.isKeepAliveEnabled(context)) return
-        runCatching {
-            val manager = context.getSystemService(AlarmManager::class.java) ?: return
-            val triggerAt = System.currentTimeMillis() + delayMs.coerceAtLeast(250L)
-            val pending = pending(context, ACTION_RESTART, REQUEST_RESTART)
-            ReminderScheduler.scheduleAlarm(manager, triggerAt, pending)
-        }
-    }
-
-    fun cancelAll(context: Context) {
-        runCatching {
-            val manager = context.getSystemService(AlarmManager::class.java) ?: return
+            val manager = appContext.getSystemService(AlarmManager::class.java) ?: return@runCatching
             listOf(
-                ACTION_HEARTBEAT to REQUEST_HEARTBEAT,
-                ACTION_RESTART to REQUEST_RESTART,
+                "com.slu.campus.action.KEEP_ALIVE_HEARTBEAT" to 7901,
+                "com.slu.campus.action.KEEP_ALIVE_RESTART" to 7902,
             ).forEach { (action, requestCode) ->
                 val pending = PendingIntent.getBroadcast(
-                    context,
+                    appContext,
                     requestCode,
-                    Intent(context, KeepAliveReceiver::class.java).setAction(action),
+                    Intent().setClassName(appContext.packageName, OLD_RECEIVER).setAction(action),
                     PendingIntent.FLAG_NO_CREATE or PendingIntent.FLAG_IMMUTABLE,
-                )
-                if (pending != null) {
-                    manager.cancel(pending)
-                    pending.cancel()
-                }
+                ) ?: return@forEach
+                manager.cancel(pending)
+                pending.cancel()
             }
         }
-    }
-
-    private fun pending(context: Context, action: String, requestCode: Int): PendingIntent =
-        PendingIntent.getBroadcast(
-            context,
-            requestCode,
-            Intent(context, KeepAliveReceiver::class.java).setAction(action),
-            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
-        )
-}
-
-class KeepAliveReceiver : BroadcastReceiver() {
-    override fun onReceive(context: Context, intent: Intent) {
-        if (!KeepAliveHelper.isKeepAliveEnabled(context)) return
-        // Even if a strict OEM refuses a background foreground-service start, re-arming the
-        // persisted local alarms still gives reminders the best chance to fire on time.
-        runCatching { ReminderScheduler.restoreAll(context) }
-        runCatching {
-            ContextCompat.startForegroundService(context, Intent(context, CampusKeepAliveService::class.java))
-        }
-        KeepAliveScheduler.scheduleHeartbeat(context)
     }
 }

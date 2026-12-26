@@ -51,7 +51,6 @@ class ConfigBackupCodecTest {
                 lowBalanceThresholdYuan = 50,
                 libraryReminderEnabled = true,
                 libraryLeadDays = 5,
-                backgroundKeepAliveEnabled = false,
             ),
             deviceAliases = mapOf("aa-bb-cc-dd-ee-ff" to "3号楼5楼洗澡"),
             pinnedDeviceMacs = setOf("aa:bb:cc:dd:ee:ff"),
@@ -73,6 +72,7 @@ class ConfigBackupCodecTest {
         assertFalse(encoded.contains("global_123.jpg"))
         assertFalse(encoded.contains("tt_456.jpg"))
         assertFalse(encoded.contains("2026000001"))
+        assertFalse(encoded.contains("backgroundKeepAliveEnabled"))
 
         val root = JSONObject(encoded)
         assertEquals(ConfigBackupCodec.BACKUP_FORMAT, root.getString("format"))
@@ -91,7 +91,6 @@ class ConfigBackupCodecTest {
         assertEquals(ClassReminderMode.MULTIPLE, decoded.reminders.classReminderMode)
         assertEquals(listOf(5, 15, 60), decoded.reminders.classLeadOffsetsMinutes)
         assertEquals(5, decoded.reminders.classLeadMinutes)
-        assertFalse(decoded.reminders.backgroundKeepAliveEnabled)
         assertEquals(50, decoded.reminders.lowBalanceThresholdYuan)
         assertEquals(mapOf("AABBCCDDEEFF" to "3号楼5楼洗澡"), decoded.deviceAliases)
         assertEquals(setOf("AABBCCDDEEFF"), decoded.pinnedDeviceMacs)
@@ -195,6 +194,5 @@ class ConfigBackupCodecTest {
         assertEquals(ClassReminderMode.SINGLE, decoded.reminders.classReminderMode)
         assertEquals(13, decoded.reminders.classLeadMinutes)
         assertEquals(listOf(13), decoded.reminders.classLeadOffsetsMinutes)
-        assertTrue(decoded.reminders.backgroundKeepAliveEnabled)
     }
 }

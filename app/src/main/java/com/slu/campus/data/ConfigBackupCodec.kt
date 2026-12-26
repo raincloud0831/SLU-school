@@ -122,7 +122,6 @@ object ConfigBackupCodec {
             .put("lowBalanceThresholdYuan", clean.reminders.lowBalanceThresholdYuan)
             .put("libraryReminderEnabled", clean.reminders.libraryReminderEnabled)
             .put("libraryLeadDays", clean.reminders.libraryLeadDays)
-            .put("backgroundKeepAliveEnabled", clean.reminders.backgroundKeepAliveEnabled)
 
         val dataJson = JSONObject()
             .put("themeMode", clean.themeMode.name)
@@ -214,7 +213,6 @@ object ConfigBackupCodec {
                     lowBalanceThresholdYuan = remObj?.optInt("lowBalanceThresholdYuan", 20) ?: 20,
                     libraryReminderEnabled = remObj?.optBoolean("libraryReminderEnabled", true) ?: true,
                     libraryLeadDays = remObj?.optInt("libraryLeadDays", 3) ?: 3,
-                    backgroundKeepAliveEnabled = remObj?.optBoolean("backgroundKeepAliveEnabled", true) ?: true,
                 ),
             )
 

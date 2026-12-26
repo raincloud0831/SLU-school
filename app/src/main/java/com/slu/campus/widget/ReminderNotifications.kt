@@ -1,5 +1,6 @@
 package com.slu.campus.widget
 
+import android.annotation.SuppressLint
 import android.Manifest
 import android.app.AlarmManager
 import android.app.NotificationChannel
@@ -39,7 +40,8 @@ object ReminderNotifications {
     const val CHANNEL_BALANCE = "slu_balance_reminders"
     const val CHANNEL_LIBRARY = "slu_library_reminders"
     const val CHANNEL_WATER_FINISHED = "slu_water_finished"
-    const val CHANNEL_KEEP_ALIVE = "slu_keep_alive"
+    const val LEGACY_KEEP_ALIVE_CHANNEL = "slu_keep_alive"
+    const val LEGACY_KEEP_ALIVE_NOTIFICATION_ID = 7090
 
     const val EXTRA_NAV_TARGET = "slu_nav_target"
     const val NAV_TIMETABLE = "timetable"
@@ -98,14 +100,17 @@ object ReminderNotifications {
                     description = "洗澡或喝水结束后，提示本次实际消费金额"
                 },
             )
-            manager.createNotificationChannel(
-                NotificationChannel(CHANNEL_KEEP_ALIVE, "后台提醒服务", NotificationManager.IMPORTANCE_LOW).apply {
-                    description = "保持课前提醒与设备结束提醒在后台可靠送达"
-                    setShowBadge(false)
-                    setSound(null, null)
-                    enableVibration(false)
-                },
-            )
+        }
+    }
+
+    /** Removes the old perpetual keep-alive notification/channel left by previous versions. */
+    fun removeLegacyKeepAliveNotification(context: Context) {
+        runCatching { NotificationManagerCompat.from(context).cancel(LEGACY_KEEP_ALIVE_NOTIFICATION_ID) }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            runCatching {
+                context.getSystemService(NotificationManager::class.java)
+                    ?.deleteNotificationChannel(LEGACY_KEEP_ALIVE_CHANNEL)
+            }
         }
     }
 
@@ -194,35 +199,6 @@ object ReminderNotifications {
         )
     }
 
-    /** Persistent low-priority notification required by the foreground keep-alive service. */
-    fun buildKeepAliveNotification(context: Context): android.app.Notification {
-        ensureChannels(context)
-        val launch = Intent(context, MainActivity::class.java).apply {
-            flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP
-            putExtra(EXTRA_NAV_TARGET, NAV_ALERTS)
-        }
-        val pending = PendingIntent.getActivity(
-            context,
-            7090,
-            launch,
-            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
-        )
-        return NotificationCompat.Builder(context, CHANNEL_KEEP_ALIVE)
-            .setSmallIcon(R.drawable.ic_stat_slu)
-            .setContentTitle("SLU 校园通后台提醒运行中")
-            .setContentText("正在守护课前、设备结束与用水消费提醒，点击管理后台保活")
-            .setCategory(NotificationCompat.CATEGORY_SERVICE)
-            .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
-            .setOngoing(true)
-            .setSilent(true)
-            .setOnlyAlertOnce(true)
-            .setShowWhen(false)
-            .setPriority(NotificationCompat.PRIORITY_LOW)
-            .setForegroundServiceBehavior(NotificationCompat.FOREGROUND_SERVICE_IMMEDIATE)
-            .setContentIntent(pending)
-            .build()
-    }
-
     fun showLowBalance(context: Context, walletCents: Long, thresholdYuan: Int): Boolean =
         post(
             context = context,
@@ -259,31 +235,26 @@ object ReminderNotifications {
         )
 
     /**
-     * Posts a silent ongoing status-bar notification with native system Chronometer countdown
-     * (or elapsed timer for open-ended shower sessions) and optional progress bar.
+     * Builds a silent ongoing device notification. Countdown uses the native Chronometer while
+     * remaining > 0; at zero it switches to a static pending state so it can never show negative
+     * time. The progress bar is elapsed/total and is reposted by the live ticker every second.
      */
-    fun showOngoingDeviceStatus(
+    fun buildOngoingDeviceStatus(
         context: Context,
-        kind: DeviceKind,
-        title: String,
-        subtitle: String,
-        anchorTimeMs: Long,
-        countDown: Boolean,
-        totalSeconds: Int,
-        remainingSeconds: Int,
-        navTarget: String,
-    ): Boolean = runCatching {
+        spec: LiveDeviceNotificationSpec,
+    ): android.app.Notification? = runCatching {
         ensureChannels(context)
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
             ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
         ) {
-            return@runCatching false
+            return@runCatching null
         }
         val manager = NotificationManagerCompat.from(context)
-        if (!manager.areNotificationsEnabled()) return@runCatching false
+        if (!manager.areNotificationsEnabled()) return@runCatching null
+        val kind = spec.kind
         val launch = Intent(context, MainActivity::class.java).apply {
             flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP
-            putExtra(EXTRA_NAV_TARGET, navTarget)
+            putExtra(EXTRA_NAV_TARGET, spec.navTarget)
         }
         val pending = PendingIntent.getActivity(
             context,
@@ -293,27 +264,39 @@ object ReminderNotifications {
         )
         val builder = NotificationCompat.Builder(context, CHANNEL_DEVICE_LIVE)
             .setSmallIcon(R.drawable.ic_stat_slu)
-            .setContentTitle(title)
-            .setContentText(subtitle)
+            .setContentTitle(spec.title)
+            .setContentText(if (spec.expired) "预计已结束，请打开应用刷新状态" else spec.subtitle)
             .setCategory(NotificationCompat.CATEGORY_PROGRESS)
             .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
             .setOngoing(true)
             .setOnlyAlertOnce(true)
             .setAutoCancel(false)
             .setSilent(true)
-            .setShowWhen(true)
-            .setWhen(anchorTimeMs)
-            .setUsesChronometer(true)
             .setContentIntent(pending)
             .setPriority(NotificationCompat.PRIORITY_LOW)
-        if (countDown && Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
-            builder.setChronometerCountDown(true)
+            .setForegroundServiceBehavior(NotificationCompat.FOREGROUND_SERVICE_IMMEDIATE)
+        if (spec.expired) {
+            builder.setShowWhen(false)
+                .setUsesChronometer(false)
+                .setProgress(spec.safeTotalSeconds, spec.safeTotalSeconds, false)
+        } else {
+            builder.setShowWhen(true)
+                .setWhen(spec.anchorTimeMs)
+                .setUsesChronometer(true)
+            if (spec.countDown && Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
+                builder.setChronometerCountDown(true)
+            }
+            if (spec.countDown && spec.safeTotalSeconds > 0) {
+                builder.setProgress(spec.safeTotalSeconds, spec.progressElapsedSeconds, false)
+            }
         }
-        if (countDown && totalSeconds > 0) {
-            val elapsed = (totalSeconds - remainingSeconds).coerceIn(0, totalSeconds)
-            builder.setProgress(totalSeconds, elapsed, false)
-        }
-        manager.notify(kind.ongoingId, builder.build())
+        builder.build()
+    }.getOrNull()
+
+    @SuppressLint("MissingPermission")
+    fun showOngoingDeviceStatus(context: Context, spec: LiveDeviceNotificationSpec): Boolean = runCatching {
+        val notification = buildOngoingDeviceStatus(context, spec) ?: return@runCatching false
+        NotificationManagerCompat.from(context).notify(spec.kind.ongoingId, notification)
         true
     }.getOrDefault(false)
 
