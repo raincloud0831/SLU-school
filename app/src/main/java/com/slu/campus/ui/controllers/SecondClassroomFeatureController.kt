@@ -39,6 +39,11 @@ internal class SecondClassroomFeatureController(
     private val host: CampusFeatureHost,
     private val remote: SecondClassroomRemote,
 ) {
+    private var activityRequestSeq = 0L
+    private var orgRequestSeq = 0L
+    private var applyRequestSeq = 0L
+    private var declareRequestSeq = 0L
+    private var relatedRequestSeq = 0L
     private var authGeneration: Long = 0L
     private val inFlightJobs = mutableSetOf<Job>()
     private var lastConfigSyncMs: Long = 0L
@@ -733,6 +738,7 @@ internal class SecondClassroomFeatureController(
 
     fun searchEvaluateRelateActivities(keyword: String) {
         val session = host.state.secondClassroom.session ?: return
+        val request = ++relatedRequestSeq
         val clean = keyword.trim()
         if (clean.isBlank()) {
             host.updateSecondClassroom { it.copy(relateActivitySearchResults = emptyList()) }
@@ -743,9 +749,11 @@ internal class SecondClassroomFeatureController(
         launchTracked {
             try {
                 val items = remote.searchRelateActivities(token, clean)
-                if (!isCurrentSession(token, gen)) return@launchTracked
+                if (request != relatedRequestSeq || !isCurrentSession(token, gen)) return@launchTracked
                 host.updateSecondClassroom { it.copy(relateActivitySearchResults = items) }
             } catch (e: Throwable) {
+                if (e is CancellationException) throw e
+                if (request != relatedRequestSeq) return@launchTracked
                 handleError(e, token, gen, "搜索关联活动失败")
             }
         }
@@ -1242,6 +1250,7 @@ internal class SecondClassroomFeatureController(
         val session = sc.session ?: return
         if ("activity_detail" in sc.loading && sc.extra.selectedActivityId == activityId) return
         if (!force && sc.extra.selectedActivityId == activityId && sc.extra.selectedActivityDetail != null) return
+        val request = ++activityRequestSeq
         val gen = authGeneration
         val token = session.token
         host.updateSecondClassroom {
@@ -1257,7 +1266,7 @@ internal class SecondClassroomFeatureController(
         launchTracked {
             try {
                 val detail = remote.activityDetail(token, activityId)
-                if (!isCurrentSession(token, gen)) return@launchTracked
+                if (request != activityRequestSeq || !isCurrentSession(token, gen)) return@launchTracked
                 if (host.state.secondClassroom.extra.selectedActivityId != activityId) return@launchTracked
                 host.updateSecondClassroom {
                     it.copy(
@@ -1266,6 +1275,8 @@ internal class SecondClassroomFeatureController(
                     )
                 }
             } catch (e: Throwable) {
+                if (e is CancellationException) throw e
+                if (request != activityRequestSeq) return@launchTracked
                 val msg = handleError(e, token, gen, "加载活动详情失败") ?: return@launchTracked
                 if (host.state.secondClassroom.extra.selectedActivityId == activityId) {
                     host.updateSecondClassroom {
@@ -1273,7 +1284,9 @@ internal class SecondClassroomFeatureController(
                     }
                 }
             } finally {
-                if (authGeneration == gen) host.updateSecondClassroom { it.copy(loading = it.loading - "activity_detail") }
+                if (authGeneration == gen && request == activityRequestSeq) {
+                    host.updateSecondClassroom { it.copy(loading = it.loading - "activity_detail") }
+                }
             }
         }
     }
@@ -1400,6 +1413,7 @@ internal class SecondClassroomFeatureController(
 
     fun loadDeclareProjectDetail(projectId: Long) {
         val session = host.state.secondClassroom.session ?: return
+        val request = ++declareRequestSeq
         val gen = authGeneration
         val token = session.token
         host.updateSecondClassroom {
@@ -1411,7 +1425,7 @@ internal class SecondClassroomFeatureController(
         launchTracked {
             try {
                 val detail = remote.declareProjectDetail(token, projectId)
-                if (!isCurrentSession(token, gen)) return@launchTracked
+                if (request != declareRequestSeq || !isCurrentSession(token, gen)) return@launchTracked
                 host.updateSecondClassroom {
                     it.copy(
                         loading = it.loading - "declare_detail",
@@ -1419,18 +1433,28 @@ internal class SecondClassroomFeatureController(
                     )
                 }
             } catch (e: Throwable) {
+                if (e is CancellationException) throw e
+                if (request != declareRequestSeq) return@launchTracked
                 val msg = handleError(e, token, gen, "加载奖项详情失败") ?: return@launchTracked
                 host.updateSecondClassroom {
                     it.copy(loading = it.loading - "declare_detail", extra = it.extra.copy(declareDetailError = msg))
                 }
             } finally {
-                if (authGeneration == gen) host.updateSecondClassroom { it.copy(loading = it.loading - "declare_detail") }
+                if (authGeneration == gen && request == declareRequestSeq) {
+                    host.updateSecondClassroom { it.copy(loading = it.loading - "declare_detail") }
+                }
             }
         }
     }
 
     fun clearSelectedDeclareDetail() {
-        host.updateSecondClassroom { it.copy(extra = it.extra.copy(selectedDeclareDetail = null, declareDetailError = null)) }
+        declareRequestSeq++
+        host.updateSecondClassroom {
+            it.copy(
+                loading = it.loading - "declare_detail",
+                extra = it.extra.copy(selectedDeclareDetail = null, declareDetailError = null),
+            )
+        }
     }
 
     fun loadOrgPlaza(
@@ -1489,6 +1513,7 @@ internal class SecondClassroomFeatureController(
         val session = sc.session ?: return
         if ("org_detail" in sc.loading && sc.extra.selectedOrgId == orgId) return
         if (!force && sc.extra.selectedOrgId == orgId && sc.extra.selectedOrgDetail != null) return
+        val request = ++orgRequestSeq
         val gen = authGeneration
         val token = session.token
         host.updateSecondClassroom {
@@ -1504,7 +1529,7 @@ internal class SecondClassroomFeatureController(
         launchTracked {
             try {
                 val detail = remote.orgDetail(token, orgId)
-                if (!isCurrentSession(token, gen)) return@launchTracked
+                if (request != orgRequestSeq || !isCurrentSession(token, gen)) return@launchTracked
                 if (host.state.secondClassroom.extra.selectedOrgId != orgId) return@launchTracked
                 host.updateSecondClassroom {
                     it.copy(
@@ -1513,6 +1538,8 @@ internal class SecondClassroomFeatureController(
                     )
                 }
             } catch (e: Throwable) {
+                if (e is CancellationException) throw e
+                if (request != orgRequestSeq) return@launchTracked
                 val msg = handleError(e, token, gen, "加载组织详情失败") ?: return@launchTracked
                 if (host.state.secondClassroom.extra.selectedOrgId == orgId) {
                     host.updateSecondClassroom {
@@ -1520,7 +1547,9 @@ internal class SecondClassroomFeatureController(
                     }
                 }
             } finally {
-                if (authGeneration == gen) host.updateSecondClassroom { it.copy(loading = it.loading - "org_detail") }
+                if (authGeneration == gen && request == orgRequestSeq) {
+                    host.updateSecondClassroom { it.copy(loading = it.loading - "org_detail") }
+                }
             }
         }
     }
@@ -1530,6 +1559,7 @@ internal class SecondClassroomFeatureController(
         val session = sc.session ?: return
         if ("apply_detail" in sc.loading && sc.extra.selectedApplyId == applyId) return
         if (!force && sc.extra.selectedApplyId == applyId && sc.extra.selectedApplyDetail != null) return
+        val request = ++applyRequestSeq
         val gen = authGeneration
         val token = session.token
         host.updateSecondClassroom {
@@ -1545,7 +1575,7 @@ internal class SecondClassroomFeatureController(
         launchTracked {
             try {
                 val detail = remote.evaluateApplyDetail(token, applyId)
-                if (!isCurrentSession(token, gen)) return@launchTracked
+                if (request != applyRequestSeq || !isCurrentSession(token, gen)) return@launchTracked
                 if (host.state.secondClassroom.extra.selectedApplyId != applyId) return@launchTracked
                 host.updateSecondClassroom {
                     it.copy(
@@ -1554,6 +1584,8 @@ internal class SecondClassroomFeatureController(
                     )
                 }
             } catch (e: Throwable) {
+                if (e is CancellationException) throw e
+                if (request != applyRequestSeq) return@launchTracked
                 val msg = handleError(e, token, gen, "加载申报详情失败") ?: return@launchTracked
                 if (host.state.secondClassroom.extra.selectedApplyId == applyId) {
                     host.updateSecondClassroom {
@@ -1561,7 +1593,9 @@ internal class SecondClassroomFeatureController(
                     }
                 }
             } finally {
-                if (authGeneration == gen) host.updateSecondClassroom { it.copy(loading = it.loading - "apply_detail") }
+                if (authGeneration == gen && request == applyRequestSeq) {
+                    host.updateSecondClassroom { it.copy(loading = it.loading - "apply_detail") }
+                }
             }
         }
     }

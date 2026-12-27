@@ -71,7 +71,6 @@ import com.slu.campus.widget.LibraryReminderScheduler
 import com.slu.campus.widget.LiveDeviceNotificationSpec
 import com.slu.campus.widget.ReminderNotifications
 import com.slu.campus.widget.ReminderScheduler
-import com.slu.campus.widget.nextLiveStatusTickDelayMs
 import com.slu.campus.widget.remainingSecondsUntil
 import com.slu.campus.widget.washerLiveEndAtMs
 import kotlinx.coroutines.CancellationException
@@ -86,7 +85,6 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
-import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.time.LocalDate
@@ -118,6 +116,7 @@ class CampusViewModel @JvmOverloads constructor(
     private val offlineCache: OfflineCacheStore = OfflineCacheStore(application)
     private var updateCheckJob: Job? = null
     private var updateDownloadJob: Job? = null
+    @Volatile private var updateDownloadGeneration = 0L
     private var liveStatusTickerJob: Job? = null
 
     private val _uiState = MutableStateFlow(CampusUiState())
@@ -563,7 +562,10 @@ class CampusViewModel @JvmOverloads constructor(
             emitMessage("请先绑定趣智校园、喜鹊儿、校园一卡通、图书馆或第二课堂")
             return
         }
-        if (state.qzxy.isLoggedIn) refreshQzxy()
+        if (state.qzxy.isLoggedIn) {
+            refreshQzxy()
+            refreshBoundDeviceStatuses()
+        }
         if (state.xqe.isBound) refreshXqeTimetable(announce = false)
         if (state.ykt.isLoggedIn) refreshYktBalance(announce = false)
         if (state.library.hasSavedSession) {
@@ -619,8 +621,16 @@ class CampusViewModel @JvmOverloads constructor(
     // Local non-secret configuration backup & import (never touches CredentialVault)
     // ---------------------------------------------------------------------
 
-    private suspend fun buildCurrentConfigBackup(includeWallpapers: Boolean): LocalConfigBackup =
+    private fun courseAccountPrefix(): String? = _uiState.value.xqe.session
+        ?.takeIf { it.userId.isNotBlank() }
+        ?.let { SluBellSchedule.scheduleScopeKey(it.schoolCode, it.userId, "") }
+
+    private suspend fun buildCurrentConfigBackup(
+        includeWallpapers: Boolean,
+        account: String? = courseAccountPrefix(),
+    ): LocalConfigBackup =
         withContext(Dispatchers.IO) {
+            val courses = store.loadCourseSettingsForBackup(account)
             val appearance = store.loadAppearance()
             val globalBgB64 = if (includeWallpapers) {
                 BackgroundImageStore.encodeBackgroundAsBase64(appContext, appearance.globalBgImagePath)
@@ -644,11 +654,10 @@ class CampusViewModel @JvmOverloads constructor(
                 monthlyBudgetYuan = store.loadMonthlyBudgetYuan(),
                 libraryMonthlyGoal = store.loadLibraryMonthlyGoal(),
                 libraryGoalIncludeUnreturned = store.loadLibraryGoalIncludeUnreturned(),
-                librarySearchHistory = store.loadLibrarySearchHistory(),
-                courseCustomRooms = store.loadCourseCustomRooms(),
-                courseCustomTimes = store.loadCourseCustomTimes(),
-                courseCustomRoomsByTerm = store.loadAllScopedCourseCustomRoomsByTerm(),
-                courseCustomTimesByTerm = store.loadAllScopedCourseCustomTimesByTerm(),
+                courseCustomRooms = if (account == null) store.loadCourseCustomRooms() else emptyMap(),
+                courseCustomTimes = if (account == null) store.loadCourseCustomTimes() else emptyMap(),
+                courseCustomRoomsByTerm = courses.courseCustomRoomsByTerm,
+                courseCustomTimesByTerm = courses.courseCustomTimesByTerm,
                 globalBgBase64 = globalBgB64,
                 timetableBgBase64 = timetableBgB64,
             )
@@ -664,18 +673,25 @@ class CampusViewModel @JvmOverloads constructor(
 
     suspend fun applyConfigBackup(incoming: LocalConfigBackup, mode: ConfigImportMode) {
         val currentAppearance = store.loadAppearance()
-        val currentSnapshot = buildCurrentConfigBackup(includeWallpapers = false)
+        val account = courseAccountPrefix()
+        val currentSnapshot = buildCurrentConfigBackup(includeWallpapers = false, account = account)
         val merged = ConfigBackupCodec.merge(currentSnapshot, incoming, mode)
+        val overwrite = mode == ConfigImportMode.OVERWRITE
+        val hasTerms = merged.courseCustomRoomsByTerm.isNotEmpty() || merged.courseCustomTimesByTerm.isNotEmpty()
 
         // Restore embedded wallpapers safely into app-private sandbox; otherwise preserve local wallpaper paths.
-        val resolvedGlobalPath = if (!merged.globalBgBase64.isNullOrBlank()) {
+        val resolvedGlobalPath = if (!merged.globalBgBase64.isNullOrBlank() &&
+            (overwrite || !BackgroundImageStore.isUsablePath(appContext, currentAppearance.globalBgImagePath))
+        ) {
             val bytes = runCatching { Base64.getDecoder().decode(merged.globalBgBase64) }.getOrNull()
             bytes?.let { BackgroundImageStore.importImageBytes(appContext, it, BackgroundImageStore.SLOT_GLOBAL) }
                 ?: currentAppearance.globalBgImagePath
         } else {
             currentAppearance.globalBgImagePath
         }
-        val resolvedTimetablePath = if (!merged.timetableBgBase64.isNullOrBlank()) {
+        val resolvedTimetablePath = if (!merged.timetableBgBase64.isNullOrBlank() &&
+            (overwrite || !BackgroundImageStore.isUsablePath(appContext, currentAppearance.timetable.customBgImagePath))
+        ) {
             val bytes = runCatching { Base64.getDecoder().decode(merged.timetableBgBase64) }.getOrNull()
             bytes?.let { BackgroundImageStore.importImageBytes(appContext, it, BackgroundImageStore.SLOT_TIMETABLE) }
                 ?: currentAppearance.timetable.customBgImagePath
@@ -696,24 +712,11 @@ class CampusViewModel @JvmOverloads constructor(
             store.saveMonthlyBudgetYuan(merged.monthlyBudgetYuan)
             store.saveLibraryMonthlyGoal(merged.libraryMonthlyGoal)
             store.saveLibraryGoalIncludeUnreturned(merged.libraryGoalIncludeUnreturned)
-            store.saveLibrarySearchHistory(merged.librarySearchHistory)
-            store.saveCourseCustomRooms(merged.courseCustomRooms)
-            store.saveCourseCustomTimes(merged.courseCustomTimes)
-
-            val xqeSession = _uiState.value.xqe.session
-            if (xqeSession != null && xqeSession.userId.isNotBlank()) {
-                if (mode == ConfigImportMode.OVERWRITE) {
-                    store.clearAllScopedCourseCustomOverrides()
-                }
-                merged.courseCustomRoomsByTerm.forEach { (termCode, rooms) ->
-                    val scope = SluBellSchedule.scheduleScopeKey(xqeSession.schoolCode, xqeSession.userId, termCode)
-                    store.saveScopedCourseCustomRooms(scope, rooms)
-                }
-                merged.courseCustomTimesByTerm.forEach { (termCode, times) ->
-                    val scope = SluBellSchedule.scheduleScopeKey(xqeSession.schoolCode, xqeSession.userId, termCode)
-                    store.saveScopedCourseCustomTimes(scope, times)
-                }
+            if (account == null) {
+                store.saveCourseCustomRooms(merged.courseCustomRooms)
+                store.saveCourseCustomTimes(merged.courseCustomTimes)
             }
+            store.restoreCourseSettings(account, merged, overwrite)
         }
 
         _uiState.update { state ->
@@ -729,7 +732,6 @@ class CampusViewModel @JvmOverloads constructor(
                 library = state.library.copy(
                     monthlyBorrowGoal = merged.libraryMonthlyGoal,
                     goalIncludeUnreturned = merged.libraryGoalIncludeUnreturned,
-                    searchHistory = merged.librarySearchHistory,
                 ),
             )
         }
@@ -738,8 +740,11 @@ class CampusViewModel @JvmOverloads constructor(
         syncPeriodicFeatures()
         CampusWidgets.refreshAll(appContext)
         emitMessage(
-            if (mode == ConfigImportMode.OVERWRITE) "已完整恢复本地配置备份"
-            else "已合并导入本地配置备份",
+            when {
+                account == null && hasTerms -> "分学期课表设置已暂存，可在未登录时导出。请登录目标喜鹊儿账号后重新导入。"
+                overwrite -> "已恢复本地配置备份"
+                else -> "已合并导入本地配置备份"
+            },
         )
     }
 
@@ -830,10 +835,17 @@ class CampusViewModel @JvmOverloads constructor(
             val accountId = qzxy.session?.userId.orEmpty()
             val liveHosts = mutableListOf<LiveDeviceNotificationSpec>()
 
-            fun showLive(spec: LiveDeviceNotificationSpec): Boolean {
+            fun keepWhileLoading(kind: DeviceKind, device: QzxyDeviceInfo?) {
+                if (!settings.deviceReminderEnabled || device == null) return
+                val running = DeviceLiveStatusService.activeCountdown(kind) ?: return
+                if (ReminderScheduler.ownsCountdown(appContext, running, accountId, device.snCode)) {
+                    liveHosts += running
+                }
+            }
+
+            fun showLive(spec: LiveDeviceNotificationSpec) {
                 val shown = ReminderNotifications.showOngoingDeviceStatus(appContext, spec)
-                if (shown && !spec.expired) liveHosts += spec
-                return shown
+                if (shown && spec.canHostCountdown(System.currentTimeMillis())) liveHosts += spec
             }
 
             val now = System.currentTimeMillis()
@@ -854,14 +866,14 @@ class CampusViewModel @JvmOverloads constructor(
                             accountId = accountId,
                             deviceSn = washerDevice?.snCode.orEmpty(),
                             orderId = washer.orderKey,
+                            projectId = washerDevice?.projectId.orEmpty(),
                         )
                     }
                     val remSec = remainingSecondsUntil(endAt, now)
-                    if (fromTicker && remSec <= 0) {
+                    if (remSec <= 0) {
                         // The finish alarm takes over; remove the countdown at zero instead of
                         // letting Android's native Chronometer continue into negative values.
                         ReminderNotifications.cancelOngoingDeviceStatus(appContext, DeviceKind.WASHER)
-                        DeviceLiveStatusService.stop(appContext)
                     } else {
                         val total = washer.modeTimeSeconds.coerceAtLeast(washer.remainingSeconds.coerceAtLeast(0))
                         showLive(
@@ -897,6 +909,8 @@ class CampusViewModel @JvmOverloads constructor(
             } else if (!settings.deviceReminderEnabled || washerStateKnown) {
                 if (updateAlarms) ReminderScheduler.cancelDeviceReminder(appContext, DeviceKind.WASHER)
                 ReminderNotifications.cancelOngoingDeviceStatus(appContext, DeviceKind.WASHER)
+            } else {
+                keepWhileLoading(DeviceKind.WASHER, washerDevice)
             }
 
             val order = qzxy.hairdryer.order?.takeIf { it.isActive }
@@ -918,14 +932,14 @@ class CampusViewModel @JvmOverloads constructor(
                                 accountId = accountId,
                                 deviceSn = dryerDevice?.snCode.orEmpty(),
                                 orderId = order.orderNo,
+                                projectId = dryerDevice?.projectId.orEmpty(),
                             )
                         } else {
                             ReminderScheduler.cancelDeviceReminder(appContext, DeviceKind.HAIRDRYER)
                         }
                     }
-                    if (fromTicker && remSec <= 0) {
+                    if (remSec <= 0) {
                         ReminderNotifications.cancelOngoingDeviceStatus(appContext, DeviceKind.HAIRDRYER)
-                        DeviceLiveStatusService.stop(appContext)
                     } else {
                         showLive(
                             LiveDeviceNotificationSpec(
@@ -958,22 +972,28 @@ class CampusViewModel @JvmOverloads constructor(
             } else if (!settings.deviceReminderEnabled || dryerStateKnown) {
                 if (updateAlarms) ReminderScheduler.cancelDeviceReminder(appContext, DeviceKind.HAIRDRYER)
                 ReminderNotifications.cancelOngoingDeviceStatus(appContext, DeviceKind.HAIRDRYER)
+            } else {
+                keepWhileLoading(DeviceKind.HAIRDRYER, dryerDevice)
             }
 
             listOf(LifeCategory.SHOWER, LifeCategory.DRINKING).forEach { category ->
                 val kind = if (category == LifeCategory.SHOWER) DeviceKind.SHOWER else DeviceKind.DRINKING
-                val mine = qzxy.usage[category] as? LifeUsageState.Mine
+                val usage = qzxy.usage[category]
+                val mine = usage as? LifeUsageState.Mine
                 val device = qzxy.selectedDevice(category)
-                val stateKnown = !qzxy.isLoggedIn || device == null || qzxy.usage[category] !is LifeUsageState.Unknown
+                val stateKnown = !qzxy.isLoggedIn || device == null ||
+                    (usage != null && usage !is LifeUsageState.Unknown)
                 if (mine != null) {
-                    val startedAt = mine.startedAtMs
-                    val autoOff = mine.autoDisConSeconds?.takeIf { it > 0 }
-                    val canCountdown = autoOff != null && startedAt != null
-                    val anchor = if (autoOff != null && startedAt != null) {
-                        startedAt + autoOff * 1000L
-                    } else {
-                        startedAt ?: now
-                    }
+                    val projectId = device?.projectId?.takeIf { it.isNotBlank() && it != "0" }
+                        ?: qzxy.session?.projectId.orEmpty()
+                    val recovered = if (mine.startedAtMs == null || (mine.autoDisConSeconds ?: 0) <= 0) {
+                        ReminderScheduler.savedCountdown(
+                            appContext, kind, accountId, device?.snCode.orEmpty(), mine.order.orderNo.orEmpty(), projectId,
+                        )
+                    } else null
+                    val autoOff = (recovered?.durationSeconds ?: mine.autoDisConSeconds ?: 0).coerceAtLeast(0)
+                    val canCountdown = autoOff > 0 && (recovered != null || mine.startedAtMs != null)
+                    val anchor = recovered?.endAtMs ?: ((mine.startedAtMs ?: now) + autoOff * 1000L)
                     if (canCountdown) {
                         if (updateAlarms) {
                             ReminderScheduler.scheduleDeviceReminder(
@@ -986,17 +1006,18 @@ class CampusViewModel @JvmOverloads constructor(
                                 accountId = accountId,
                                 deviceSn = device?.snCode.orEmpty(),
                                 orderId = mine.order.orderNo.orEmpty(),
+                                projectId = projectId,
                                 requireUserSetting = false,
+                                durationSeconds = autoOff,
                             )
                         }
-                    } else if (updateAlarms) {
-                        ReminderScheduler.cancelDeviceReminder(appContext, kind)
+                    } else if (updateAlarms && recovered == null) {
+                        ReminderScheduler.cancelDeviceReminder(appContext, kind, cancelRetry = false)
                     }
                     if (settings.deviceReminderEnabled) {
                         val remSec = if (canCountdown) remainingSecondsUntil(anchor, now) else 0
-                        if (fromTicker && canCountdown && remSec <= 0) {
+                        if (canCountdown && remSec <= 0) {
                             ReminderNotifications.cancelOngoingDeviceStatus(appContext, kind)
-                            DeviceLiveStatusService.stop(appContext)
                         } else {
                             showLive(
                                 LiveDeviceNotificationSpec(
@@ -1020,62 +1041,38 @@ class CampusViewModel @JvmOverloads constructor(
                     } else {
                         ReminderNotifications.cancelOngoingDeviceStatus(appContext, kind)
                     }
-                } else if (!settings.deviceReminderEnabled || stateKnown) {
-                    if (updateAlarms) ReminderScheduler.cancelDeviceReminder(appContext, kind)
+                } else if (stateKnown) {
+                    if (updateAlarms) ReminderScheduler.cancelDeviceReminder(appContext, kind, cancelRetry = !qzxy.isLoggedIn)
+                    ReminderNotifications.cancelOngoingDeviceStatus(appContext, kind)
+                } else if (settings.deviceReminderEnabled) {
+                    keepWhileLoading(kind, device)
+                } else {
                     ReminderNotifications.cancelOngoingDeviceStatus(appContext, kind)
                 }
             }
-            // Exactly one active notification is promoted to a foreground service while a device
-            // is running; the permanent idle keep-alive notification is intentionally gone.
-            DeviceLiveStatusService.sync(appContext, liveHosts.firstOrNull())
-            if (updateAlarms) ensureLiveStatusTicker()
-        }
-    }
-
-    private fun liveCountdownDeadlines(state: CampusUiState, nowMs: Long): List<Long> {
-        val settings = state.reminders
-        val qzxy = state.qzxy
-        if (!settings.deviceReminderEnabled || !qzxy.isLoggedIn) return emptyList()
-        val deadlines = mutableListOf<Long>()
-        washerLiveEndAtMs(qzxy.washer.ownStatus?.takeIf { it.isRunning }, qzxy.washer.refreshedAtMs)
-            ?.takeIf { it > nowMs }?.let(deadlines::add)
-        val order = qzxy.hairdryer.order?.takeIf { it.isActive && it.hasReliableEndTime }
-        if (order != null && order.startedAtMs != null) {
-            val endAt = order.startedAtMs + order.modeTimeSeconds * 1000L
-            if (endAt > nowMs) deadlines += endAt
-        }
-        listOf(LifeCategory.SHOWER, LifeCategory.DRINKING).forEach { category ->
-            val mine = qzxy.usage[category] as? LifeUsageState.Mine ?: return@forEach
-            val startedAt = mine.startedAtMs ?: return@forEach
-            val autoOff = mine.autoDisConSeconds?.takeIf { it > 0 } ?: return@forEach
-            val endAt = startedAt + autoOff * 1000L
-            if (endAt > nowMs) deadlines += endAt
-        }
-        return deadlines
-    }
-
-    private fun ensureLiveStatusTicker() {
-        if (liveStatusTickerJob?.isActive == true) return
-        val initialNow = System.currentTimeMillis()
-        if (liveCountdownDeadlines(_uiState.value, initialNow).isEmpty()) return
-        liveStatusTickerJob = viewModelScope.launch {
-            while (isActive) {
-                val now = System.currentTimeMillis()
-                val delayMs = nextLiveStatusTickDelayMs(liveCountdownDeadlines(_uiState.value, now), now) ?: break
-                delay(delayMs)
-                // Notification-only tick: do not reschedule AlarmManager alarms every second.
-                syncDeviceReminders(updateAlarms = false, fromTicker = true)
+            DeviceLiveStatusService.syncActive(appContext, liveHosts)
+            // Only wake the ViewModel at the nearest deadline. The service also works without a UI.
+            if (updateAlarms) liveStatusTickerJob?.cancel()
+            val nextEnd = liveHosts.minOfOrNull { it.anchorTimeMs }
+            liveStatusTickerJob = nextEnd?.let { endAt ->
+                viewModelScope.launch {
+                    delay((endAt - System.currentTimeMillis()).coerceAtLeast(0L) + 20L)
+                    syncDeviceReminders(updateAlarms = false, fromTicker = true)
+                }
             }
         }
     }
 
     private fun cancelDeviceReminders() {
+        liveStatusTickerJob?.cancel()
+        liveStatusTickerJob = null
         runCatching {
             ReminderScheduler.cancelDeviceReminder(appContext, DeviceKind.WASHER)
             ReminderScheduler.cancelDeviceReminder(appContext, DeviceKind.HAIRDRYER)
             ReminderScheduler.cancelDeviceReminder(appContext, DeviceKind.SHOWER)
             ReminderScheduler.cancelDeviceReminder(appContext, DeviceKind.DRINKING)
             ReminderNotifications.cancelAllOngoingDeviceStatuses(appContext)
+            DeviceLiveStatusService.stop(appContext)
         }
     }
 
@@ -1550,6 +1547,7 @@ class CampusViewModel @JvmOverloads constructor(
             return
         }
 
+        val request = ++updateDownloadGeneration
         val destFile = AppUpdateInstaller.updateCacheFile(appContext, info.latestVersionName)
         updateDownloadJob?.cancel()
         _uiState.update {
@@ -1568,6 +1566,7 @@ class CampusViewModel @JvmOverloads constructor(
                 appUpdateRemote.downloadApk(apkUrl, destFile) { downloaded, total ->
                     val ratio = if (total > 0L) (downloaded.toFloat() / total.toFloat()).coerceIn(0f, 1f) else null
                     _uiState.update {
+                        if (request != updateDownloadGeneration || !it.appUpdate.downloading) return@update it
                         it.copy(
                             appUpdate = it.appUpdate.copy(
                                 downloading = true,
@@ -1578,6 +1577,7 @@ class CampusViewModel @JvmOverloads constructor(
                         )
                     }
                 }
+                if (request != updateDownloadGeneration) return@launch
                 _uiState.update {
                     it.copy(
                         appUpdate = it.appUpdate.copy(
@@ -1590,6 +1590,7 @@ class CampusViewModel @JvmOverloads constructor(
                 }
                 launchUpdateInstaller(destFile)
             } catch (e: CancellationException) {
+                if (request != updateDownloadGeneration) throw e
                 _uiState.update {
                     it.copy(
                         appUpdate = it.appUpdate.copy(
@@ -1600,6 +1601,7 @@ class CampusViewModel @JvmOverloads constructor(
                 }
                 throw e
             } catch (e: Throwable) {
+                if (request != updateDownloadGeneration) return@launch
                 val msg = e.message?.takeIf { it.isNotBlank() } ?: "安装包下载失败，请改用浏览器下载"
                 _uiState.update {
                     it.copy(
@@ -1616,6 +1618,7 @@ class CampusViewModel @JvmOverloads constructor(
     }
 
     fun cancelUpdateDownload() {
+        updateDownloadGeneration++
         updateDownloadJob?.cancel()
         updateDownloadJob = null
         _uiState.update {

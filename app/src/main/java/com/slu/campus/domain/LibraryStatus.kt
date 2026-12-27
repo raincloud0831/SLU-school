@@ -22,7 +22,7 @@ data class MonthlyBorrowProgress(
     val includeAllUnreturned: Boolean = true,
     /** Currently unreturned copies that are actually included in [borrowedCount]. */
     val countedUnreturnedCount: Int = 0,
-    /** Returned copies originally borrowed in [month] and not overlapping an active copy. */
+    /** Copies returned in [month] and not overlapping an active copy. */
     val returnedThisMonthCount: Int = 0,
 ) {
     val completed: Boolean get() = remainingCount <= 0
@@ -65,9 +65,9 @@ private fun sameLibraryTimestamp(a: String, b: String): Boolean {
  * timestamp.
  *
  * Two configurable modes, literally matching the UI switch "统计含当前已借未还":
- * - [includeAllUnreturned] = `true` (default): returned copies originally borrowed in
+ * - [includeAllUnreturned] = `true` (default): copies returned in
  *   [targetMonth] **plus every currently unreturned copy** (regardless of borrow month).
- * - [includeAllUnreturned] = `false`: only returned copies originally borrowed in [targetMonth];
+ * - [includeAllUnreturned] = `false`: only copies returned in [targetMonth];
  *   currently unreturned copies are excluded entirely. Turning the switch on therefore always
  *   adds exactly the current unreturned book count (deduplicated once per copy).
  */
@@ -84,36 +84,14 @@ fun calculateMonthlyBorrowProgress(
     val allActiveCopies = LinkedHashSet<String>()
     val returnedTargetMonth = LinkedHashSet<String>()
 
-    // Resolve earliest original borrow date for chained renewal rows of the same copy.
-    val historyByCopy = merged.groupBy { bookCopyIdentity(it.callNumber, it.title) }
-    fun originalBorrowDateOf(item: LibraryHistoryItem): LocalDate? {
-        val copyKey = bookCopyIdentity(item.callNumber, item.title)
-        val ownDate = parseLibraryDate(item.borrowDate) ?: return null
-        val siblings = historyByCopy[copyKey].orEmpty()
-        if (siblings.size <= 1) return ownDate
-        var cursor = item
-        val visited = mutableSetOf(item)
-        while (true) {
-            val prev = siblings.firstOrNull { candidate ->
-                candidate !in visited &&
-                    sameLibraryTimestamp(candidate.renewDate.ifBlank { candidate.returnDate }, cursor.borrowDate)
-            } ?: break
-            visited += prev
-            cursor = prev
-        }
-        return parseLibraryDate(cursor.borrowDate) ?: ownDate
-    }
-
     merged.forEach { item ->
         val identity = bookCopyIdentity(item.callNumber, item.title)
         if (identity.isBlank()) return@forEach
         if (item.currentlyBorrowed) {
             allActiveCopies.add(identity)
         } else {
-            // A stale cached active row is demoted by normalizeLibraryHistory without inventing
-            // a return timestamp; only rows with a real return/renewal timestamp count as returned.
-            if (item.returnDate.isBlank() && item.renewDate.isBlank()) return@forEach
-            val date = originalBorrowDateOf(item) ?: return@forEach
+            // Renewal chains have already been collapsed. A renewal alone is not a return.
+            val date = parseLibraryDate(item.returnDate) ?: return@forEach
             if (YearMonth.from(date) == targetMonth) returnedTargetMonth.add(identity)
         }
     }

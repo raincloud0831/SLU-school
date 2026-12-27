@@ -67,6 +67,7 @@ import com.slu.campus.online.DormLeaveRecord
 import com.slu.campus.online.DormValidation
 import com.slu.campus.online.formatCacheTimestamp
 import com.slu.campus.ui.CampusUiState
+import com.slu.campus.ui.controllers.canWriteDorm
 import com.slu.campus.ui.CampusViewModel
 import com.slu.campus.ui.DetailRoute
 import com.slu.campus.ui.DormLeaveUiState
@@ -103,20 +104,20 @@ fun DormLeaveScreen(
     val colors = MaterialTheme.colorScheme
     val context = LocalContext.current
 
-    var selectedTab by rememberSaveable { mutableIntStateOf(0) } // 0 = 发起报备, 1 = 我的记录
-    val defaultWin = remember { DormValidation.defaultTimeWindow() }
-    var selectedTypeId by rememberSaveable { mutableStateOf("") }
-    var selectedCampusId by rememberSaveable { mutableStateOf("") }
-    var startDate by rememberSaveable { mutableStateOf(defaultWin.startDate) }
-    var startTime by rememberSaveable { mutableStateOf(defaultWin.startTime) }
-    var endDate by rememberSaveable { mutableStateOf(defaultWin.endDate) }
-    var endTime by rememberSaveable { mutableStateOf(defaultWin.endTime) }
-    var reason by rememberSaveable { mutableStateOf("") }
+    var selectedTab by rememberSaveable(dorm.session?.account) { mutableIntStateOf(0) } // 0 = 发起报备, 1 = 我的记录
+    val defaultWin = remember(dorm.session?.account) { DormValidation.defaultTimeWindow() }
+    var selectedTypeId by rememberSaveable(dorm.session?.account) { mutableStateOf("") }
+    var selectedCampusId by rememberSaveable(dorm.session?.account) { mutableStateOf("") }
+    var startDate by rememberSaveable(dorm.session?.account) { mutableStateOf(defaultWin.startDate) }
+    var startTime by rememberSaveable(dorm.session?.account) { mutableStateOf(defaultWin.startTime) }
+    var endDate by rememberSaveable(dorm.session?.account) { mutableStateOf(defaultWin.endDate) }
+    var endTime by rememberSaveable(dorm.session?.account) { mutableStateOf(defaultWin.endTime) }
+    var reason by rememberSaveable(dorm.session?.account) { mutableStateOf("") }
 
-    var showConfirmSubmit by remember { mutableStateOf(false) }
-    var pendingCancelRecord by remember { mutableStateOf<DormLeaveRecord?>(null) }
-    var pendingPassRecord by remember { mutableStateOf<DormLeaveRecord?>(null) }
-    var showLogoutDialog by remember { mutableStateOf(false) }
+    var showConfirmSubmit by remember(dorm.session?.account) { mutableStateOf(false) }
+    var pendingCancelRecord by remember(dorm.session?.account) { mutableStateOf<DormLeaveRecord?>(null) }
+    var pendingPassRecord by remember(dorm.session?.account) { mutableStateOf<DormLeaveRecord?>(null) }
+    var showLogoutDialog by remember(dorm.session?.account) { mutableStateOf(false) }
 
     LaunchedEffect(dorm.isBound) {
         if (dorm.isBound && (!dorm.loaded || dorm.fromCache) && !dorm.overviewLoading) {
@@ -277,7 +278,8 @@ fun DormLeaveScreen(
                     val suffix = if (ts.isNotBlank()) "（更新于 $ts）" else ""
                     InfoNote("当前展示本地离线缓存$suffix，学校服务器恢复后点击右上角即可同步；提交与销假需联网。")
                 }
-            } else if (!dorm.error.isNullOrBlank()) {
+            }
+            if (!dorm.error.isNullOrBlank() && !dorm.sessionExpired) {
                 item {
                     InfoNote(dorm.error)
                 }
@@ -540,7 +542,7 @@ fun DormLeaveScreen(
                                 enabled = selectedType != null &&
                                     reason.trim().isNotBlank() &&
                                     liveValidationError == null &&
-                                    !dorm.sessionExpired,
+                                    dorm.canWriteDorm,
                                 onClick = { showConfirmSubmit = true },
                             )
                         }
@@ -570,11 +572,12 @@ fun DormLeaveScreen(
                         DormRecordCard(
                             record = record,
                             busy = dorm.actingRecordId == record.id,
+                            canAct = dorm.canWriteDorm,
                             onCancel = { pendingCancelRecord = record },
                             onRequestPass = { pendingPassRecord = record },
                         )
                     }
-                    if (dorm.hasMoreRecords) {
+                    if (dorm.hasMoreRecords && (dorm.canWriteDorm || dorm.loadingMore)) {
                         item {
                             if (dorm.loadingMore) {
                                 LoadingRow("正在加载更多记录…")
@@ -846,6 +849,7 @@ private fun DormHeroCard(dorm: DormLeaveUiState) {
 private fun DormRecordCard(
     record: DormLeaveRecord,
     busy: Boolean,
+    canAct: Boolean,
     onCancel: () -> Unit,
     onRequestPass: () -> Unit,
 ) {
@@ -909,7 +913,7 @@ private fun DormRecordCard(
             ) {
                 if (record.canRequestPass) {
                     FilledTonalButton(
-                        enabled = !busy,
+                        enabled = canAct && !busy,
                         onClick = onRequestPass,
                         shape = RoundedCornerShape(12.dp),
                         contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp),
@@ -919,7 +923,7 @@ private fun DormRecordCard(
                 }
                 if (record.canCancel) {
                     FilledTonalButton(
-                        enabled = !busy,
+                        enabled = canAct && !busy,
                         onClick = onCancel,
                         shape = RoundedCornerShape(12.dp),
                         colors = ButtonDefaults.filledTonalButtonColors(

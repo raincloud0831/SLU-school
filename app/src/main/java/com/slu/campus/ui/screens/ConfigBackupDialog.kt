@@ -183,7 +183,7 @@ fun ConfigBackupDialog(
                             )
                             Spacer(modifier = Modifier.width(8.dp))
                             Text(
-                                text = "零凭据隔离：仅包含主题外观、液态玻璃参数、课表自定义教室/时间、设备备注与置顶、提醒、预算与借阅目标，绝不包含任何账号密码、令牌或成绩课表。",
+                                text = "备份包含外观、课表自定义教室和时间、设备备注与置顶、提醒、预算和借阅目标。账号凭据、成绩、原始课表和图书检索历史不参与导入导出。分学期设置仅作用于当前喜鹊儿账号，未登录时可暂存和导出，登录目标账号后请重新导入。",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = colors.onSurface,
                             )

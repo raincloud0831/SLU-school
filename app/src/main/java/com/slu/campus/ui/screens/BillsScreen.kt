@@ -114,7 +114,9 @@ fun BillsScreen(
             return@DetailScaffold
         }
 
-        val allEntries: List<QzxyProjectBill> = if (qzxy.projectBills.isNotEmpty()) {
+        val allEntries: List<QzxyProjectBill> = if (qzxy.projectBills.isNotEmpty() ||
+            qzxy.session?.projectId in qzxy.projectBillProjectsLoaded
+        ) {
             qzxy.projectBills
         } else {
             qzxy.bills.map { QzxyProjectBill("", "", it) }
@@ -138,6 +140,14 @@ fun BillsScreen(
                         animationSpec = tween(CampusMotion.STANDARD_MS, easing = CampusMotion.EaseOut),
                     ),
             ) {
+                val incomplete = qzxy.projectBillErrors.isNotEmpty()
+                if (incomplete) {
+                    InfoNote("部分项目账单同步失败，以下仅显示已获取的数据。${qzxy.projectBillErrors.values.distinct().joinToString("、")}")
+                    androidx.compose.material3.TextButton(
+                        onClick = { viewModel.loadAllProjectBills(force = true) },
+                        enabled = !loadingBills,
+                    ) { Text("重新同步账单") }
+                }
                 HeroCardContainer(
                     gradient = heroTealBlueGradient(),
                     contentPadding = PaddingValues(18.dp),
@@ -146,6 +156,7 @@ fun BillsScreen(
                     Text(
                         text = buildString {
                             append(if (selectedCategory == null) "近三个月消费汇总" else "近三个月 · ${selectedCategory!!.label}")
+                            if (incomplete) append(" · 数据不完整")
                             if (qzxy.billsFromCache) {
                                 append(" · 离线缓存")
                                 if (billsStamp.isNotBlank()) append(" $billsStamp")
@@ -157,7 +168,8 @@ fun BillsScreen(
                     Spacer(modifier = Modifier.height(6.dp))
                     Row(verticalAlignment = Alignment.Bottom) {
                         Text(
-                            text = formatYuan(filteredEntries.sumOf { it.bill.amountYuan }),
+                            text = if (allEntries.isEmpty() && (incomplete || loadingBills)) "—"
+                                else formatYuan(filteredEntries.sumOf { it.bill.amountYuan }),
                             style = MaterialTheme.typography.displayMedium.copy(
                                 fontSize = 32.sp,
                                 lineHeight = 38.sp,
@@ -204,6 +216,7 @@ fun BillsScreen(
                             LoadingRow(text = "正在同步账单…", modifier = Modifier.padding(vertical = 16.dp))
                         }
                     }
+                    allEntries.isEmpty() && incomplete -> Unit
                     allEntries.isEmpty() -> {
                         CampusCard {
                             EmptyState(
@@ -272,7 +285,7 @@ fun BillsScreen(
                     }
                 }
                 Spacer(modifier = Modifier.height(4.dp))
-                InfoNote("账单数据来自趣智校园，已汇总当前账号所有可访问项目最近三个月的消费记录；切换充值或设备所在项目不会隐藏其他项目的账单，金额以服务端为准。")
+                InfoNote("此处显示当前账号最近三个月成功同步的项目账单，金额以趣智校园服务端为准。")
             }
         }
     }

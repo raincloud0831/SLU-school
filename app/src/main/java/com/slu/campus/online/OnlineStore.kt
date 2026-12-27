@@ -4,6 +4,8 @@ import android.content.Context
 import com.slu.campus.data.AppearanceConfig
 import com.slu.campus.data.ClassReminderMode
 import com.slu.campus.data.ThemeMode
+import com.slu.campus.data.ConfigBackupCodec
+import com.slu.campus.data.LocalConfigBackup
 import com.slu.campus.data.ReminderPlanner
 import com.slu.campus.data.ReminderSettings
 import com.slu.campus.online.ble.BleStoredSession
@@ -322,55 +324,50 @@ class OnlineStore(context: Context) {
         editor.apply()
     }
 
-    /**
-     * Exports all scoped custom rooms keyed solely by trailing `termCode` so student userId /
-     * schoolCode never leave the device in a local config backup.
-     */
-    fun loadAllScopedCourseCustomRoomsByTerm(): Map<String, Map<String, String>> = runCatching {
-        val raw = prefs.getString(KEY_COURSE_CUSTOM_ROOMS_SCOPED, null) ?: return emptyMap()
-        val root = JSONObject(raw)
-        val out = LinkedHashMap<String, MutableMap<String, String>>()
-        root.keys().forEach { scopeKey ->
-            val termCode = scopeKey.substringAfterLast('|').trim()
-            val scopeObj = root.optJSONObject(scopeKey) ?: return@forEach
-            if (termCode.isBlank()) return@forEach
-            val bucket = out.getOrPut(termCode) { LinkedHashMap() }
-            scopeObj.keys().forEach { courseKey ->
-                val room = scopeObj.optString(courseKey).trim().take(MAX_CUSTOM_ROOM_LENGTH)
-                if (courseKey.isNotBlank() && room.isNotBlank()) bucket[courseKey.trim()] = room
-            }
-        }
-        out.filterValues { it.isNotEmpty() }
-    }.getOrDefault(emptyMap())
-
-    /** Exports all scoped custom course times keyed solely by trailing `termCode`. */
-    fun loadAllScopedCourseCustomTimesByTerm(): Map<String, Map<String, com.slu.campus.domain.CourseTimeOverride>> = runCatching {
-        val raw = prefs.getString(KEY_COURSE_CUSTOM_TIMES_SCOPED, null) ?: return emptyMap()
-        val root = JSONObject(raw)
-        val out = LinkedHashMap<String, MutableMap<String, com.slu.campus.domain.CourseTimeOverride>>()
-        root.keys().forEach { scopeKey ->
-            val termCode = scopeKey.substringAfterLast('|').trim()
-            val scopeObj = root.optJSONObject(scopeKey) ?: return@forEach
-            if (termCode.isBlank()) return@forEach
-            val bucket = out.getOrPut(termCode) { LinkedHashMap() }
-            scopeObj.keys().forEach { courseKey ->
-                val row = scopeObj.optJSONObject(courseKey) ?: return@forEach
-                val parsed = com.slu.campus.domain.SluBellSchedule.parseTimeOverride(
-                    row.optString("start"),
-                    row.optString("end"),
-                )
-                if (courseKey.isNotBlank() && parsed != null) bucket[courseKey.trim()] = parsed
-            }
-        }
-        out.filterValues { it.isNotEmpty() }
-    }.getOrDefault(emptyMap())
-
-    fun clearAllScopedCourseCustomOverrides() {
-        prefs.edit()
-            .remove(KEY_COURSE_CUSTOM_ROOMS_SCOPED)
-            .remove(KEY_COURSE_CUSTOM_TIMES_SCOPED)
-            .apply()
+    /** Portable term keys must come from exactly one school and user. */
+    private fun accountScopes(key: String, prefix: String): List<String> {
+        require(prefix.isNotEmpty() && prefix.endsWith('|'))
+        val root = runCatching { JSONObject(prefs.getString(key, "{}") ?: "{}") }.getOrNull() ?: return emptyList()
+        return root.keys().asSequence().filter {
+            it.substringBeforeLast('|') == prefix.dropLast(1) && it.substringAfterLast('|').isNotBlank()
+        }.toList()
     }
+
+    fun loadCourseSettingsForBackup(prefix: String?): LocalConfigBackup {
+        if (prefix == null) {
+            val raw = prefs.getString(KEY_PENDING_TERM_SETTINGS, null) ?: return LocalConfigBackup()
+            return ConfigBackupCodec.decode(raw).getOrNull() ?: LocalConfigBackup()
+        }
+        return LocalConfigBackup(
+            courseCustomRoomsByTerm = accountScopes(KEY_COURSE_CUSTOM_ROOMS_SCOPED, prefix)
+                .associate { it.removePrefix(prefix) to loadScopedCourseCustomRooms(it) },
+            courseCustomTimesByTerm = accountScopes(KEY_COURSE_CUSTOM_TIMES_SCOPED, prefix)
+                .associate { it.removePrefix(prefix) to loadScopedCourseCustomTimes(it) },
+        )
+    }
+
+    fun restoreCourseSettings(prefix: String?, backup: LocalConfigBackup, overwrite: Boolean) {
+        if (prefix == null) {
+            // Keep unassigned settings separate. Signing into any account must not claim them.
+            val pending = LocalConfigBackup(
+                courseCustomRoomsByTerm = backup.courseCustomRoomsByTerm,
+                courseCustomTimesByTerm = backup.courseCustomTimesByTerm,
+            )
+            prefs.edit().putString(KEY_PENDING_TERM_SETTINGS, ConfigBackupCodec.encode(pending)).apply()
+            return
+        }
+        if (overwrite) {
+            accountScopes(KEY_COURSE_CUSTOM_ROOMS_SCOPED, prefix).forEach { saveScopedCourseCustomRooms(it, emptyMap()) }
+            accountScopes(KEY_COURSE_CUSTOM_TIMES_SCOPED, prefix).forEach { saveScopedCourseCustomTimes(it, emptyMap()) }
+        }
+        backup.courseCustomRoomsByTerm.forEach { (term, rooms) ->
+            if (term.isNotBlank() && '|' !in term) saveScopedCourseCustomRooms(prefix + term, rooms)
+        }
+        backup.courseCustomTimesByTerm.forEach { (term, times) ->
+            if (term.isNotBlank() && '|' !in term) saveScopedCourseCustomTimes(prefix + term, times)
+        }
+    }
+
     fun loadIgnoredUpdateVersion(): String =
         prefs.getString(KEY_IGNORED_UPDATE_VERSION, "").orEmpty().trim()
 
@@ -846,6 +843,7 @@ class OnlineStore(context: Context) {
         const val KEY_APPEARANCE_CONFIG = "appearance_config_json"
         const val KEY_LIBRARY_PREFIX = "library_webvpn_prefix"
         const val KEY_LIBRARY_USER_AGENT = "library_webview_user_agent"
+        const val KEY_PENDING_TERM_SETTINGS = "pending_term_settings"
         const val KEY_COURSE_CUSTOM_ROOMS = "course_custom_rooms_json"
         const val KEY_COURSE_CUSTOM_TIMES = "course_custom_times_json"
         const val KEY_COURSE_CUSTOM_ROOMS_SCOPED = "course_custom_rooms_scoped_json"

@@ -337,6 +337,16 @@ class QzxyControllerTest {
     }
 
     @Test
+    fun `an occupied washer without timer or order data is not idle`() = runBlocking {
+        val remote = FakeQzxyRemote()
+        remote.washerStatuses.add(WasherStatus(isOwner = false))
+        val snapshot = QzxyController.refreshWasher(remote, session, device)
+        assertTrue(snapshot.othersRunning)
+        assertFalse(snapshot.ownRunning)
+        assertFalse(snapshot.ownStatus.copy(liquidOrderStatus = 1).isOtherRunning)
+    }
+
+    @Test
     fun `refreshWasher keeps other user occupancy when status has no order and last order omits liquid status`() = runBlocking {
         val remote = FakeQzxyRemote()
         // Captured shape from the real server: 307 + isOwner=false + only expireTimes.

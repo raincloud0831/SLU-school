@@ -63,6 +63,7 @@ import com.slu.campus.ui.CampusViewModel
 import com.slu.campus.ui.DetailRoute
 import com.slu.campus.ui.LifeUsageState
 import com.slu.campus.ui.QzxyUiState
+import com.slu.campus.ui.statusKey
 import com.slu.campus.ui.components.AccentIconBox
 import com.slu.campus.ui.components.BillRow
 import com.slu.campus.ui.components.CampusCard
@@ -90,7 +91,7 @@ fun LifeScreen(
     val colors = MaterialTheme.colorScheme
     val qzxy = state.qzxy
     val syncing = "sync" in qzxy.loading
-    val refreshing = (qzxy.isLoggedIn && (syncing || "project_wallets" in qzxy.loading)) ||
+    val refreshing = (qzxy.isLoggedIn && (syncing || qzxy.refreshingStatuses || "project_wallets" in qzxy.loading)) ||
         (state.ykt.isLoggedIn && "balance" in state.ykt.loading)
     val scanQr = rememberQzxyScanAction(viewModel)
     var unbindCandidate by remember { mutableStateOf<QzxyDeviceInfo?>(null) }
@@ -114,11 +115,6 @@ fun LifeScreen(
         }
     }
 
-    LaunchedEffect(qzxy.isLoggedIn, qzxy.devices.map { it.snCode }) {
-        if (qzxy.isLoggedIn && qzxy.devices.isNotEmpty()) {
-            viewModel.refreshBoundDeviceStatuses()
-        }
-    }
 
     PullToRefreshBox(
         isRefreshing = refreshing,
@@ -947,11 +943,12 @@ private fun LifeServiceCard(
 }
 
 @Composable
-private fun lifeBadge(qzxy: QzxyUiState, category: LifeCategory): Pair<String, Pair<Color, Color>>? {
+internal fun lifeBadge(qzxy: QzxyUiState, category: LifeCategory): Pair<String, Pair<Color, Color>>? {
     val text = lifeDeviceActivityLabel(qzxy, category) ?: return null
     return text to when (text) {
         "使用中", "运行中" -> MaterialTheme.colorScheme.primaryContainer to MaterialTheme.colorScheme.onPrimaryContainer
         "空闲" -> MaterialTheme.colorScheme.tertiaryContainer to MaterialTheme.colorScheme.onTertiaryContainer
+        "离线" -> MaterialTheme.colorScheme.errorContainer to MaterialTheme.colorScheme.onErrorContainer
         "他人使用中" -> occupiedBadgeColors().let { it.container to it.content }
         else -> MaterialTheme.colorScheme.surfaceVariant to MaterialTheme.colorScheme.onSurfaceVariant
     }
@@ -962,33 +959,52 @@ private fun lifeBadge(qzxy: QzxyUiState, category: LifeCategory): Pair<String, P
  * screen knows after a successful refresh, so "空闲" does not disappear when returning to Life.
  */
 internal fun lifeDeviceActivityLabel(qzxy: QzxyUiState, category: LifeCategory): String? {
-    val text: String = if (category == LifeCategory.WASHER) {
+    val device = qzxy.selectedDevice(category)
+    if (device != null && !device.isOnline && !device.shouldUseBluetooth) return "离线"
+    val text: String? = if (category == LifeCategory.WASHER) {
         val own = qzxy.washer.ownStatus
         val lastOrder = qzxy.washer.lastOrder
         when {
             own?.isRunning == true -> "运行中"
-            own?.isOtherRunning == true || (own?.isRunning != true && lastOrder?.isRunning == true) -> "他人使用中"
+            own?.isOtherRunning == true || lastOrder?.isRunning == true -> "他人使用中"
             qzxy.washer.busy == "refresh" -> "刷新中"
             qzxy.washer.refreshedAtMs != null -> "空闲"
-            else -> return null
+            else -> null
         }
     } else if (category == LifeCategory.HAIR_DRYER) {
         when {
             qzxy.hairdryer.order?.isActive == true -> "使用中"
             qzxy.hairdryer.busy == "refresh" -> "刷新中"
+            qzxy.hairdryer.ownershipUncertain && qzxy.hairdryer.occupiedMessage != null -> "待刷新"
             !qzxy.hairdryer.occupiedMessage.isNullOrBlank() -> "他人使用中"
             qzxy.hairdryer.refreshedAtMs != null -> "空闲"
-            else -> return null
+            else -> null
         }
     } else {
         when (qzxy.usage[category]) {
             is LifeUsageState.Mine -> "使用中"
             is LifeUsageState.Occupied -> "他人使用中"
             LifeUsageState.Idle -> "空闲"
-            else -> return null
+            else -> null
         }
     }
-    return text
+    return text ?: when {
+        device == null -> null
+        device.shouldUseBluetooth -> "蓝牙直连"
+        device.statusKey in qzxy.refreshingDevices || "usage_${category.name}" in qzxy.loading -> "刷新中"
+        else -> "待刷新"
+    }
+}
+
+internal fun lifeDeviceActivityLabel(qzxy: QzxyUiState, device: QzxyDeviceInfo): String? {
+    val category = device.category ?: return null
+    return when {
+        qzxy.selectedDevice(category)?.statusKey == device.statusKey -> lifeDeviceActivityLabel(qzxy, category)
+        device.shouldUseBluetooth -> "蓝牙直连"
+        !device.isOnline -> "离线"
+        device.statusKey in qzxy.refreshingDevices -> "刷新中"
+        else -> qzxy.secondaryActivity[device.statusKey]?.label ?: "待刷新"
+    }
 }
 
 @Composable
@@ -1006,7 +1022,7 @@ private fun BoundDeviceRow(
     val label = qzxy.deviceLabel(device)
     val hasAlias = label != device.displayName
     val pinned = mac in qzxy.pinnedDeviceMacs
-    val activity = category?.let { lifeDeviceActivityLabel(qzxy, it) }
+    val activity = lifeDeviceActivityLabel(qzxy, device)
     CampusCard(onClick = onOpen, modifier = modifier) {
         Row(
             modifier = Modifier.fillMaxWidth().padding(start = 14.dp, end = 6.dp, top = 10.dp, bottom = 10.dp),
@@ -1030,9 +1046,9 @@ private fun BoundDeviceRow(
                 Spacer(modifier = Modifier.height(2.dp))
                 Text(
                     text = buildString {
+                        if (activity != null) append("$activity · ")
                         if (hasAlias) append("原名 ${device.displayName} · ")
-                        append("${category?.label ?: "设备"} · ${device.typeLabel} · ${if (device.isOnline) "在线" else "离线"}")
-                        if (activity != null) append(" · $activity")
+                        append("${category?.label ?: "设备"} · ${device.typeLabel}")
                         if (pinned) append(" · 已置顶")
                     },
                     style = MaterialTheme.typography.bodySmall,

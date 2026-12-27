@@ -404,7 +404,9 @@ internal class YktFeatureController(
         val session = state.ykt.session ?: return
         val y = state.ykt
         if ("trades" in y.loading && !force) return
-        if (!force && y.tradesLoaded && !y.tradesFromCache && y.tradesDataDays == y.tradesDays) return
+        if (!force && y.tradesLoaded && y.tradesError == null &&
+            !y.tradesFromCache && y.tradesDataDays == y.tradesDays
+        ) return
         val days = y.tradesDays
         tradesJob?.cancel()
         val requestSeq = ++tradesRequestSeq
@@ -456,7 +458,7 @@ internal class YktFeatureController(
                     host.updateYkt {
                         it.copy(
                             loading = it.loading - "trades",
-                            tradesLoaded = true,
+                            tradesLoaded = false,
                             tradesError = e.userMessage("查询一卡通账单失败"),
                         )
                     }
@@ -548,22 +550,17 @@ internal class YktFeatureController(
             return
         }
         host.updateYkt { current ->
-            val canFilterCached = current.tradesFromCache && current.trades.isNotEmpty()
-            val nextTrades = if (canFilterCached) {
-                filterTradesWithinDays(current.trades, normalized)
-            } else {
-                emptyList()
-            }
-            val nextDataDays = if (canFilterCached) {
-                minOf(current.tradesDataDays, normalized)
-            } else {
-                normalized
-            }
+            // Keep the last successful snapshot until a new one arrives. Narrow it when
+            // requested, but never claim a longer window than the server actually supplied.
+            val hasSnapshot = current.tradesUpdatedAtMs != null
+            val narrowing = hasSnapshot && normalized < current.tradesDataDays
+            val nextTrades = if (narrowing) filterTradesWithinDays(current.trades, normalized) else current.trades
             current.copy(
                 tradesDays = normalized,
-                tradesDataDays = nextDataDays,
+                tradesDataDays = if (hasSnapshot) minOf(current.tradesDataDays, normalized) else normalized,
                 trades = nextTrades,
-                tradesTotal = if (canFilterCached) nextTrades.size else 0,
+                tradesTotal = if (narrowing) nextTrades.size else current.tradesTotal,
+                tradesFromCache = hasSnapshot,
                 tradesLoaded = false,
                 tradesError = null,
             )

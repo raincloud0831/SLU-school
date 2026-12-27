@@ -65,7 +65,6 @@ object ReminderNotifications {
     }
 
     fun ensureChannels(context: Context) {
-        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return
         val manager = context.getSystemService(NotificationManager::class.java) ?: return
         runCatching {
             manager.createNotificationChannel(
@@ -106,11 +105,9 @@ object ReminderNotifications {
     /** Removes the old perpetual keep-alive notification/channel left by previous versions. */
     fun removeLegacyKeepAliveNotification(context: Context) {
         runCatching { NotificationManagerCompat.from(context).cancel(LEGACY_KEEP_ALIVE_NOTIFICATION_ID) }
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            runCatching {
-                context.getSystemService(NotificationManager::class.java)
-                    ?.deleteNotificationChannel(LEGACY_KEEP_ALIVE_CHANNEL)
-            }
+        runCatching {
+            context.getSystemService(NotificationManager::class.java)
+                ?.deleteNotificationChannel(LEGACY_KEEP_ALIVE_CHANNEL)
         }
     }
 
@@ -172,6 +169,7 @@ object ReminderNotifications {
             context = context,
             id = notificationId,
             channel = CHANNEL_WATER_FINISHED,
+            tag = orderNo.trim().takeIf { it.isNotEmpty() },
             title = "${categoryLabel}已结束 · 本次消费 $amountText",
             text = "$where 实际扣费 $amountText$orderText，金额以趣智校园账单为准。",
             navTarget = navTarget,
@@ -184,6 +182,7 @@ object ReminderNotifications {
         context: Context,
         category: LifeCategory,
         deviceLabel: String,
+        orderNo: String = "",
     ): Boolean {
         val categoryLabel = if (category == LifeCategory.DRINKING) "喝水" else "洗澡"
         val navTarget = if (category == LifeCategory.DRINKING) NAV_DRINKING else NAV_SHOWER
@@ -192,6 +191,7 @@ object ReminderNotifications {
             context = context,
             id = if (category == LifeCategory.DRINKING) 7351 else 7350,
             channel = CHANNEL_WATER_FINISHED,
+            tag = orderNo.trim().takeIf { it.isNotEmpty() },
             title = "${categoryLabel}已结束 · 金额待同步",
             text = "$where 的消费记录仍在结算，请打开应用下拉刷新账单查看实际扣费。",
             navTarget = navTarget,
@@ -243,7 +243,6 @@ object ReminderNotifications {
         context: Context,
         spec: LiveDeviceNotificationSpec,
     ): android.app.Notification? = runCatching {
-        ensureChannels(context)
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
             ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
         ) {
@@ -251,6 +250,9 @@ object ReminderNotifications {
         }
         val manager = NotificationManagerCompat.from(context)
         if (!manager.areNotificationsEnabled()) return@runCatching null
+        val channel = manager.getNotificationChannel(CHANNEL_DEVICE_LIVE)
+        if (channel == null) ensureChannels(context)
+        if (channel?.importance == NotificationManager.IMPORTANCE_NONE) return@runCatching null
         val kind = spec.kind
         val launch = Intent(context, MainActivity::class.java).apply {
             flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP
@@ -275,6 +277,11 @@ object ReminderNotifications {
             .setContentIntent(pending)
             .setPriority(NotificationCompat.PRIORITY_LOW)
             .setForegroundServiceBehavior(NotificationCompat.FOREGROUND_SERVICE_IMMEDIATE)
+        if (spec.countDown) {
+            // Android owns the seconds display and can remove stale progress after process death.
+            val timeout = if (spec.expired) 60_000L else (spec.anchorTimeMs - System.currentTimeMillis()).coerceAtLeast(1L)
+            builder.setTimeoutAfter(timeout)
+        }
         if (spec.expired) {
             builder.setShowWhen(false)
                 .setUsesChronometer(false)
@@ -283,7 +290,7 @@ object ReminderNotifications {
             builder.setShowWhen(true)
                 .setWhen(spec.anchorTimeMs)
                 .setUsesChronometer(true)
-            if (spec.countDown && Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
+            if (spec.countDown) {
                 builder.setChronometerCountDown(true)
             }
             if (spec.countDown && spec.safeTotalSeconds > 0) {
@@ -320,6 +327,7 @@ object ReminderNotifications {
         text: String,
         navTarget: String? = null,
         highPriority: Boolean = false,
+        tag: String? = null,
     ): Boolean = runCatching {
         ensureChannels(context)
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
@@ -347,10 +355,11 @@ object ReminderNotifications {
             .setCategory(NotificationCompat.CATEGORY_REMINDER)
             .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
             .setAutoCancel(true)
+            .setOnlyAlertOnce(tag != null)
             .setContentIntent(pending)
             .setPriority(if (highPriority) NotificationCompat.PRIORITY_HIGH else NotificationCompat.PRIORITY_DEFAULT)
             .build()
-        manager.notify(id, notification)
+        manager.notify(tag, id, notification)
         true
     }.getOrDefault(false)
 }

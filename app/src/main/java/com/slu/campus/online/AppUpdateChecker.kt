@@ -172,8 +172,7 @@ class AppUpdateApi(
         val trimmed = url.trim()
         require(trimmed.startsWith("https://", ignoreCase = true)) { "仅支持 HTTPS 更新包下载地址" }
         destination.parentFile?.mkdirs()
-        val partFile = File(destination.parentFile, "${destination.name}.part")
-        if (partFile.exists()) partFile.delete()
+        val partFile = File.createTempFile("${destination.name}.", ".part", destination.parentFile)
 
         val downloadClient = client.newBuilder()
             .connectTimeout(15, TimeUnit.SECONDS)
@@ -230,6 +229,7 @@ class AppUpdateApi(
                     throw IOException("下载的内容不是有效的 APK 安装包，请改用浏览器下载")
                 }
             }
+            coroutineContext.ensureActive()
             if (destination.exists()) destination.delete()
             if (!partFile.renameTo(destination)) {
                 partFile.copyTo(destination, overwrite = true)
@@ -421,7 +421,8 @@ object AppUpdateInstaller {
         val dir = File(context.cacheDir, "updates").apply { mkdirs() }
         // Clean stale APK files from previous update attempts.
         dir.listFiles()?.forEach { file ->
-            if (file.name != "slu-campus-$safeVer.apk" && (file.name.endsWith(".apk") || file.name.endsWith(".part"))) {
+            val abandoned = file.name.endsWith(".part") && System.currentTimeMillis() - file.lastModified() > 86_400_000L
+            if (abandoned || (file.name.endsWith(".apk") && file.name != "slu-campus-$safeVer.apk")) {
                 file.delete()
             }
         }

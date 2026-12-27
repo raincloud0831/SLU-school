@@ -1164,13 +1164,13 @@ internal class XqeFeatureController(
                 } else {
                     val cached = host.offlineCache.loadXqeExams(session.userId)
                     if (cached != null) {
-                        val round = cached.rounds.firstOrNull()
-                        val cachedItems = round?.let { cached.examsFor(it) } ?: cached.examsByRound.values.lastOrNull().orEmpty()
+                        val round = cached.rounds.firstOrNull { cached.examsFor(it) != null }
+                        val cachedItems = round?.let { cached.examsFor(it) }.orEmpty()
                         updateAcademic {
                             it.copy(
                                 loading = it.loading - "exams",
                                 examRounds = cached.rounds.ifEmpty { it.examRounds },
-                                selectedExamRound = round ?: it.selectedExamRound,
+                                selectedExamRound = round,
                                 exams = cachedItems,
                                 examsLoaded = true,
                                 examsError = null,
@@ -1200,7 +1200,17 @@ internal class XqeFeatureController(
         val session = xqe.session ?: return
         if (xqe.academic.examsLoading) return
         val gen = authGeneration
-        updateAcademic { it.copy(loading = it.loading + "exams", selectedExamRound = round, examsError = null) }
+        updateAcademic {
+            it.copy(
+                loading = it.loading + "exams",
+                selectedExamRound = round,
+                exams = emptyList(),
+                examsLoaded = false,
+                examsError = null,
+                examsFromCache = false,
+                examsUpdatedAtMs = null,
+            )
+        }
         launchTracked {
             try {
                 val items = withRelogin(gen) { activeSession ->
@@ -1384,6 +1394,9 @@ internal class XqeFeatureController(
                 loading = it.loading + "kxjs",
                 selectedFreeRoomDate = targetDate,
                 selectedFreeRoomBuildingCode = requestedBuilding ?: it.selectedFreeRoomBuildingCode,
+                buildingFreeRooms = it.buildingFreeRooms?.takeIf { matrix ->
+                    matrix.date == targetDate && matrix.buildingCode == requestedBuilding
+                },
                 freeClassroomsError = null,
             )
         }
@@ -1445,7 +1458,7 @@ internal class XqeFeatureController(
                         freeRoomBuildingsLoaded = result.buildings.isNotEmpty() || state.freeRoomBuildingsLoaded,
                         selectedFreeRoomDate = targetDate,
                         selectedFreeRoomBuildingCode = result.buildingCode ?: state.selectedFreeRoomBuildingCode,
-                        buildingFreeRooms = result.matrix ?: state.buildingFreeRooms,
+                        buildingFreeRooms = result.matrix,
                         freeRoomMatrixCache = nextCache,
                         freeClassrooms = result.fallbackRooms ?: state.freeClassrooms,
                         freeClassroomsLoaded = true,
@@ -1471,7 +1484,7 @@ internal class XqeFeatureController(
                                 freeRoomBuildingsLoaded = cached.buildings.isNotEmpty() || state.freeRoomBuildingsLoaded,
                                 selectedFreeRoomDate = cachedMatrix?.date ?: targetDate,
                                 selectedFreeRoomBuildingCode = cachedMatrix?.buildingCode ?: requestedBuilding ?: state.selectedFreeRoomBuildingCode,
-                                buildingFreeRooms = cachedMatrix ?: state.buildingFreeRooms,
+                                buildingFreeRooms = cachedMatrix,
                                 freeRoomMatrixCache = state.freeRoomMatrixCache + cached.matrices,
                                 freeClassrooms = cached.fallbackRooms.ifEmpty { state.freeClassrooms },
                                 freeClassroomsLoaded = true,

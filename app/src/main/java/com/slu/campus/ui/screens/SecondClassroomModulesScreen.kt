@@ -871,7 +871,7 @@ fun SecondClassroomDeclareScreen(
         DeclareDraftDialog(
             loading = sc.declareDetailLoading,
             submitting = sc.submitting,
-            detail = extra.selectedDeclareDetail,
+            detail = extra.selectedDeclareDetail?.takeIf { it.id == activeProjectId },
             error = extra.declareDetailError,
             scoreUnit = sc.scoreUnit,
             viewModel = viewModel,

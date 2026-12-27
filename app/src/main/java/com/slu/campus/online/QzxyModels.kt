@@ -383,9 +383,9 @@ data class WasherStatus(
     val isRunning: Boolean
         get() = isOwner && looksActive && liquidOrderStatus != 1 && liquidOrderStatus != 2
 
-    /** Device is running an order that does not belong to this account. */
+    /** The occupied response may omit both the other user's order ID and the countdown. */
     val isOtherRunning: Boolean
-        get() = !isOwner && looksActive && liquidOrderStatus != 1 && liquidOrderStatus != 2
+        get() = !isOwner && liquidOrderStatus != 1 && liquidOrderStatus != 2
 }
 
 data class WasherLastOrder(

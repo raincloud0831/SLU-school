@@ -6,10 +6,14 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -45,6 +49,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -66,7 +72,6 @@ import com.slu.campus.ui.DetailRoute
 import com.slu.campus.ui.ExpressJumpResult
 import com.slu.campus.ui.ExpressPickupJump
 import com.slu.campus.ui.ExpressPickupTarget
-import com.slu.campus.ui.LifeUsageState
 import com.slu.campus.ui.QzxyUiState
 import com.slu.campus.ui.XqeUiState
 import com.slu.campus.ui.components.AccentIconBox
@@ -85,7 +90,6 @@ import com.slu.campus.ui.lifeCategoryIcon
 import com.slu.campus.ui.theme.LocalAppearanceConfig
 import com.slu.campus.ui.theme.accentColors
 import com.slu.campus.ui.theme.heroBlueGradient
-import com.slu.campus.ui.theme.occupiedBadgeColors
 import java.time.LocalDate
 import java.time.LocalTime
 import java.time.format.DateTimeFormatter
@@ -167,7 +171,7 @@ fun HomeScreen(
         modifier = Modifier.fillMaxSize(),
     ) {
         LazyColumn(
-            modifier = Modifier.fillMaxSize(),
+            modifier = Modifier.fillMaxSize().testTag("homeScroll"),
             contentPadding = PaddingValues(bottom = 28.dp),
         ) {
             item {
@@ -253,41 +257,48 @@ fun HomeScreen(
                 )
             }
             item {
-                Column(
-                    modifier = Modifier.fillMaxWidth().padding(horizontal = PagePadding),
-                    verticalArrangement = Arrangement.spacedBy(10.dp),
-                ) {
-                    LifeCategory.entries.chunked(2).forEach { rowCategories ->
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(10.dp),
-                        ) {
-                            rowCategories.forEach { category ->
-                                val device = qzxy.selectedDevice(category)
-                                val badge = lifeStatusBadge(qzxy, category)
-                                val subtitle = when {
-                                    !qzxy.isLoggedIn -> "去登录"
-                                    device == null -> "点击绑定"
-                                    else -> qzxy.deviceLabel(device)
+                BoxWithConstraints(Modifier.fillMaxWidth().padding(horizontal = PagePadding)) {
+                    val badgeWidth = 56.dp * LocalDensity.current.fontScale
+                    val columns = if (maxWidth >= (96.dp + badgeWidth) * 2 + 10.dp) 2 else 1
+                    Column(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        LifeCategory.entries.chunked(columns).forEach { rowCategories ->
+                            Row(
+                                modifier = Modifier.fillMaxWidth().height(IntrinsicSize.Min),
+                                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                            ) {
+                                rowCategories.forEach { category ->
+                                    val device = qzxy.selectedDevice(category)
+                                    val badge = device?.let { lifeBadge(qzxy, category) }
+                                    val subtitle = when {
+                                        !qzxy.isLoggedIn -> "去登录"
+                                        device == null -> "点击绑定"
+                                        else -> qzxy.deviceLabel(device)
+                                    }
+                                    QuickLifeCard(
+                                        category = category,
+                                        subtitle = subtitle,
+                                        badge = badge,
+                                        otherDevices = qzxy.devicesFor(category).filter { it != device }.map { other ->
+                                            qzxy.deviceLabel(other) to lifeDeviceActivityLabel(qzxy, other).orEmpty()
+                                        },
+                                        onClick = {
+                                            when {
+                                                !qzxy.isLoggedIn -> viewModel.openDetail(DetailRoute.BindQzxy)
+                                                device == null -> viewModel.openDetail(DetailRoute.AddDevice)
+                                                category == LifeCategory.WASHER -> viewModel.openDetail(DetailRoute.Washer)
+                                                category == LifeCategory.HAIR_DRYER -> viewModel.openDetail(DetailRoute.HairDryer)
+                                                else -> viewModel.openDetail(DetailRoute.LifeDevice(category))
+                                            }
+                                        },
+                                        modifier = Modifier.weight(1f).fillMaxHeight(),
+                                    )
                                 }
-                                QuickLifeCard(
-                                    category = category,
-                                    subtitle = subtitle,
-                                    badge = badge,
-                                    onClick = {
-                                        when {
-                                            !qzxy.isLoggedIn -> viewModel.openDetail(DetailRoute.BindQzxy)
-                                            device == null -> viewModel.openDetail(DetailRoute.AddDevice)
-                                            category == LifeCategory.WASHER -> viewModel.openDetail(DetailRoute.Washer)
-                                            category == LifeCategory.HAIR_DRYER -> viewModel.openDetail(DetailRoute.HairDryer)
-                                            else -> viewModel.openDetail(DetailRoute.LifeDevice(category))
-                                        }
-                                    },
-                                    modifier = Modifier.weight(1f),
-                                )
-                            }
-                            if (rowCategories.size == 1) {
-                                Spacer(modifier = Modifier.weight(1f))
+                                if (rowCategories.size < columns) {
+                                    Spacer(modifier = Modifier.weight(1f))
+                                }
                             }
                         }
                     }
@@ -1159,37 +1170,32 @@ private fun TomorrowPreviewGroup(
 private fun QuickLifeCard(
     category: LifeCategory,
     subtitle: String,
-    badge: String?,
+    badge: Pair<String, Pair<Color, Color>>?,
+    otherDevices: List<Pair<String, String>>,
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val colors = MaterialTheme.colorScheme
     val accent = lifeCategoryAccent(category)
-    val badgeAccent = when (badge) {
-        "他人使用中" -> Accent.ORANGE
-        "使用中", "运行中" -> Accent.BLUE
-        else -> Accent.GREEN
-    }
-    val badgeColor = if (badge == "他人使用中") occupiedBadgeColors() else accentColors(badgeAccent)
     CampusCard(
         onClick = onClick,
-        modifier = modifier.height(132.dp),
+        modifier = modifier.heightIn(min = 132.dp),
     ) {
-        Column(modifier = Modifier.fillMaxSize().padding(13.dp)) {
+        Column(modifier = Modifier.fillMaxWidth().padding(13.dp)) {
             Row(verticalAlignment = Alignment.Top) {
                 AccentIconBox(
                     icon = lifeCategoryIcon(category),
                     accent = accent,
-                    size = 40.dp,
+                    size = 36.dp,
                     iconSize = 20.dp,
                 )
                 Spacer(modifier = Modifier.weight(1f))
                 if (badge != null) {
                     StatusBadge(
-                        text = badge,
-                        containerColor = badgeColor.container,
-                        contentColor = badgeColor.content,
-                        showDot = badge != "刷新中",
+                        text = badge.first,
+                        containerColor = badge.second.first,
+                        contentColor = badge.second.second,
+                        showDot = badge.first != "刷新中",
                     )
                 }
             }
@@ -1207,6 +1213,20 @@ private fun QuickLifeCard(
                 maxLines = 2,
                 overflow = TextOverflow.Ellipsis,
             )
+            otherDevices.forEach { (name, status) ->
+                Spacer(modifier = Modifier.height(6.dp))
+                Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Text(
+                        text = name,
+                        modifier = Modifier.weight(1f),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = colors.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    Text(status, style = MaterialTheme.typography.labelSmall, color = colors.onSurface)
+                }
+            }
         }
     }
 }
@@ -1292,31 +1312,6 @@ private fun ExpressPickupQuickRow(viewModel: CampusViewModel) {
                     }
                 }
             }
-        }
-    }
-}
-
-private fun lifeStatusBadge(qzxy: QzxyUiState, category: LifeCategory): String? {
-    if (qzxy.selectedDevice(category) == null) return null
-    if (category == LifeCategory.HAIR_DRYER) {
-        return when {
-            qzxy.hairdryer.order?.isActive == true -> "使用中"
-            qzxy.hairdryer.busy == "refresh" -> "刷新中"
-            else -> null
-        }
-    }
-    return if (category == LifeCategory.WASHER) {
-        when {
-            qzxy.washer.ownStatus?.isRunning == true -> "运行中"
-            qzxy.washer.ownStatus?.isOtherRunning == true ||
-                (qzxy.washer.ownStatus?.isRunning != true && qzxy.washer.lastOrder?.isRunning == true) -> "他人使用中"
-            else -> null
-        }
-    } else {
-        when (qzxy.usage[category]) {
-            is LifeUsageState.Mine -> "使用中"
-            is LifeUsageState.Occupied -> "他人使用中"
-            else -> null
         }
     }
 }

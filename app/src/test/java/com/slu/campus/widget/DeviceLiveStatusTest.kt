@@ -6,6 +6,17 @@ import android.app.Notification
 import android.app.NotificationManager
 import android.content.Intent
 import androidx.test.core.app.ApplicationProvider
+import com.slu.campus.FakeBleClientForTests
+import com.slu.campus.FakeQzxyRemoteForTests
+import com.slu.campus.online.LifeCategory
+import com.slu.campus.online.QzxyDownRateResult
+import com.slu.campus.sampleDrinkingDevice
+import com.slu.campus.ui.CampusViewModel
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.test.UnconfinedTestDispatcher
+import kotlinx.coroutines.test.resetMain
+import kotlinx.coroutines.test.setMain
 import com.slu.campus.online.WasherStatus
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -164,5 +175,96 @@ class DeviceLiveStatusTest {
         assertNull(manager.getNotificationChannel(ReminderNotifications.LEGACY_KEEP_ALIVE_CHANNEL))
         ReminderNotifications.removeLegacyKeepAliveNotification(app)
         assertNull(manager.getNotificationChannel(ReminderNotifications.LEGACY_KEEP_ALIVE_CHANNEL))
+    }
+
+    @Test
+    fun `two settlements coexist and a repeated order updates in place`() {
+        val category = com.slu.campus.online.LifeCategory.DRINKING
+        for (order in listOf("first", "second", "second")) {
+            assertTrue(ReminderNotifications.showWaterFinished(app, category, "test", 0.8, order))
+        }
+        val manager = app.getSystemService(NotificationManager::class.java)
+        assertEquals(2, manager.activeNotifications.count { it.id == 7351 })
+    }
+
+    @Test
+    fun `live countdown has a system timeout even if the process is gone`() {
+        val spec = LiveDeviceNotificationSpec(
+            DeviceKind.SHOWER, "Shower", "test", System.currentTimeMillis() + 60_000L,
+            true, 120, 60, ReminderNotifications.NAV_SHOWER,
+        )
+        val notification = ReminderNotifications.buildOngoingDeviceStatus(app, spec)!!
+        assertTrue(notification.timeoutAfter in 1..60_000L)
+        assertTrue(notification.flags and Notification.FLAG_ONGOING_EVENT != 0)
+    }
+
+    @Test
+    fun `service survives task removal only for active countdowns`() {
+        val component = android.content.ComponentName(app, DeviceLiveStatusService::class.java)
+        val info = app.packageManager.getServiceInfo(component, 0)
+        assertEquals(0, info.flags and android.content.pm.ServiceInfo.FLAG_STOP_WITH_TASK)
+        val spec = LiveDeviceNotificationSpec(
+            DeviceKind.WASHER, "washer", "test", System.currentTimeMillis() + 60_000L,
+            false, 0, 0, ReminderNotifications.NAV_WASHER,
+        )
+        DeviceLiveStatusService.sync(app, spec)
+        assertNull(Shadows.shadowOf(app).nextStartedService)
+    }
+
+    @Test
+    @OptIn(ExperimentalCoroutinesApi::class)
+    fun `reopening before status arrives keeps the active service until confirmed idle`() {
+        val controller = Robolectric.buildService(DeviceLiveStatusService::class.java).create()
+        Dispatchers.setMain(UnconfinedTestDispatcher())
+        try {
+            val remote = FakeQzxyRemoteForTests()
+            val device = sampleDrinkingDevice()
+            remote.deviceByMac[device.macAddress] = device
+            fun model() = CampusViewModel(app, qzxyRemote = remote, autoSync = false, bleClient = FakeBleClientForTests())
+            val vm = model()
+            vm.submitQzxyLogin("13800001111", "sample")
+            vm.submitDeviceCode(device.macAddress)
+            remote.downResultQueue.add(QzxyDownRateResult("mine", deviceSnCode = device.snCode, autoDisConSeconds = 120))
+            vm.startLifeWater(LifeCategory.DRINKING)
+            val shadow = Shadows.shadowOf(app)
+            val start = generateSequence { shadow.nextStartedService }.last()
+            controller.get().onStartCommand(start, 0, 1)
+            val cold = model()
+            generateSequence { shadow.nextStoppedService }.toList()
+            cold.syncPeriodicFeatures()
+            assertNull(shadow.nextStoppedService)
+            cold.refreshLifeUsage(LifeCategory.DRINKING)
+            assertNotNull(shadow.nextStoppedService)
+        } finally {
+            controller.destroy()
+            DeviceLiveStatusService.stop(app)
+            Dispatchers.resetMain()
+        }
+    }
+
+    @Test
+    fun `multiple countdowns share one service and deadline corrections are forwarded`() {
+        val now = System.currentTimeMillis()
+        val short = LiveDeviceNotificationSpec(
+            DeviceKind.WASHER, "washer", "test", now + 5_000L, true, 10, 5, ReminderNotifications.NAV_WASHER,
+        )
+        val long = LiveDeviceNotificationSpec(
+            DeviceKind.DRINKING, "water", "test", now + 60_000L, true, 180, 60, ReminderNotifications.NAV_DRINKING,
+        )
+        val shadow = Shadows.shadowOf(app)
+        val controller = Robolectric.buildService(DeviceLiveStatusService::class.java).create()
+        try {
+            DeviceLiveStatusService.syncActive(app, listOf(short, long))
+            val first = shadow.nextStartedService!!
+            assertEquals(DeviceKind.DRINKING.key, first.getStringExtra("kind"))
+            controller.get().onStartCommand(first, 0, 1)
+            DeviceLiveStatusService.syncActive(app, listOf(long.copy(remainingSeconds = 59), short))
+            assertNull(shadow.nextStartedService)
+            DeviceLiveStatusService.syncActive(app, listOf(short, long.copy(anchorTimeMs = now + 90_000L)))
+            assertEquals(now + 90_000L, shadow.nextStartedService!!.getLongExtra("anchor", 0L))
+        } finally {
+            controller.destroy()
+            DeviceLiveStatusService.stop(app)
+        }
     }
 }

@@ -10,10 +10,15 @@ import com.slu.campus.online.OnlineException
 import com.slu.campus.online.userMessage
 import com.slu.campus.ui.DetailRoute
 import com.slu.campus.ui.DormLeaveUiState
+import com.slu.campus.widget.CampusWidgets
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
+
+internal val DormLeaveUiState.canWriteDorm: Boolean
+    get() = isBound && loaded && !fromCache && !sessionExpired && error == null &&
+        loading.isEmpty() && actingRecordId == null
 
 /**
  * Domain controller for 智慧校园 · 宿舍外出报备 (`sskq.ahzhuke.cn`).
@@ -71,10 +76,14 @@ internal class DormLeaveFeatureController(
         }
         if (host.state.dorm.authLoading) return
         val generation = ++authGeneration
+        cancelInFlightJobs()
+        sessionWarmedInProcess = false
         host.updateState {
             it.copy(
                 dorm = it.dorm.copy(
-                    loading = it.dorm.loading + "auth",
+                    loading = setOf("auth"),
+                    actingRecordId = null,
+                    sessionExpired = it.dorm.isBound,
                     authError = null,
                     lastAccount = account,
                 ),
@@ -88,6 +97,9 @@ internal class DormLeaveFeatureController(
                     verifyCode = verifyCodeInput.trim().takeIf { it.isNotBlank() },
                 )
                 if (authGeneration != generation) return@launchTracked
+                if (session.account != account) throw OnlineException("登录账号与请求不一致，请重新登录")
+                val switched = host.state.dorm.session?.account != session.account
+                if (switched) host.offlineCache.clearDormLeave()
                 dormPassword = passwordInput
                 sessionWarmedInProcess = true
                 host.updateState { current ->
@@ -96,11 +108,13 @@ internal class DormLeaveFeatureController(
                         .let { stack -> host.pushDetail(stack, DetailRoute.DormLeave) }
                     current.copy(
                         detailStack = replacedStack,
-                        dorm = current.dorm.copy(
+                        dorm = (if (switched) DormLeaveUiState() else current.dorm).copy(
                             session = session,
                             hasStoredPassword = true,
                             lastAccount = account,
-                            loading = current.dorm.loading - "auth",
+                            loading = emptySet(),
+                            actionError = null,
+                            error = null,
                             authError = null,
                             sessionExpired = false,
                             captcha = null,
@@ -108,6 +122,7 @@ internal class DormLeaveFeatureController(
                     )
                 }
                 host.persistOnline()
+                CampusWidgets.refreshDigest(host.appContext)
                 host.emitMessage("智慧校园账号绑定成功")
                 loadAll(announce = false, force = true)
             } catch (e: CancellationException) {
@@ -139,11 +154,13 @@ internal class DormLeaveFeatureController(
 
     fun refreshCaptcha(accountInput: String) {
         val account = accountInput.trim().ifBlank { host.state.dorm.lastAccount }
-        if (account.isBlank() || "captcha" in host.state.dorm.loading) return
+        if (account.isBlank() || host.state.dorm.authLoading || "captcha" in host.state.dorm.loading) return
+        val generation = authGeneration
         host.updateState { it.copy(dorm = it.dorm.copy(loading = it.dorm.loading + "captcha")) }
         launchTracked {
             try {
                 val challenge = remote.fetchCaptcha(account)
+                if (authGeneration != generation) return@launchTracked
                 host.updateState {
                     it.copy(
                         dorm = it.dorm.copy(
@@ -156,6 +173,7 @@ internal class DormLeaveFeatureController(
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Throwable) {
+                if (authGeneration != generation) return@launchTracked
                 host.updateState {
                     it.copy(
                         dorm = it.dorm.copy(
@@ -172,7 +190,7 @@ internal class DormLeaveFeatureController(
         val dorm = host.state.dorm
         val session = dorm.session ?: return
         if (!force && dorm.loaded && !dorm.fromCache && "overview" !in dorm.loading) return
-        if ("overview" in dorm.loading) return
+        if (dorm.authLoading || dorm.overviewLoading || dorm.loadingMore || dorm.submitting || dorm.actingRecordId != null) return
         val generation = authGeneration
         host.updateState {
             it.copy(
@@ -186,19 +204,44 @@ internal class DormLeaveFeatureController(
             try {
                 val (overview, page) = withAutoRelogin(session) { activeSession ->
                     val ov = remote.fetchOverview(activeSession)
-                    val pg = runCatching { remote.fetchRecords(pageNo = 1, pageSize = 15, type = "1") }
-                        .getOrElse {
-                            val fallbackList = listOfNotNull(ov.latestRecord)
-                            com.slu.campus.online.DormLeavePageResult(
-                                records = fallbackList,
-                                total = maxOf(ov.totalCount, fallbackList.size),
-                                pageNo = 1,
-                                totalPages = if (fallbackList.isEmpty()) 0 else 1,
-                            )
-                        }
+                    if (ov.session.account != session.account) throw OnlineException("报备账号已变更，请重新登录", sessionExpired = true)
+                    val pg = try {
+                        remote.fetchRecords(pageNo = 1, pageSize = 15, type = "1")
+                    } catch (e: Exception) {
+                        if (e is CancellationException || e is DormCaptchaRequiredException ||
+                            (e is OnlineException && e.sessionExpired)
+                        ) throw e
+                        null
+                    }
                     ov to pg
                 }
                 if (authGeneration != generation) return@launchTracked
+                if (page == null) {
+                    // A valid overview is not a complete history. Keep the last good page and its timestamp.
+                    val cached = host.offlineCache.loadDormLeave(session.account)
+                    val message = "报备历史同步失败，当前记录可能不完整，请刷新重试"
+                    host.updateState { current ->
+                        val previous = current.dorm
+                        val records = mergeRecords(overview.latestRecord, previous.records.ifEmpty { cached?.records.orEmpty() })
+                        current.copy(dorm = previous.copy(
+                            loading = previous.loading - "overview",
+                            session = overview.session,
+                            leaveTypes = overview.leaveTypes,
+                            campuses = overview.campuses,
+                            latestRecord = overview.latestRecord,
+                            records = records,
+                            totalCount = maxOf(overview.totalCount, previous.totalCount, records.size),
+                            loaded = true,
+                            fromCache = previous.records.isNotEmpty() || cached != null,
+                            updatedAtMs = previous.updatedAtMs ?: cached?.updatedAtMs,
+                            error = message,
+                            sessionExpired = false,
+                        ))
+                    }
+                    host.persistOnline()
+                    if (announce) host.emitMessage(message)
+                    return@launchTracked
+                }
                 val mergedRecords = mergeRecords(overview.latestRecord, page.records)
                 val total = maxOf(overview.totalCount, page.total, mergedRecords.size)
                 val nowMs = System.currentTimeMillis()
@@ -232,42 +275,16 @@ internal class DormLeaveFeatureController(
                     )
                 }
                 host.persistOnline()
+                CampusWidgets.refreshDigest(host.appContext)
                 if (announce) host.emitMessage("宿舍外出报备信息已更新")
             } catch (e: CancellationException) {
                 throw e
-            } catch (e: DormCaptchaRequiredException) {
-                if (authGeneration != generation) return@launchTracked
-                sessionWarmedInProcess = false
-                host.updateState {
-                    it.copy(
-                        dorm = it.dorm.copy(
-                            loading = it.dorm.loading - "overview",
-                            sessionExpired = true,
-                            captcha = e.challenge,
-                            authError = "登录会话已过期，请输入图形验证码重新验证",
-                            error = "会话已过期，需要重新输入验证码登录",
-                        ),
-                    )
-                }
-            } catch (e: OnlineException) {
-                if (authGeneration != generation) return@launchTracked
-                if (e.sessionExpired) {
-                    sessionWarmedInProcess = false
-                    host.updateState {
-                        it.copy(
-                            dorm = it.dorm.copy(
-                                loading = it.dorm.loading - "overview",
-                                sessionExpired = true,
-                                error = e.message ?: "智慧校园会话已过期，请重新登录",
-                            ),
-                        )
-                    }
-                } else {
-                    applyOfflineFallback(session.account, e.userMessage("宿舍考勤服务暂不可用"))
-                }
             } catch (e: Throwable) {
                 if (authGeneration != generation) return@launchTracked
-                applyOfflineFallback(session.account, e.userMessage("宿舍考勤服务暂不可用"))
+                host.updateState { it.copy(dorm = it.dorm.copy(loading = it.dorm.loading - "overview")) }
+                if (!requireReauthentication(e)) {
+                    applyOfflineFallback(session.account, e.userMessage("宿舍考勤服务暂不可用"))
+                }
             }
         }
     }
@@ -275,7 +292,7 @@ internal class DormLeaveFeatureController(
     fun loadMoreRecords() {
         val dorm = host.state.dorm
         val session = dorm.session ?: return
-        if ("records_more" in dorm.loading || dorm.recordsPage >= dorm.recordsTotalPages) return
+        if (!dorm.canWriteDorm || dorm.recordsPage >= dorm.recordsTotalPages) return
         val nextPage = dorm.recordsPage + 1
         val generation = authGeneration
         host.updateState { it.copy(dorm = it.dorm.copy(loading = it.dorm.loading + "records_more")) }
@@ -303,7 +320,7 @@ internal class DormLeaveFeatureController(
             } catch (e: Throwable) {
                 if (authGeneration != generation) return@launchTracked
                 host.updateState { it.copy(dorm = it.dorm.copy(loading = it.dorm.loading - "records_more")) }
-                host.emitMessage(e.userMessage("加载更多记录失败"))
+                if (!requireReauthentication(e)) host.emitMessage(e.userMessage("加载更多记录失败"))
             }
         }
     }
@@ -327,7 +344,7 @@ internal class DormLeaveFeatureController(
             host.openDetail(DetailRoute.DormLogin)
             return
         }
-        if (dorm.submitting) return
+        if (!dorm.canWriteDorm) return
         val payload = DormApplyPayload(
             leavingId = session.effectivePersonId,
             typeId = typeId.trim(),
@@ -373,81 +390,78 @@ internal class DormLeaveFeatureController(
                 loadAll(announce = false, force = true)
             } catch (e: CancellationException) {
                 throw e
-            } catch (e: DormCaptchaRequiredException) {
-                if (authGeneration != generation) return@launchTracked
-                sessionWarmedInProcess = false
-                host.updateState {
-                    it.copy(
-                        dorm = it.dorm.copy(
-                            loading = it.dorm.loading - "submit",
-                            sessionExpired = true,
-                            captcha = e.challenge,
-                            authError = "登录会话已过期，请输入图形验证码重新登录",
-                            actionError = "会话已过期，请重新登录后再提交",
-                        ),
-                    )
-                }
-                host.emitMessage("登录会话已过期，请先重新验证")
             } catch (e: Throwable) {
                 if (authGeneration != generation) return@launchTracked
-                val msg = e.userMessage("提交外出报备失败")
-                host.updateState {
-                    it.copy(
-                        dorm = it.dorm.copy(
-                            loading = it.dorm.loading - "submit",
-                            actionError = msg,
-                        ),
-                    )
+                host.updateState { it.copy(dorm = it.dorm.copy(loading = it.dorm.loading - "submit")) }
+                if (!requireReauthentication(e)) {
+                    val msg = e.userMessage("提交外出报备失败")
+                    host.updateState { it.copy(dorm = it.dorm.copy(actionError = msg)) }
+                    host.emitMessage(msg)
                 }
-                host.emitMessage(msg)
             }
         }
     }
 
-    fun cancelLeave(recordId: String) {
-        val session = host.state.dorm.session ?: return
-        if (host.state.dorm.actingRecordId != null) return
+    fun cancelLeave(recordId: String) = performRecordAction(
+        recordId, "销假成功", "销假失败", DormLeaveRecord::canCancel, remote::cancelLeave,
+    )
+
+    fun requestPass(recordId: String) = performRecordAction(
+        recordId, "已请求刷新门禁通行权限", "请求刷新通行权限失败", DormLeaveRecord::canRequestPass, remote::requestPass,
+    )
+
+    private fun performRecordAction(
+        recordId: String,
+        success: String,
+        failure: String,
+        eligible: (DormLeaveRecord) -> Boolean,
+        action: suspend (String) -> Unit,
+    ) {
+        val dorm = host.state.dorm
+        val session = dorm.session ?: return
+        if (!dorm.canWriteDorm || dorm.records.none { it.id == recordId && eligible(it) }) {
+            host.emitMessage("请联网刷新并确认当前账号的报备记录后再操作")
+            return
+        }
         val generation = authGeneration
         host.updateState { it.copy(dorm = it.dorm.copy(actingRecordId = recordId, actionError = null)) }
         launchTracked {
             try {
-                withAutoRelogin(session) { remote.cancelLeave(recordId) }
+                withAutoRelogin(session) { action(recordId) }
                 if (authGeneration != generation) return@launchTracked
                 host.updateState { it.copy(dorm = it.dorm.copy(actingRecordId = null)) }
-                host.emitMessage("销假成功")
+                host.emitMessage(success)
                 loadAll(announce = false, force = true)
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Throwable) {
                 if (authGeneration != generation) return@launchTracked
-                val msg = e.userMessage("销假失败")
-                host.updateState { it.copy(dorm = it.dorm.copy(actingRecordId = null, actionError = msg)) }
-                host.emitMessage(msg)
+                host.updateState { it.copy(dorm = it.dorm.copy(actingRecordId = null)) }
+                if (!requireReauthentication(e)) {
+                    val msg = e.userMessage(failure)
+                    host.updateState { it.copy(dorm = it.dorm.copy(actionError = msg)) }
+                    host.emitMessage(msg)
+                }
             }
         }
     }
 
-    fun requestPass(recordId: String) {
-        val session = host.state.dorm.session ?: return
-        if (host.state.dorm.actingRecordId != null) return
-        val generation = authGeneration
-        host.updateState { it.copy(dorm = it.dorm.copy(actingRecordId = recordId, actionError = null)) }
-        launchTracked {
-            try {
-                withAutoRelogin(session) { remote.requestPass(recordId) }
-                if (authGeneration != generation) return@launchTracked
-                host.updateState { it.copy(dorm = it.dorm.copy(actingRecordId = null)) }
-                host.emitMessage("已请求刷新门禁通行权限")
-                loadAll(announce = false, force = true)
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Throwable) {
-                if (authGeneration != generation) return@launchTracked
-                val msg = e.userMessage("请求刷新通行权限失败")
-                host.updateState { it.copy(dorm = it.dorm.copy(actingRecordId = null, actionError = msg)) }
-                host.emitMessage(msg)
-            }
+    private fun requireReauthentication(error: Throwable): Boolean {
+        val challenge = (error as? DormCaptchaRequiredException)?.challenge
+        if (challenge == null && (error as? OnlineException)?.sessionExpired != true) return false
+        sessionWarmedInProcess = false
+        val message = if (challenge == null) "智慧校园会话已过期，请重新登录" else "登录已过期，请输入图形验证码重新登录"
+        host.updateState {
+            it.copy(dorm = it.dorm.copy(
+                sessionExpired = true,
+                captcha = challenge,
+                authError = message,
+                actionError = message,
+                error = message,
+            ))
         }
+        host.emitMessage(message)
+        return true
     }
 
     fun logout() {
@@ -468,6 +482,7 @@ internal class DormLeaveFeatureController(
             )
         }
         host.persistOnline()
+        CampusWidgets.refreshDigest(host.appContext)
         host.emitMessage("已退出智慧校园账号")
     }
 
@@ -476,18 +491,25 @@ internal class DormLeaveFeatureController(
         block: suspend (DormSession) -> T,
     ): T {
         val storedPwd = dormPassword
-        if (!sessionWarmedInProcess && !storedPwd.isNullOrBlank()) {
-            val fresh = remote.login(session.account, storedPwd, verifyCode = null)
+        val generation = authGeneration
+        suspend fun renew(accountPassword: String): DormSession {
+            if (generation != authGeneration) throw CancellationException()
+            val fresh = remote.login(session.account, accountPassword, verifyCode = null)
+            if (generation != authGeneration) throw CancellationException()
+            if (fresh.account != session.account) {
+                throw OnlineException("报备账号已变更，请重新登录", sessionExpired = true)
+            }
             sessionWarmedInProcess = true
-            return block(fresh)
+            return fresh
+        }
+        if (!sessionWarmedInProcess && !storedPwd.isNullOrBlank()) {
+            return block(renew(storedPwd))
         }
         return try {
             block(session)
         } catch (e: OnlineException) {
             if (e.sessionExpired && !storedPwd.isNullOrBlank()) {
-                val fresh = remote.login(session.account, storedPwd, verifyCode = null)
-                sessionWarmedInProcess = true
-                block(fresh)
+                block(renew(storedPwd))
             } else {
                 throw e
             }

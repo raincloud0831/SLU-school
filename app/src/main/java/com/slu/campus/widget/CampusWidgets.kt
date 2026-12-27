@@ -529,6 +529,14 @@ object CampusWidgets {
             if (quickIds.isNotEmpty()) {
                 CampusQuickAppWidgetProvider.updateAll(appContext, manager, quickIds)
             }
+            refreshDigest(appContext)
+        }
+    }
+
+    internal fun refreshDigest(context: Context) {
+        runCatching {
+            val appContext = context.applicationContext
+            val manager = AppWidgetManager.getInstance(appContext) ?: return
             val digestIds = manager.getAppWidgetIds(ComponentName(appContext, CampusDigestWidgetProvider::class.java))
             if (digestIds.isNotEmpty()) {
                 CampusDigestWidgetProvider.updateAll(appContext, manager, digestIds)
@@ -546,10 +554,8 @@ object CampusWidgets {
             null
         }
         val customRooms = scopeKey?.let(store::loadScopedCourseCustomRooms)
-            ?.ifEmpty { store.loadCourseCustomRooms() }
             ?: store.loadCourseCustomRooms()
         val customTimes = scopeKey?.let(store::loadScopedCourseCustomTimes)
-            ?.ifEmpty { store.loadCourseCustomTimes() }
             ?: store.loadCourseCustomTimes()
         return CampusWidgetFormatter.buildTimetableModel(
             cache = cache,
@@ -739,11 +745,12 @@ class CampusDigestWidgetProvider : AppWidgetProvider() {
         fun updateAll(context: Context, manager: AppWidgetManager, ids: IntArray) {
             val cache = OfflineCacheStore(context)
             val store = OnlineStore(context)
+            val account = store.loadOnlineState().dormSession?.account?.takeIf { it.isNotBlank() }
             val model = CampusWidgetFormatter.buildDigestModel(
                 examsCache = cache.loadXqeExams(null),
                 loansCache = cache.loadLibraryLoans(null),
                 historyCache = cache.loadLibraryHistory(null),
-                dormCache = cache.loadDormLeave(null),
+                dormCache = account?.let { cache.loadDormLeave(it) },
                 monthlyLibraryGoal = store.loadLibraryMonthlyGoal(),
                 includeUnreturned = store.loadLibraryGoalIncludeUnreturned(),
             )

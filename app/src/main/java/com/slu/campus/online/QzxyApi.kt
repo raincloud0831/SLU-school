@@ -269,7 +269,8 @@ class QzxyApi(
         val data = envelope.dataObject() ?: JSONObject()
         val account = data.optJSONObject("userAccount")
         fun pick(key: String): String? = account?.stringOrNull(key) ?: data.stringOrNull(key)
-        val confirmedProjectId = pick("projectId")?.takeIf { it.isNotBlank() && it != "0" } ?: targetId
+        val confirmedProjectId = pick("projectId")?.trim()
+        if (confirmedProjectId != targetId) throw OnlineException("未能确认目标项目，请刷新后重试")
         val projectName = pick("projectName").orEmpty().trim()
         val loginCode = data.stringOrNull("loginCode")
             ?: data.stringOrNull("v3LoginCode")
@@ -511,7 +512,11 @@ class QzxyApi(
             return data?.let(::parseWasherStatus) ?: WasherStatus(isOwner = true)
         }
         if (envelope.code == 307) {
-            return data?.let(::parseWasherStatus) ?: WasherStatus(isOwner = false)
+            // Legacy successful 307 replies can describe our own active order without isOwner.
+            // A bare busy response is not evidence of ownership.
+            val status = data?.let(::parseWasherStatus) ?: return WasherStatus(isOwner = false)
+            if (data.boolOrNull("isOwner") != null) return status
+            return if (envelope.success && status.looksActive) status else status.copy(isOwner = false)
         }
         throw envelope.toException()
     }

@@ -403,11 +403,11 @@ signature = md5_hex(raw)
 
 - 通知 channel：上课、设备结束、消费金额、余额、图书与设备运行实时倒计时；旧 `slu_keep_alive` 渠道与通知 7090 在应用启动时删除/取消。`ReminderNotifications` 统一构建通知，点击打开 `MainActivity` 对应路由，异常全部 runCatching 不崩溃。
 - 上课提醒：`applyClassReminders` 取消上一批已保存 requestCode 后安排所有新计划；有精确闹钟权限时用 `setExactAndAllowWhileIdle`，否则降级 `setAndAllowWhileIdle`。`ClassReminderReceiver` 用可读时长（如「1 小时 30 分钟后上课」）提醒。`syncPeriodicFeatures` 同时传入当前周与周日晚间预取/缓存的下一周，`nextWeekCache` 更新会触发重新排期。
-- 设备结束/消费提醒：`DeviceKind` 支持 WASHER、HAIRDRYER、SHOWER、DRINKING；`scheduleDeviceReminder` 保存账号、设备 SN、订单号、设备显示名与模式名。ViewModel `syncDeviceReminders()` 为洗衣机、吹风机、热水器与直饮水机计算倒计时；热水/饮水有 `autoDisConSeconds` 时即使关闭倒计时开关也单独安排消费结算查询。`DeviceReminderReceiver` 通过 `QzxyBackgroundSettlements` 只读取已加密会话并调用 `QzxyRemote.consumeResult`，确认金额后发「本次消费 ¥x.xx」，8 秒内未结算每 12 秒重试至多 8 次，仍无结果才发「金额待同步」。
-- 无常驻后台保活：旧 `CampusKeepAliveService`、`KeepAliveReceiver`、心跳/重启闹钟与设置 UI 全部移除；`LegacyKeepAliveCleanup` 仅负责升级后清理旧通知渠道与残留闹钟。提醒由 `AlarmManager` 系统闹钟、`BootCompletedReceiver` 恢复保证，不使用常驻前台服务。
-- 设备运行期动态通知：仅当**本人**设备正在运行且设备提醒开启时，`syncDeviceReminders` 生成 `LiveDeviceNotificationSpec` 并把第一条有效通知临时提升为 `DeviceLiveStatusService`（specialUse）前台通知；该服务与已存在的设备进度通知共用同一通知 ID，不增加第二条常驻通知。ViewModel 的 `ensureLiveStatusTicker` 对齐整秒边界更新进度；服务自身也按 `anchorTimeMs` 每秒重算 `remainingSeconds=ceil((endAt-now)/1000)` 并重发 `setProgress(total, total-remaining)`，因此进度条随倒计时前进。到 0 时不再绘制倒计时 Chronometer：ticker 取消运行通知、Alarm 接收器接管结束提醒；普通刷新得到 0 时渲染静态“预计已结束，请打开应用刷新状态”（无负数），无有效剩余时间或非本人订单不会启动该服务。服务 `START_NOT_STICKY`、`stopWithTask=true`，空闲/结束后自动停止。
+- `ReminderScheduler` 按设备类别保存账号、项目、设备序列号、订单号和截止时间。接收器只接受与当前账号和排期匹配的结束广播。热水和直饮水有自动关停时间时，即使关闭设备倒计时仍安排消费查询。后台通过设备所属项目核对订单及确认金额，单轮限制为 8 秒，未结算时每隔约 12 秒补查，最多重试 8 次。超出上限后通知金额待同步。不同订单的结算通知分别保留，同一订单复用通知。
+- `AlarmManager` 负责定时提醒，`BootCompletedReceiver` 在重启和升级时恢复未到期的排期。旧版心跳服务已移除，`LegacyKeepAliveCleanup` 清理旧通知渠道与残留闹钟。实际触发时间取决于系统权限和省电策略。
+- `DeviceLiveStatusService` 使用 `specialUse`、`START_NOT_STICKY` 和 `stopWithTask=false`。仅本人设备有有效倒计时、设备提醒开启且通知可用时运行。以最晚截止的设备通知作为前台通知，其余设备独立显示。系统计时器显示秒数，服务每约 15 秒及到期时更新进度条。ViewModel 仅在最近截止时间唤醒。更新截止时间时重排服务，到期后移除对应进度通知，全部结束后停止。系统强停或限制后台运行会影响显示。
 - 低余额：`maybeNotifyLowBalance` 仅在余额低于阈值时发通知，`low_balance_last_day` 限制同一自然日一次；高于等于阈值或退出登录重置。
-- `syncPeriodicFeatures()` 由 `CampusApp` 的 `LaunchedEffect(state.reminders, state.qzxy.washer.ownStatus, state.qzxy.hairdryer.order, state.xqe.week, state.xqe.periodTimes, state.xqe.currentWeek)` 触发：重排上课提醒、同步设备提醒。2.9.1 已删除桌面小组件快照发布逻辑。
+- `CampusApp` 在主页或生活页可见时通过 `repeatOnLifecycle(RESUMED)` 请求设备状态，下拉刷新复用相同逻辑。默认设备驱动控制和提醒，其余设备按项目、序列号和 MAC 独立显示。蓝牙直连设备不触发自动连接。订单变化由控制器同步设备提醒，日期、课表和提醒设置变化再通过 `syncPeriodicFeatures()` 调度课表、设备、图书和小组件更新。
 
 **提醒设置界面（`ui/screens/AlertsScreen.kt` + `DetailRoute.Alerts`）**
 

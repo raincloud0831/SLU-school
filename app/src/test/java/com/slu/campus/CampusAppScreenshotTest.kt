@@ -3,6 +3,9 @@ package com.slu.campus
 import android.app.Application
 import android.graphics.Bitmap
 import android.graphics.Color as AndroidColor
+import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.hasText
+import androidx.compose.ui.test.performScrollToNode
 import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.test.swipeUp
 import androidx.compose.ui.test.onNodeWithTag
@@ -137,6 +140,33 @@ class CampusAppScreenshotTest {
         ykt = FakeYktRemoteForTests()
         library = FakeLibraryRemoteForTests()
         viewModel = CampusViewModel(app, qzxy, xqe, OnlineStore(app), autoSync = false, yktRemote = ykt, libraryRemote = library)
+    }
+
+    @Test
+    fun homeCardsExposeTheSameDeviceStatusesAsLife() {
+        viewModel.submitQzxyLogin("13800001111", "sample")
+        val devices = listOf(
+            sampleShowerDevice(),
+            sampleDrinkingDevice("AABBCCDDEE15").copy(snCode = "SECOND-DRINK", deviceName = "东区一楼"),
+            sampleDrinkingDevice().copy(onlineStatusId = 0),
+            sampleWasherDevice(),
+            sampleHairdryerDevice(),
+        )
+        devices.forEach { device ->
+            qzxy.deviceByMac[device.macAddress] = device
+            viewModel.submitDeviceCode(device.macAddress)
+            viewModel.closeDetail()
+        }
+        qzxy.washerStatusQueue.add(
+            com.slu.campus.online.WasherStatus(isOwner = false, remainingSeconds = 120, orderKey = "other"),
+        )
+        viewModel.selectTab(MainTab.HOME)
+        composeRule.setContent { CampusApp(viewModel) }
+        composeRule.onNodeWithTag("homeScroll").performScrollToNode(hasText("他人使用中"))
+        composeRule.onNodeWithText("他人使用中").assertIsDisplayed()
+        composeRule.onNodeWithText("离线").assertIsDisplayed()
+        composeRule.onAllNodes(hasText("空闲"), useUnmergedTree = true).fetchSemanticsNodes().also { check(it.size == 3) }
+        snap("05b-home-life-status")
     }
 
     @Test

@@ -7,6 +7,7 @@ import android.content.Context
 import android.content.Intent
 import com.slu.campus.data.ReminderPlanner
 import com.slu.campus.online.LifeCategory
+import com.slu.campus.online.OnlineStore
 import com.slu.campus.online.QzxyBackgroundSettlements
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -56,13 +57,21 @@ class DeviceReminderReceiver : BroadcastReceiver() {
         val modeName = intent.getStringExtra(EXTRA_MODE_NAME).orEmpty()
         val deviceSn = intent.getStringExtra(EXTRA_DEVICE_SN).orEmpty()
         val orderId = intent.getStringExtra(EXTRA_ORDER_ID).orEmpty()
+        val accountId = intent.getStringExtra(EXTRA_ACCOUNT_ID).orEmpty()
+        val projectId = intent.getStringExtra(EXTRA_PROJECT_ID).orEmpty()
+        val store = OnlineStore(context.applicationContext)
+        fun sameAccount(): Boolean = accountId.isNotBlank() &&
+            runCatching { store.loadOnlineState().qzxySession?.userId }.getOrNull() == accountId
+        // A delayed broadcast must not clear a newer user's timer or query their wallet.
+        if (!sameAccount()) return
         val retryAttempt = intent.getIntExtra(EXTRA_RETRY_ATTEMPT, 0)
         val isRetry = intent.action == ACTION_WATER_SETTLEMENT_RETRY || retryAttempt > 0
+        val kind = DeviceKind.entries.firstOrNull { it.key == kindKey } ?: return
         if (!isRetry) {
+            if (!ReminderScheduler.matchesDevicePlan(context, intent, kind)) return
             ReminderScheduler.clearFiredDevicePlan(context, kindKey)
             ReminderNotifications.cancelOngoingDeviceStatusByKey(context, kindKey)
         }
-        val kind = DeviceKind.entries.firstOrNull { it.key == kindKey }
         if ((kind == DeviceKind.SHOWER || kind == DeviceKind.DRINKING) &&
             deviceSn.isNotBlank() && orderId.isNotBlank()
         ) {
@@ -74,12 +83,15 @@ class DeviceReminderReceiver : BroadcastReceiver() {
                     val amount = withTimeoutOrNull(8_000L) {
                         QzxyBackgroundSettlements.awaitConfirmedAmount(
                             context = appContext,
+                            accountId = accountId,
+                            projectId = projectId,
                             snCode = deviceSn,
                             orderNo = orderId,
                             attempts = if (isRetry) 3 else 2,
                             delayMs = 1_000L,
                         )
                     }
+                    if (!sameAccount()) return@launch
                     if (amount != null) {
                         ReminderNotifications.showWaterFinished(
                             context = appContext,
@@ -95,6 +107,8 @@ class DeviceReminderReceiver : BroadcastReceiver() {
                             displayName = modeName,
                             deviceSn = deviceSn,
                             orderId = orderId,
+                            accountId = accountId,
+                            projectId = projectId,
                             nextAttempt = retryAttempt + 1,
                         )
                     } else {
@@ -102,6 +116,7 @@ class DeviceReminderReceiver : BroadcastReceiver() {
                             context = appContext,
                             category = category,
                             deviceLabel = modeName.ifBlank { kind.label },
+                            orderNo = orderId,
                         )
                     }
                 } finally {
@@ -123,6 +138,8 @@ class DeviceReminderReceiver : BroadcastReceiver() {
         displayName: String,
         deviceSn: String,
         orderId: String,
+        accountId: String,
+        projectId: String,
         nextAttempt: Int,
     ) {
         runCatching {
@@ -133,6 +150,8 @@ class DeviceReminderReceiver : BroadcastReceiver() {
                 putExtra(EXTRA_MODE_NAME, displayName)
                 putExtra(EXTRA_DEVICE_SN, deviceSn)
                 putExtra(EXTRA_ORDER_ID, orderId)
+                putExtra(EXTRA_ACCOUNT_ID, accountId)
+                putExtra(EXTRA_PROJECT_ID, projectId)
                 putExtra(EXTRA_RETRY_ATTEMPT, nextAttempt)
             }
             val pending = PendingIntent.getBroadcast(
@@ -151,8 +170,10 @@ class DeviceReminderReceiver : BroadcastReceiver() {
         const val EXTRA_DEVICE_KIND = "device_kind"
         const val EXTRA_MODE_NAME = "mode_name"
         const val EXTRA_ACCOUNT_ID = "account_id"
+        const val EXTRA_PROJECT_ID = "project_id"
         const val EXTRA_DEVICE_SN = "device_sn"
         const val EXTRA_ORDER_ID = "order_id"
+        const val EXTRA_TRIGGER_AT = "trigger_at"
         const val EXTRA_RETRY_ATTEMPT = "retry_attempt"
         const val WATER_RETRY_REQUEST_BASE = 73_000
         const val MAX_WATER_SETTLEMENT_RETRIES = 8

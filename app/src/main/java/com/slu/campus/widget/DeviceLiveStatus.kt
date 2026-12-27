@@ -19,6 +19,10 @@ data class LiveDeviceNotificationSpec(
     /** Countdown reached zero: render a static pending state instead of a negative Chronometer. */
     val expired: Boolean get() = countDown && safeTotalSeconds > 0 && remainingSeconds <= 0
 
+    /** Unknown durations and already-finished orders can be shown, but never host the service. */
+    fun canHostCountdown(nowMs: Long): Boolean =
+        countDown && safeRemainingSeconds > 0 && anchorTimeMs > nowMs
+
     /** Progress is elapsed time, so it grows from 0 to total as the countdown approaches zero. */
     val progressElapsedSeconds: Int
         get() {
@@ -44,12 +48,13 @@ internal fun washerLiveEndAtMs(status: WasherStatus?, refreshedAtMs: Long?): Lon
     return refreshedAtMs + status.remainingSeconds * 1000L
 }
 
-/** Delay until the displayed whole second changes on the earliest still-running countdown. */
-internal fun nextLiveStatusTickDelayMs(deadlines: List<Long>, nowMs: Long): Long? {
+/** Align progress redraws with the deadline. System chronometers handle the seconds in between. */
+internal fun nextLiveStatusTickDelayMs(
+    deadlines: List<Long>,
+    nowMs: Long,
+    intervalMs: Long = 1_000L,
+): Long? {
     val soonest = deadlines.filter { it > nowMs }.minOrNull() ?: return null
-    val remaining = soonest - nowMs
-    val toBoundary = remaining % 1000L
-    val wait = if (toBoundary == 0L) 1000L else toBoundary
-    // Wake just after the boundary so ceil((end-now)/1000) has definitely decreased.
-    return (wait + 20L).coerceIn(20L, 1020L)
+    val toBoundary = (soonest - nowMs) % intervalMs
+    return (if (toBoundary == 0L) intervalMs else toBoundary) + 20L
 }

@@ -214,6 +214,17 @@ class QzxyProtocolTest {
     }
 
     @Test
+    fun `busy washer replies without an owner do not create my own timer`() = runBlocking {
+        val device = QzxyDeviceInfo(macAddress = "AABBCCDDEEFF", snCode = "washer", deviceName = "洗衣机")
+        for (body in listOf("null", "{}", """{"expireTimes":120}""")) {
+            enqueueJson("""{"success":false,"errorCode":307,"data":$body}""")
+            val status = api.washerStatus(session, device)
+            assertTrue(status.isOtherRunning)
+            assertFalse(status.isRunning)
+        }
+    }
+
+    @Test
     fun `washer modes and status parse aliases and busy responses`() = runBlocking {
         enqueueJson(
             """

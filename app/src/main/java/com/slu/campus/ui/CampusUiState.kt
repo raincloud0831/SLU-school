@@ -256,7 +256,16 @@ data class HairdryerUiState(
     val busy: String? = null,
     /** Non-null when the device is occupied by another user or ownership is not yet confirmed. */
     val occupiedMessage: String? = null,
+    val ownershipUncertain: Boolean = false,
 )
+
+/** A secondary binding has no controls or alarms until selected. */
+enum class DeviceActivity(val label: String) {
+    IDLE("空闲"), RUNNING("运行中"), MINE("使用中"), OCCUPIED("他人使用中"), PENDING("待刷新"),
+}
+
+internal val QzxyDeviceInfo.statusKey: String
+    get() = "${projectId.orEmpty()}|${snCode}|${QzxyDeviceInfo.normalizeMac(macAddress)}"
 
 data class QzxyUiState(
     val session: QzxySession? = null,
@@ -278,6 +287,8 @@ data class QzxyUiState(
     val devices: List<QzxyDeviceInfo> = emptyList(),
     val selectedDevices: Map<LifeCategory, String> = emptyMap(),
     val usage: Map<LifeCategory, LifeUsageState> = emptyMap(),
+    val secondaryActivity: Map<String, DeviceActivity> = emptyMap(),
+    val refreshingDevices: Set<String> = emptySet(),
     val washer: WasherUiState = WasherUiState(),
     val hairdryer: HairdryerUiState = HairdryerUiState(),
     val campusCard: QzxyCampusCardInfo? = null,
@@ -303,6 +314,10 @@ data class QzxyUiState(
     val nearbyBleLabels: Map<String, String> = emptyMap(),
 ) {
     val isLoggedIn: Boolean get() = session != null
+
+    val refreshingStatuses: Boolean
+        get() = refreshingDevices.isNotEmpty() || loading.any { it.startsWith("usage_") } ||
+            washer.busy == "refresh" || hairdryer.busy == "refresh"
 
     val currentProject: QzxyProject?
         get() = projects.firstOrNull { it.projectId == session?.projectId }
@@ -520,7 +535,7 @@ data class CampusUiState(
     val today: LocalDate get() = LocalDate.now()
 
     val isHomeRefreshing: Boolean
-        get() = "sync" in qzxy.loading ||
+        get() = qzxy.refreshingStatuses || "sync" in qzxy.loading ||
             "project_wallets" in qzxy.loading ||
             "timetable" in xqe.loading ||
             "balance" in ykt.loading ||

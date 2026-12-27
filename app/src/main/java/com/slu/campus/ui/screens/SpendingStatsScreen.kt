@@ -100,8 +100,8 @@ fun SpendingStatsScreen(
     val ykt = state.ykt
     val today = LocalDate.now()
 
-    val qzxyEntries = remember(qzxy.projectBills, qzxy.bills, qzxy.currentProjectName) {
-        if (qzxy.projectBills.isNotEmpty()) {
+    val qzxyEntries = remember(qzxy.projectBills, qzxy.bills, qzxy.currentProjectName, qzxy.session?.projectId, qzxy.projectBillProjectsLoaded) {
+        if (qzxy.projectBills.isNotEmpty() || qzxy.session?.projectId in qzxy.projectBillProjectsLoaded) {
             qzxy.projectBills.map { QzxySpendingEntry(it.bill, it.projectName) }
         } else {
             qzxy.bills.map { QzxySpendingEntry(it, qzxy.currentProjectName) }
@@ -121,7 +121,7 @@ fun SpendingStatsScreen(
         if (ykt.isLoggedIn) {
             if (ykt.tradesDays < SpendingPeriod.QUARTER.days) {
                 viewModel.selectYktTradeDays(SpendingPeriod.QUARTER.days)
-            } else if (!ykt.tradesLoaded) {
+            } else {
                 viewModel.loadYktTrades()
             }
         }
@@ -160,6 +160,15 @@ fun SpendingStatsScreen(
     }
     val yktLoading = "trades" in ykt.loading
     val qzxyLoading = "project_bills" in qzxy.loading || "sync" in qzxy.loading
+    val rangeIncomplete = ykt.tradesDataDays < ykt.tradesDays
+    val yktIncomplete = ykt.isLoggedIn && (
+        rangeIncomplete || ykt.tradesError != null || ykt.tradesTotal > ykt.trades.size ||
+            (yktLoading && ykt.tradesUpdatedAtMs == null)
+        )
+    val qzxyIncomplete = qzxy.isLoggedIn && qzxy.projectBillErrors.isNotEmpty()
+    val summaryIncomplete = (source != SpendingSourceFilter.QZXY && yktIncomplete) ||
+        (source != SpendingSourceFilter.YKT && qzxyIncomplete)
+    val noReliableRows = summaryIncomplete && summary.transactionCount == 0
 
     DetailScaffold(
         title = "消费统计",
@@ -220,6 +229,27 @@ fun SpendingStatsScreen(
                     modifier = Modifier.padding(horizontal = 4.dp),
                 )
             }
+            if (ykt.isLoggedIn && (ykt.tradesError != null || rangeIncomplete)) {
+                CampusCard(contentPadding = PaddingValues(14.dp)) {
+                    InfoNote(
+                        buildString {
+                            ykt.tradesError?.let { append("一卡通账单同步失败（$it）。") }
+                            if (ykt.tradesUpdatedAtMs == null) {
+                                append("暂无可用的一卡通账单。")
+                            } else {
+                                append("一卡通暂时只统计上次同步的近 ${ykt.tradesDataDays} 天记录。")
+                            }
+                            append("合计和预算可能不完整。")
+                        },
+                    )
+                    TextButton(
+                        onClick = { viewModel.loadYktTrades(force = true) },
+                        enabled = !yktLoading,
+                    ) {
+                        Text(if (yktLoading) "正在同步…" else "重试同步一卡通账单")
+                    }
+                }
+            }
             if (ykt.isLoggedIn && ykt.tradesTotal > ykt.trades.size) {
                 CampusCard(contentPadding = PaddingValues(14.dp)) {
                     InfoNote(
@@ -253,13 +283,19 @@ fun SpendingStatsScreen(
                 }
             }
 
-            StatsHero(
-                summary = summary,
-                period = period,
-                source = source,
-                budget = budget,
-                onEditBudget = { showBudgetDialog = true },
-            )
+            if (noReliableRows) {
+                InfoNote("所选范围的账单尚未同步完整，暂不显示支出和预算统计。")
+            } else {
+                StatsHero(
+                    summary = summary,
+                    period = period,
+                    source = source,
+                    budget = budget,
+                    partial = summaryIncomplete,
+                    budgetIncomplete = yktIncomplete || qzxyIncomplete,
+                    onEditBudget = { showBudgetDialog = true },
+                )
+            }
 
             if (!qzxy.isLoggedIn || !ykt.isLoggedIn) {
                 if (!qzxy.isLoggedIn) {
@@ -286,7 +322,7 @@ fun SpendingStatsScreen(
                         description = "请先登录趣智校园或校园一卡通。看板只展示已同步的真实记录，不会估算或伪造消费。",
                     )
                 }
-            } else {
+            } else if (!noReliableRows) {
                 TrendChartCard(
                     summary = summary,
                     period = period,
@@ -327,6 +363,8 @@ private fun StatsHero(
     period: SpendingPeriod,
     source: SpendingSourceFilter,
     budget: MonthlyBudgetProgress?,
+    partial: Boolean,
+    budgetIncomplete: Boolean,
     onEditBudget: () -> Unit,
 ) {
     val white = Color.White
@@ -335,7 +373,7 @@ private fun StatsHero(
         contentPadding = PaddingValues(18.dp),
     ) {
         Text(
-            text = "${period.label}总支出 · ${source.label}",
+            text = "${period.label}${if (partial) "已同步支出" else "总支出"} · ${source.label}",
             style = MaterialTheme.typography.labelMedium,
             color = white.copy(alpha = 0.84f),
         )
@@ -352,7 +390,7 @@ private fun StatsHero(
         )
         Spacer(modifier = Modifier.height(10.dp))
         Row(verticalAlignment = Alignment.CenterVertically) {
-            HeroStat("日均支出", formatCentsYuan(summary.avgDailyExpenseCents), Modifier.weight(1f))
+            HeroStat("日均支出", if (partial) "—" else formatCentsYuan(summary.avgDailyExpenseCents), Modifier.weight(1f))
             HeroStat("交易笔数", "${summary.transactionCount}", Modifier.weight(1f))
             HeroStat("单笔最高", formatCentsYuan(summary.maxSingleExpenseCents), Modifier.weight(1f))
         }
@@ -378,6 +416,10 @@ private fun StatsHero(
                     color = white,
                     modifier = Modifier.padding(horizontal = 13.dp, vertical = 8.dp),
                 )
+            }
+        } else if (budgetIncomplete) {
+            TextButton(onClick = onEditBudget) {
+                Text("本月预算 ${formatCentsYuan(budget.budgetCents)} · 账单补齐后更新进度", color = white)
             }
         } else {
             val animatedRatio by animateFloatAsState(

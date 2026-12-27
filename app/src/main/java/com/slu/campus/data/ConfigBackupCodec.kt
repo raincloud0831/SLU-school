@@ -13,7 +13,7 @@ import java.time.format.DateTimeFormatter
 
 enum class ConfigImportMode(val label: String, val description: String) {
     OVERWRITE("覆盖导入", "使用备份文件完整替换当前界面外观、提醒与偏好设置"),
-    MERGE("增量合并", "保留本机已有外观与提醒，合并补齐设备备注、课表自定义与搜索历史"),
+    MERGE("增量合并", "保留本机已有外观与提醒，合并补齐设备备注和课表自定义"),
 }
 
 /**

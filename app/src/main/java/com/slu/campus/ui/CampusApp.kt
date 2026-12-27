@@ -35,6 +35,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.repeatOnLifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
@@ -116,7 +117,20 @@ private fun CampusAppShell(
             }
         }
         val lifecycleOwner = LocalLifecycleOwner.current
-        DisposableEffect(lifecycleOwner, viewModel) {
+        // One trigger for both overviews. Stop refreshing when another screen is visible.
+    if (state.detail == null && (state.tab == MainTab.HOME || state.tab == MainTab.LIFE) &&
+        state.qzxy.isLoggedIn && state.qzxy.devices.isNotEmpty()
+    ) {
+        LaunchedEffect(
+            lifecycleOwner, state.tab, state.qzxy.session?.userId,
+            state.qzxy.devices.map { it.statusKey }, state.qzxy.selectedDevices,
+        ) {
+            lifecycleOwner.lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
+                viewModel.refreshBoundDeviceStatuses()
+            }
+        }
+    }
+    DisposableEffect(lifecycleOwner, viewModel) {
             val observer = LifecycleEventObserver { _, event ->
                 if (event == Lifecycle.Event.ON_RESUME) {
                     viewModel.focusXqeCurrentWeek()
@@ -129,9 +143,6 @@ private fun CampusAppShell(
         }
         LaunchedEffect(
             state.reminders,
-            state.qzxy.washer.ownStatus,
-            state.qzxy.hairdryer.order,
-            state.qzxy.usage,
             state.xqe.week,
             state.xqe.periodTimes,
             state.xqe.currentWeek,

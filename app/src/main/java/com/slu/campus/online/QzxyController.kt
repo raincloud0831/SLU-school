@@ -38,7 +38,7 @@ sealed interface WasherStartOutcome {
         val confirmed: Boolean,
     ) : WasherStartOutcome
 
-    data class OccupiedByOthers(val message: String) : WasherStartOutcome
+    data class OccupiedByOthers(val message: String, val snapshot: WasherSnapshot? = null) : WasherStartOutcome
 }
 
 /**
@@ -47,6 +47,12 @@ sealed interface WasherStartOutcome {
  * matching read endpoints instead of assuming "HTTP 200 = success".
  */
 object QzxyController {
+
+    private fun verifyDevice(returned: String?, expected: String) {
+        if (!returned.isNullOrBlank() && returned != expected) {
+            throw OnlineException("返回订单与当前设备不一致，请刷新核对，勿重复下单")
+        }
+    }
 
     suspend fun startWaterAndConfirm(
         remote: QzxyRemote,
@@ -59,11 +65,15 @@ object QzxyController {
         repeat(attempts) { index ->
             if (index > 0 && delayMs > 0) delay(delayMs)
             val result = remote.queryDownRateResult(session, snCode)
-            if (result?.orderNo != null) return result
+            if (!result?.orderNo.isNullOrBlank()) {
+                verifyDevice(result.deviceSnCode, snCode)
+                return result
+            }
         }
         // Fallback: some schools do not expose downRateResult, but queryUsing already knows the order.
         val using = remote.queryUsing(session, snCode)
-        if (using?.orderNo != null && using.isOwner == true) {
+        if (using?.isOwner == true && !using.orderNo.isNullOrBlank()) {
+            verifyDevice(using.snCode, snCode)
             return QzxyDownRateResult(
                 orderNo = using.orderNo,
                 state = using.state,
@@ -98,6 +108,7 @@ object QzxyController {
             if (index > 0 && delayMs > 0) delay(delayMs)
             try {
                 val using = remote.queryUsing(session, snCode)
+                verifyDevice(using?.snCode, snCode)
                 if (using == null || using.orderNo == null || using.orderNo != orderNo) {
                     closed = true
                     break
@@ -191,18 +202,25 @@ object QzxyController {
         delayMs: Long = 800,
     ): WasherStartOutcome {
         val response = remote.startWasher(session, device, mode.modeId)
-        if (response.occupied && response.data?.isOwner == false) {
-            return WasherStartOutcome.OccupiedByOthers(response.message ?: "该设备正在被他人使用")
+        if (response.data?.isOwner == false) {
+            return WasherStartOutcome.OccupiedByOthers(
+                response.message ?: "该设备正在被他人使用",
+                WasherSnapshot(WasherStatus(isOwner = false, orderKey = response.data.orderKey)),
+            )
         }
-        var latest: WasherStatus? = null
+        val expected = response.data?.orderKey.orEmpty()
         repeat(attempts) { index ->
             if (index > 0 && delayMs > 0) delay(delayMs)
             try {
-                val status = remote.washerStatus(session, device)
-                latest = status
-                if (status.looksActive) {
+                val snapshot = refreshWasher(remote, session, device)
+                val status = snapshot.ownStatus
+                if (snapshot.othersRunning) {
+                    return WasherStartOutcome.OccupiedByOthers("该设备正在被他人使用", snapshot)
+                }
+                val matches = expected.isBlank() || status.orderKey.isBlank() || status.orderKey == expected
+                if (status.isRunning && matches) {
                     return WasherStartOutcome.Started(
-                        orderKey = response.data?.orderKey?.takeIf { it.isNotBlank() } ?: status.orderKey,
+                        orderKey = expected.ifBlank { status.orderKey },
                         status = status,
                         confirmed = true,
                     )
@@ -215,9 +233,9 @@ object QzxyController {
             throw OnlineException("设备显示被占用，但未获取到订单状态，请稍后刷新")
         }
         return WasherStartOutcome.Started(
-            orderKey = response.data?.orderKey.orEmpty(),
-            status = latest,
-            confirmed = latest?.looksActive == true,
+            orderKey = expected,
+            status = null,
+            confirmed = false,
         )
     }
 
@@ -234,25 +252,24 @@ object QzxyController {
         delayMs: Long = 800,
     ): HairdryerStartOutcome {
         val response = remote.startWasher(session, device, mode.modeId)
-        if (response.occupied && response.data?.isOwner == false) {
+        if (response.data?.isOwner == false) {
             throw OnlineException(response.message ?: "该吹风机正在被他人使用")
         }
         var latest: QzxyDownRateResult? = null
         repeat(attempts) { index ->
             if (index > 0 && delayMs > 0) delay(delayMs)
-            try {
-                val result = remote.queryDownRateResult(session, device.snCode)
-                latest = result
-                if (result?.orderNo != null) {
-                    return HairdryerStartOutcome(
-                        orderNo = result.orderNo,
-                        status = result,
-                        confirmed = true,
-                    )
-                }
+            val result = try {
+                remote.queryDownRateResult(session, device.snCode)
             } catch (e: OnlineException) {
                 if (e.sessionExpired) throw e
                 // "网络通讯慢" / transient read failures: retry briefly, never re-submit the order.
+                return@repeat
+            }
+            latest = result
+            val number = result?.orderNo?.takeIf { it.isNotBlank() }
+            if (result != null && number != null) {
+                verifyDevice(result.deviceSnCode, device.snCode)
+                return HairdryerStartOutcome(orderNo = number, status = result, confirmed = true)
             }
         }
         return HairdryerStartOutcome(
@@ -264,7 +281,7 @@ object QzxyController {
 
     /**
      * Hairdryer does not reliably expose query/rateOrder/using; use downRateResult + consumeResult.
-     * A non-null consumeResult for the order means it has been settled and is no longer active.
+     * Only a matching result with an explicit amount confirms settlement.
      */
     suspend fun refreshHairdryer(
         remote: QzxyRemote,
@@ -279,27 +296,21 @@ object QzxyController {
         } catch (e: OnlineException) {
             if (e.sessionExpired) throw e
         }
-        var using: QzxyUsingOrder? = null
-        if (down?.orderNo == null) {
-            try {
-                using = remote.queryUsing(session, device.snCode)
-            } catch (e: OnlineException) {
-                if (e.sessionExpired) throw e
-            }
-        }
+        // When the fallback fails there is no authoritative idle result.
+        val using = if (down?.orderNo.isNullOrBlank()) remote.queryUsing(session, device.snCode) else null
         val downOrderNo = down?.orderNo?.takeIf { it.isNotBlank() }
         val downDeviceMatches = down == null || down.deviceSnCode.isNullOrBlank() || down.deviceSnCode == device.snCode
         val usingOrderNo = using?.orderNo?.takeIf { it.isNotBlank() }
         val usingDeviceMatches = using == null || using.snCode.isNullOrBlank() || using.snCode == device.snCode
         if (downOrderNo == null && using != null) {
-            if (using.isOwner == false) {
+            if (using.isOwner == false && usingDeviceMatches) {
                 return HairdryerSnapshot(
                     order = null,
                     occupiedByOthers = true,
                     message = "该吹风机正在被他人使用",
                 )
             }
-            if (using.isOwner != true || !usingDeviceMatches) {
+            if (using.isOwner != true || !usingDeviceMatches || usingOrderNo == null) {
                 return HairdryerSnapshot(
                     order = null,
                     ownershipUncertain = true,
@@ -324,7 +335,7 @@ object QzxyController {
             if (e.sessionExpired) throw e
             null
         }
-        if (consume != null) {
+        if (consume != null && consume.confirmedForOrder(orderNo)) {
             return HairdryerSnapshot(order = null, completedConsume = consume)
         }
         val kept = existing?.takeIf {
@@ -372,7 +383,9 @@ object QzxyController {
             if (index > 0 && delayMs > 0) delay(delayMs)
             try {
                 val result = remote.consumeResult(session, device.snCode, orderNo)
-                if (result != null) return StopWaterOutcome(closedConfirmed = true, consume = result)
+                if (result != null && result.confirmedForOrder(orderNo)) {
+                    return StopWaterOutcome(closedConfirmed = true, consume = result)
+                }
             } catch (e: OnlineException) {
                 if (e.sessionExpired) throw e
             }
