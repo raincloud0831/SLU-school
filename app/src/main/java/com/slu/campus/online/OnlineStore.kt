@@ -244,6 +244,73 @@ class OnlineStore(context: Context) {
         editor.apply()
     }
 
+    /** Locally customised exam schedule, isolated by Xiqueer school + account. */
+    fun loadCustomXqeExams(scopeKey: String): List<XqeCustomExam> = runCatching {
+        val cleanScope = scopeKey.trim()
+        if (cleanScope.isBlank()) return emptyList()
+        val root = JSONObject(prefs.getString(KEY_CUSTOM_XQE_EXAMS_SCOPED, "{}") ?: "{}")
+        val array = root.optJSONArray(cleanScope) ?: return emptyList()
+        buildList {
+            for (index in 0 until array.length()) {
+                val row = array.optJSONObject(index) ?: continue
+                val id = row.optString("id").trim().take(80)
+                val course = row.optString("courseName").trim().take(80)
+                if (id.isBlank() || course.isBlank()) continue
+                add(
+                    XqeCustomExam(
+                        id = id,
+                        courseName = course,
+                        timeText = row.optString("timeText").trim().take(120),
+                        location = row.optString("location").trim().take(80),
+                        seatNumber = row.optString("seatNumber").trim().take(30),
+                        examMode = row.optString("examMode").trim().take(30),
+                    ),
+                )
+            }
+        }.distinctBy { it.id }
+    }.getOrDefault(emptyList())
+
+    fun saveCustomXqeExams(scopeKey: String, exams: List<XqeCustomExam>) {
+        val cleanScope = scopeKey.trim()
+        if (cleanScope.isBlank()) return
+        val cleaned = exams.mapNotNull { exam ->
+            val id = exam.id.trim().take(80)
+            val course = exam.courseName.trim().take(80)
+            if (id.isBlank() || course.isBlank()) null else XqeCustomExam(
+                id = id,
+                courseName = course,
+                timeText = exam.timeText.trim().take(120),
+                location = exam.location.trim().take(80),
+                seatNumber = exam.seatNumber.trim().take(30),
+                examMode = exam.examMode.trim().take(30),
+            )
+        }.distinctBy { it.id }
+        val root = runCatching {
+            JSONObject(prefs.getString(KEY_CUSTOM_XQE_EXAMS_SCOPED, "{}") ?: "{}")
+        }.getOrDefault(JSONObject())
+        if (cleaned.isEmpty()) {
+            root.remove(cleanScope)
+        } else {
+            val array = JSONArray()
+            cleaned.forEach { exam ->
+                array.put(
+                    JSONObject()
+                        .put("id", exam.id)
+                        .put("courseName", exam.courseName)
+                        .put("timeText", exam.timeText)
+                        .put("location", exam.location)
+                        .put("seatNumber", exam.seatNumber)
+                        .put("examMode", exam.examMode),
+                )
+            }
+            root.put(cleanScope, array)
+        }
+        val editor = prefs.edit()
+        if (root.length() == 0) editor.remove(KEY_CUSTOM_XQE_EXAMS_SCOPED)
+        else editor.putString(KEY_CUSTOM_XQE_EXAMS_SCOPED, root.toString())
+        editor.apply()
+    }
+
     /** Scoped classroom/building overrides isolated by school + userId + termCode. */
     fun loadScopedCourseCustomRooms(scopeKey: String): Map<String, String> = runCatching {
         val cleanScope = scopeKey.trim()
@@ -848,6 +915,7 @@ class OnlineStore(context: Context) {
         const val KEY_COURSE_CUSTOM_TIMES = "course_custom_times_json"
         const val KEY_COURSE_CUSTOM_ROOMS_SCOPED = "course_custom_rooms_scoped_json"
         const val KEY_COURSE_CUSTOM_TIMES_SCOPED = "course_custom_times_scoped_json"
+        const val KEY_CUSTOM_XQE_EXAMS_SCOPED = "xqe_custom_exams_scoped_json"
         const val KEY_LIBRARY_MONTHLY_GOAL = "library_monthly_goal"
         const val KEY_LIBRARY_GOAL_INCLUDE_UNRETURNED = "library_goal_include_unreturned"
         const val KEY_LIBRARY_SEARCH_HISTORY = "library_search_history_json"

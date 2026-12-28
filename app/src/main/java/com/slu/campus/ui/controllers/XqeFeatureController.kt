@@ -6,6 +6,8 @@ import com.slu.campus.domain.SluBellSchedule
 import com.slu.campus.online.OnlineException
 import com.slu.campus.online.XiqueerJwApi
 import com.slu.campus.online.XqeCourse
+import com.slu.campus.online.XqeCustomExam
+import com.slu.campus.online.XqeEvaluationTask
 import com.slu.campus.online.XqeExamRound
 import com.slu.campus.online.XqeGradeFlag
 import com.slu.campus.online.XqeJwRemote
@@ -29,6 +31,7 @@ import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.launch
 import java.time.LocalDate
+import java.util.UUID
 
 /**
  * Domain controller for 喜鹊儿 timetable: school search, auth + auto-relogin,
@@ -86,6 +89,12 @@ internal class XqeFeatureController(
         val term = termCode?.trim().orEmpty()
         if (session.userId.isBlank() || term.isBlank()) return null
         return SluBellSchedule.scheduleScopeKey(session.schoolCode, session.userId, term)
+    }
+
+    private fun customExamScopeFor(session: XqeSession?): String? {
+        if (session == null) return null
+        if (session.schoolCode.isBlank() || session.userId.isBlank()) return null
+        return "${session.schoolCode.trim()}:${session.userId.trim()}"
     }
 
     private fun loadScopedOverrides(session: XqeSession?, termCode: String?): Pair<Map<String, String>, Map<String, CourseTimeOverride>> {
@@ -264,6 +273,10 @@ internal class XqeFeatureController(
                             timetableFromCache = false,
                             courseCustomRooms = scopedRooms,
                             courseCustomTimes = scopedTimes,
+                            academic = XqeAcademicUiState(
+                                customExams = customExamScopeFor(session)
+                                    ?.let(host.store::loadCustomXqeExams).orEmpty(),
+                            ),
                         ),
                     )
                 }
@@ -1261,6 +1274,308 @@ internal class XqeFeatureController(
             } finally {
                 if (authGeneration == gen) updateAcademic { it.copy(loading = it.loading - "exams") }
             }
+        }
+    }
+
+    fun saveCustomExam(
+        existingId: String?,
+        courseNameInput: String,
+        timeTextInput: String,
+        locationInput: String,
+        seatNumberInput: String,
+        examModeInput: String,
+    ): Boolean {
+        val session = host.state.xqe.session ?: return false
+        val scope = customExamScopeFor(session) ?: return false
+        val courseName = courseNameInput.trim()
+        if (courseName.isBlank()) {
+            host.emitMessage("请填写考试课程名称")
+            return false
+        }
+        val current = host.state.xqe.academic.customExams
+        val cleanExisting = existingId?.trim()?.takeIf { id -> current.any { it.id == id } }
+        val item = XqeCustomExam(
+            id = cleanExisting ?: "custom-${UUID.randomUUID()}",
+            courseName = courseName.take(80),
+            timeText = timeTextInput.trim().take(120),
+            location = locationInput.trim().take(80),
+            seatNumber = seatNumberInput.trim().take(30),
+            examMode = examModeInput.trim().take(30),
+        )
+        val updated = if (cleanExisting == null) {
+            current + item
+        } else {
+            current.map { if (it.id == cleanExisting) item else it }
+        }
+        host.store.saveCustomXqeExams(scope, updated)
+        updateAcademic { it.copy(customExams = updated) }
+        host.emitMessage(if (cleanExisting == null) "已添加自定义考试" else "已更新自定义考试")
+        return true
+    }
+
+    fun deleteCustomExam(id: String) {
+        val session = host.state.xqe.session ?: return
+        val scope = customExamScopeFor(session) ?: return
+        val updated = host.state.xqe.academic.customExams.filterNot { it.id == id }
+        host.store.saveCustomXqeExams(scope, updated)
+        updateAcademic { it.copy(customExams = updated) }
+        host.emitMessage("已删除自定义考试")
+    }
+
+    fun loadEvaluations(force: Boolean = false) {
+        val xqe = host.state.xqe
+        val session = xqe.session ?: return
+        val evaluation = xqe.academic.evaluation
+        if (evaluation.loading) return
+        if (evaluation.tasksLoaded && !force) return
+        val gen = authGeneration
+        updateAcademic { it.copy(evaluation = it.evaluation.copy(loading = true, error = null)) }
+        launchTracked {
+            try {
+                val result = withRelogin(gen) { activeSession ->
+                    xqeRemote.studentEvaluationTasks(activeSession)
+                }
+                if (!isSameAuth(gen, session)) return@launchTracked
+                updateAcademic {
+                    it.copy(
+                        evaluation = it.evaluation.copy(
+                            tasksLoaded = true,
+                            loading = false,
+                            error = null,
+                            termTitle = result.termTitle,
+                            timeRange = result.timeRange,
+                            tasks = result.tasks,
+                        ),
+                    )
+                }
+            } catch (e: Throwable) {
+                if (e is CancellationException) throw e
+                if (!isSameAuth(gen, session)) return@launchTracked
+                if (host.isSessionExpired(e)) {
+                    expireSession()
+                    host.emitMessage("喜鹊儿登录已过期，请重新绑定")
+                } else {
+                    updateAcademic {
+                        it.copy(
+                            evaluation = it.evaluation.copy(
+                                loading = false,
+                                error = e.userMessage("学生评教任务加载失败"),
+                            ),
+                        )
+                    }
+                }
+            }
+        }
+    }
+
+    fun openEvaluation(task: XqeEvaluationTask) {
+        val session = host.state.xqe.session ?: return
+        if (host.state.xqe.academic.evaluation.submitting) return
+        val gen = authGeneration
+        updateAcademic {
+            it.copy(
+                evaluation = it.evaluation.copy(
+                    selectedTask = task,
+                    form = null,
+                    formLoading = true,
+                    formError = null,
+                    answers = emptyMap(),
+                    submitting = false,
+                    submitError = null,
+                    submitSuccess = false,
+                ),
+            )
+        }
+        launchTracked {
+            try {
+                val form = withRelogin(gen) { activeSession ->
+                    xqeRemote.studentEvaluationForm(activeSession, task)
+                }
+                if (!isSameAuth(gen, session)) return@launchTracked
+                if (host.state.xqe.academic.evaluation.selectedTask?.key != task.key) return@launchTracked
+                val initialAnswers = form.questions.mapNotNull { question ->
+                    question.savedValue.takeIf { saved ->
+                        saved.isNotBlank() && question.options.any { it.code == saved }
+                    }?.let { question.id to it }
+                }.toMap()
+                updateAcademic {
+                    it.copy(
+                        evaluation = it.evaluation.copy(
+                            formLoading = false,
+                            formError = null,
+                            form = form,
+                            answers = initialAnswers,
+                        ),
+                    )
+                }
+            } catch (e: Throwable) {
+                if (e is CancellationException) throw e
+                if (!isSameAuth(gen, session)) return@launchTracked
+                if (host.state.xqe.academic.evaluation.selectedTask?.key != task.key) return@launchTracked
+                if (host.isSessionExpired(e)) {
+                    expireSession()
+                    host.emitMessage("喜鹊儿登录已过期，请重新绑定")
+                } else {
+                    updateAcademic {
+                        it.copy(
+                            evaluation = it.evaluation.copy(
+                                formLoading = false,
+                                formError = e.userMessage("评教问卷加载失败"),
+                            ),
+                        )
+                    }
+                }
+            }
+        }
+    }
+
+    fun selectEvaluationAnswer(questionId: String, optionCode: String) {
+        val evaluation = host.state.xqe.academic.evaluation
+        val task = evaluation.selectedTask ?: return
+        val form = evaluation.form ?: return
+        if (task.completed || evaluation.submitting) return
+        val question = form.questions.firstOrNull { it.id == questionId } ?: return
+        if (!question.supportedSingleChoice || question.options.none { it.code == optionCode }) return
+        updateAcademic {
+            it.copy(
+                evaluation = it.evaluation.copy(
+                    answers = it.evaluation.answers + (questionId to optionCode),
+                    submitError = null,
+                ),
+            )
+        }
+    }
+
+    /**
+     * Local-only shortcut: fills supported questions in the in-memory form with the "好" option.
+     * It deliberately does not schedule or invoke submitStudentEvaluation; the user reviews,
+     * edits any answer, and triggers the real submission only from the confirmation dialog.
+     */
+    fun fillEvaluationAllGood() {
+        val evaluation = host.state.xqe.academic.evaluation
+        val task = evaluation.selectedTask ?: return
+        val form = evaluation.form ?: return
+        if (task.completed || evaluation.submitting) return
+        val updated = evaluation.answers.toMutableMap()
+        form.questions.forEach { question ->
+            if (!question.supportedSingleChoice) {
+                return@forEach
+            }
+            val best = question.options.firstOrNull { it.label.trim() == "好" }
+                ?: question.options.firstOrNull()
+            if (best != null) {
+                updated[question.id] = best.code
+            }
+        }
+        updateAcademic {
+            it.copy(
+                evaluation = it.evaluation.copy(
+                    answers = updated,
+                    submitError = null,
+                ),
+            )
+        }
+    }
+
+    fun submitEvaluation() {
+        val session = host.state.xqe.session ?: return
+        val evaluation = host.state.xqe.academic.evaluation
+        val task = evaluation.selectedTask ?: return
+        val form = evaluation.form ?: return
+        if (task.completed || evaluation.submitting) return
+        val questions = form.questions
+        if (questions.isEmpty()) {
+            host.emitMessage("评教问卷没有可提交的题目")
+            return
+        }
+        val unsupported = questions.count { !it.supportedSingleChoice }
+        if (unsupported > 0) {
+            host.emitMessage("该问卷含有 $unsupported 道暂不支持的题型，请使用官方 App 完成")
+            return
+        }
+        val requiredMissing = questions.filter { it.required && it.id !in evaluation.answers }
+        if (requiredMissing.isNotEmpty()) {
+            host.emitMessage("还有 ${requiredMissing.size} 道必答题未完成")
+            return
+        }
+        val submittedAnswers = questions.mapNotNull { question ->
+            evaluation.answers[question.id]?.takeIf { code -> question.options.any { it.code == code } }
+                ?.let { question.id to it }
+        }.toMap()
+        val gen = authGeneration
+        updateAcademic {
+            it.copy(
+                evaluation = it.evaluation.copy(
+                    submitting = true,
+                    submitError = null,
+                    submitSuccess = false,
+                ),
+            )
+        }
+        launchTracked {
+            try {
+                val result = withRelogin(gen) { activeSession ->
+                    xqeRemote.submitStudentEvaluation(activeSession, task, submittedAnswers)
+                }
+                if (!isSameAuth(gen, session)) return@launchTracked
+                if (host.state.xqe.academic.evaluation.selectedTask?.key != task.key) return@launchTracked
+                if (!result.success) {
+                    updateAcademic {
+                        it.copy(
+                            evaluation = it.evaluation.copy(
+                                submitting = false,
+                                submitError = result.message.ifBlank { "提交失败，请稍后重试" },
+                            ),
+                        )
+                    }
+                    return@launchTracked
+                }
+                updateAcademic {
+                    it.copy(
+                        evaluation = it.evaluation.copy(
+                            submitting = false,
+                            submitError = null,
+                            submitSuccess = true,
+                        ),
+                    )
+                }
+                loadEvaluations(force = true)
+            } catch (e: Throwable) {
+                if (e is CancellationException) throw e
+                if (!isSameAuth(gen, session)) return@launchTracked
+                if (host.state.xqe.academic.evaluation.selectedTask?.key != task.key) return@launchTracked
+                if (host.isSessionExpired(e)) {
+                    expireSession()
+                    host.emitMessage("喜鹊儿登录已过期，请重新绑定")
+                } else {
+                    updateAcademic {
+                        it.copy(
+                            evaluation = it.evaluation.copy(
+                                submitting = false,
+                                submitError = e.userMessage("提交评教失败，请稍后重试"),
+                            ),
+                        )
+                    }
+                }
+            }
+        }
+    }
+
+    fun closeEvaluation() {
+        if (host.state.xqe.academic.evaluation.submitting) return
+        updateAcademic {
+            it.copy(
+                evaluation = it.evaluation.copy(
+                    selectedTask = null,
+                    formLoading = false,
+                    formError = null,
+                    form = null,
+                    answers = emptyMap(),
+                    submitting = false,
+                    submitError = null,
+                    submitSuccess = false,
+                ),
+            )
         }
     }
 

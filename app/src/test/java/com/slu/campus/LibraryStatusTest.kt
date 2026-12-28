@@ -349,4 +349,105 @@ class LibraryStatusTest {
         assertEquals(0, progress.activeUnreturnedCount)
         assertEquals(0, progress.borrowedCount)
     }
+
+    @Test
+    fun `monthly goal groups returned history by borrow month not by return month`() {
+        val month = YearMonth.of(2026, 12)
+        val history = buildList {
+            repeat(12) { index ->
+                add(
+                    LibraryHistoryItem(
+                        title = "12月借阅图书$index",
+                        callNumber = "D12-$index",
+                        borrowDate = "2026-12-${(index + 1).toString().padStart(2, '0')} 09:00:00",
+                        returnDate = "2026-12-${(index + 15).toString().padStart(2, '0')} 10:00:00",
+                    ),
+                )
+            }
+            // Real phone data: these three were borrowed on Nov 3 but returned on Dec 7.
+            listOf(
+                "基督山伯爵" to "1343519",
+                "数据结构" to "1628543",
+                "Python常用算法手册" to "1493990",
+            ).forEach { (title, call) ->
+                add(
+                    LibraryHistoryItem(
+                        title = title,
+                        callNumber = call,
+                        borrowDate = "2026-11-03 11:20:00",
+                        returnDate = "2026-12-07 09:56:00",
+                    ),
+                )
+            }
+        }
+
+        val progress = calculateMonthlyBorrowProgress(
+            loans = emptyList(),
+            history = history,
+            goal = 12,
+            targetMonth = month,
+            includesHistory = true,
+            includeAllUnreturned = true,
+        )
+
+        assertEquals(12, progress.borrowedCount)
+        assertEquals(12, progress.returnedThisMonthCount)
+        assertEquals(0, progress.remainingCount)
+        assertTrue(progress.completed)
+        // November's three returns are not silently added to December's target.
+        val november = calculateMonthlyBorrowProgress(
+            loans = emptyList(),
+            history = history,
+            goal = 12,
+            targetMonth = YearMonth.of(2026, 11),
+            includesHistory = true,
+            includeAllUnreturned = false,
+        )
+        assertEquals(3, november.borrowedCount)
+    }
+
+    @Test
+    fun `cross-month renewal still active is excluded from month-only goal`() {
+        val month = YearMonth.of(2026, 12)
+        val active = LibraryLoan(
+            key = "renew-cross-month",
+            title = "跨月续借未还书",
+            callNumber = "TP1 3",
+            borrowDate = "2026-12-12 09:30:00",
+            dueDate = "2027-01-12",
+            renewCount = 1,
+        )
+        val history = listOf(
+            LibraryHistoryItem(
+                title = "跨月续借未还书",
+                callNumber = "TP1 3",
+                borrowDate = "2026-11-12 08:00:00",
+                returnDate = "2026-12-12 09:30:00",
+            ),
+        )
+        val normalized = normalizeLibraryHistory(history, listOf(active))
+        assertTrue(normalized.single().currentlyBorrowed)
+        assertEquals("", normalized.single().returnDate)
+        assertEquals("2026-12-12 09:30:00", normalized.single().renewDate)
+
+        val off = calculateMonthlyBorrowProgress(
+            loans = listOf(active),
+            history = history,
+            targetMonth = month,
+            includesHistory = true,
+            includeAllUnreturned = false,
+        )
+        val on = calculateMonthlyBorrowProgress(
+            loans = listOf(active),
+            history = history,
+            targetMonth = month,
+            includesHistory = true,
+            includeAllUnreturned = true,
+        )
+        assertEquals(0, off.borrowedCount)
+        assertEquals(0, off.returnedThisMonthCount)
+        assertEquals(1, off.activeUnreturnedCount)
+        assertEquals(1, on.borrowedCount)
+        assertEquals(1, on.countedUnreturnedCount)
+    }
 }

@@ -346,6 +346,12 @@ class CampusViewModel @JvmOverloads constructor(
                 timetableFromCache = cachedXqe != null && (cachedWeek != null || cachedTerms.isNotEmpty()),
                 courseCustomRooms = customCourseRooms,
                 courseCustomTimes = customCourseTimes,
+                academic = com.slu.campus.ui.XqeAcademicUiState(
+                    customExams = persisted.xqeSession?.let { session ->
+                        if (session.schoolCode.isBlank() || session.userId.isBlank()) emptyList()
+                        else store.loadCustomXqeExams("${session.schoolCode.trim()}:${session.userId.trim()}")
+                    }.orEmpty(),
+                ),
             ),
             ykt = YktUiState(
                 session = persisted.yktSession,
@@ -1221,6 +1227,29 @@ class CampusViewModel @JvmOverloads constructor(
         force: Boolean = false,
     ) = xqeController.loadGrades(termCode, flag, force)
     fun loadXqeExams(force: Boolean = false) = xqeController.loadExams(force)
+    fun saveXqeCustomExam(
+        existingId: String?,
+        courseName: String,
+        timeText: String,
+        location: String,
+        seatNumber: String,
+        examMode: String,
+    ): Boolean = xqeController.saveCustomExam(
+        existingId = existingId,
+        courseNameInput = courseName,
+        timeTextInput = timeText,
+        locationInput = location,
+        seatNumberInput = seatNumber,
+        examModeInput = examMode,
+    )
+    fun deleteXqeCustomExam(id: String) = xqeController.deleteCustomExam(id)
+    fun loadXqeEvaluations(force: Boolean = false) = xqeController.loadEvaluations(force)
+    fun openXqeEvaluation(task: com.slu.campus.online.XqeEvaluationTask) = xqeController.openEvaluation(task)
+    fun selectXqeEvaluationAnswer(questionId: String, optionCode: String) =
+        xqeController.selectEvaluationAnswer(questionId, optionCode)
+    fun fillXqeEvaluationAllGood() = xqeController.fillEvaluationAllGood()
+    fun submitXqeEvaluation() = xqeController.submitEvaluation()
+    fun closeXqeEvaluation() = xqeController.closeEvaluation()
     fun selectXqeExamRound(round: XqeExamRound) = xqeController.selectExamRound(round)
     fun loadXqeSchoolCalendar(force: Boolean = false) = xqeController.loadSchoolCalendar(force)
     fun loadXqeFreeClassrooms(

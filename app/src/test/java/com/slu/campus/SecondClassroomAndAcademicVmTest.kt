@@ -46,6 +46,13 @@ import com.slu.campus.online.XqeCourse
 import com.slu.campus.online.XqeCourseSearchItem
 import com.slu.campus.online.XqeExamItem
 import com.slu.campus.online.XqeExamRound
+import com.slu.campus.online.XqeEvaluationForm
+import com.slu.campus.online.XqeEvaluationOption
+import com.slu.campus.online.XqeEvaluationQuestion
+import com.slu.campus.online.XqeEvaluationSection
+import com.slu.campus.online.XqeEvaluationSubmitResult
+import com.slu.campus.online.XqeEvaluationTask
+import com.slu.campus.online.XqeEvaluationTaskList
 import com.slu.campus.online.XqeFreeClassroom
 import com.slu.campus.online.XqeGradeFlag
 import com.slu.campus.online.XqeGradeSummary
@@ -265,6 +272,137 @@ class SecondClassroomAndAcademicVmTest {
         vm.loadXqeFreeClassrooms()
         assertEquals(1, vm.uiState.value.xqe.academic.freeClassrooms.size)
         assertNotNull(vm.uiState.value.xqe.academic.freeClassrooms.first().room)
+    }
+
+    @Test
+    fun `custom exams persist per account and support add edit delete without touching official exams`() {
+        val vm = newVm()
+        vm.selectXqeSchool(XqeSchool("109591", "安徽三联学院", "ahslxy"))
+        vm.submitXqeLogin("20240001", "pwd")
+
+        assertFalse(vm.saveXqeCustomExam(null, "   ", "2026-12-30", "", "", ""))
+        assertTrue(vm.uiState.value.xqe.academic.customExams.isEmpty())
+
+        assertTrue(
+            vm.saveXqeCustomExam(
+                existingId = null,
+                courseName = "数据结构期末考试",
+                timeText = "2026-12-30 09:00-11:00",
+                location = "A204",
+                seatNumber = "12",
+                examMode = "闭卷",
+            ),
+        )
+        val added = vm.uiState.value.xqe.academic.customExams.single()
+        assertEquals("数据结构期末考试", added.courseName)
+        assertEquals("2026-12-30 09:00-11:00", added.timeText)
+        assertEquals("A204", added.location)
+        assertEquals("12", added.seatNumber)
+        assertEquals("闭卷", added.examMode)
+
+        // A fresh ViewModel for the same bound Xiqueer account restores local custom exams.
+        val reloaded = newVm()
+        assertEquals(listOf(added), reloaded.uiState.value.xqe.academic.customExams)
+        assertTrue(
+            reloaded.saveXqeCustomExam(
+                existingId = added.id,
+                courseName = "数据结构期末考试（改）",
+                timeText = "2026-12-30 14:00-16:00",
+                location = "B305",
+                seatNumber = "8",
+                examMode = "机考",
+            ),
+        )
+        val edited = reloaded.uiState.value.xqe.academic.customExams.single()
+        assertEquals(added.id, edited.id)
+        assertEquals("数据结构期末考试（改）", edited.courseName)
+        assertEquals("B305", edited.location)
+
+        reloaded.deleteXqeCustomExam(added.id)
+        assertTrue(reloaded.uiState.value.xqe.academic.customExams.isEmpty())
+        assertTrue(newVm().uiState.value.xqe.academic.customExams.isEmpty())
+    }
+
+    @Test
+    fun `one-click evaluation only prefills local answers and manual confirmation submits user-edited values`() {
+        var submitCalls = 0
+        var submittedAnswers: Map<String, String> = emptyMap()
+        val options = listOf(
+            XqeEvaluationOption("01", "好"),
+            XqeEvaluationOption("02", "较好"),
+            XqeEvaluationOption("03", "一般"),
+            XqeEvaluationOption("04", "差"),
+        )
+        val form = XqeEvaluationForm(
+            sections = listOf(
+                XqeEvaluationSection(
+                    id = "01",
+                    title = "教学态度",
+                    questions = listOf(
+                        XqeEvaluationQuestion("q1", "第一题", "单选题", true, options),
+                        XqeEvaluationQuestion("q2", "第二题", "单选题", true, options),
+                        XqeEvaluationQuestion("q3", "第三题", "单选题", true, options),
+                    ),
+                ),
+            ),
+            submitWarning = "提交后将不可修改，确认提交吗？",
+        )
+        val pending = XqeEvaluationTask(
+            key = "pending",
+            courseCode = "330003",
+            courseName = "大学生心理健康教育-1",
+            teacherName = "陈思",
+            credits = "0.2",
+            typeName = "讲解",
+            actionLabel = "评价",
+            completed = false,
+            hideKey = mapOf("kcdm" to "330003", "jsdm" to "0004530"),
+        )
+        val done = pending.copy(key = "done", completed = true, actionLabel = "查看")
+        val evaluationRemote = object : XqeRemote by fakeXqe {
+            override suspend fun studentEvaluationTasks(session: XqeSession): XqeEvaluationTaskList =
+                XqeEvaluationTaskList("2026-2027第一学期学生评教", "2026-12-28 00:00-2027-01-04 23:59", listOf(pending, done))
+
+            override suspend fun studentEvaluationForm(session: XqeSession, task: XqeEvaluationTask): XqeEvaluationForm = form
+
+            override suspend fun submitStudentEvaluation(
+                session: XqeSession,
+                task: XqeEvaluationTask,
+                answers: Map<String, String>,
+            ): XqeEvaluationSubmitResult {
+                submitCalls++
+                submittedAnswers = answers
+                return XqeEvaluationSubmitResult(true)
+            }
+        }
+        val vm = newVm(xqeRemote = evaluationRemote)
+        vm.selectXqeSchool(XqeSchool("109591", "安徽三联学院", "ahslxy"))
+        vm.submitXqeLogin("20240001", "pwd")
+        vm.loadXqeEvaluations()
+        assertEquals(2, vm.uiState.value.xqe.academic.evaluation.tasks.size)
+
+        vm.openXqeEvaluation(pending)
+        assertTrue(vm.uiState.value.xqe.academic.evaluation.answers.isEmpty())
+        vm.fillXqeEvaluationAllGood()
+        val prefilled = vm.uiState.value.xqe.academic.evaluation.answers
+        assertEquals(mapOf("q1" to "01", "q2" to "01", "q3" to "01"), prefilled)
+        // The shortcut must not call the write endpoint or switch into submitting/success state.
+        assertEquals(0, submitCalls)
+        assertFalse(vm.uiState.value.xqe.academic.evaluation.submitting)
+        assertFalse(vm.uiState.value.xqe.academic.evaluation.submitSuccess)
+
+        vm.selectXqeEvaluationAnswer("q2", "03")
+        vm.submitXqeEvaluation()
+        assertEquals(1, submitCalls)
+        assertEquals(mapOf("q1" to "01", "q2" to "03", "q3" to "01"), submittedAnswers)
+        assertTrue(vm.uiState.value.xqe.academic.evaluation.submitSuccess)
+
+        vm.closeXqeEvaluation()
+        vm.openXqeEvaluation(done)
+        vm.fillXqeEvaluationAllGood()
+        assertTrue(vm.uiState.value.xqe.academic.evaluation.answers.isEmpty())
+        vm.submitXqeEvaluation()
+        assertEquals(1, submitCalls)
     }
 
     @Test

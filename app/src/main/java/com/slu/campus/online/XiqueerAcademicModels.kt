@@ -180,6 +180,16 @@ data class XqeExamItem(
     val examMode: String = "",
 )
 
+/** Locally maintained exam entry; never submitted to the school system. */
+data class XqeCustomExam(
+    val id: String,
+    val courseName: String,
+    val timeText: String = "",
+    val location: String = "",
+    val seatNumber: String = "",
+    val examMode: String = "",
+)
+
 fun parseXqeExamRounds(json: JSONObject): List<XqeExamRound> {
     val termsArray = json.optJSONArray("xnxq")
         ?: json.optJSONObject("data")?.optJSONArray("xnxq")

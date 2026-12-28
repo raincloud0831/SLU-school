@@ -442,9 +442,9 @@ private fun LibraryMonthlyGoalCard(
                     text = when {
                         waitingFirstHistory -> "正在汇总本月借阅历史…"
                         includeUnreturned ->
-                            "当前口径：本月已归还 ${progress.returnedThisMonthCount} 本 + 当前未还 ${progress.countedUnreturnedCount} 本 = ${progress.borrowedCount} 本（按图书去重，续借只计 1 次）"
+                            "当前口径：本月借阅且已归还 ${progress.returnedThisMonthCount} 本 + 当前未还 ${progress.countedUnreturnedCount} 本 = ${progress.borrowedCount} 本（按借阅月份归属、按图书去重，续借只计 1 次）"
                         else ->
-                            "当前口径：仅统计本月已归还 ${progress.returnedThisMonthCount} 本，当前未还 ${progress.activeUnreturnedCount} 本不计入（续借只计 1 次）"
+                            "当前口径：仅统计本月借阅且已归还 ${progress.returnedThisMonthCount} 本，上个月借阅本月归还的书不重复计入，当前未还 ${progress.activeUnreturnedCount} 本不计入（按图书去重，续借只计 1 次）"
                     },
                     style = MaterialTheme.typography.labelSmall,
                     color = colors.onSurfaceVariant,

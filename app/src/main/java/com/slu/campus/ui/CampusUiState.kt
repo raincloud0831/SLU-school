@@ -71,6 +71,9 @@ import com.slu.campus.online.WasherStatus
 import com.slu.campus.online.XqeBuildingFreeRoomsResult
 import com.slu.campus.online.XqeClassroomBuilding
 import com.slu.campus.online.XqeCourseSearchItem
+import com.slu.campus.online.XqeCustomExam
+import com.slu.campus.online.XqeEvaluationForm
+import com.slu.campus.online.XqeEvaluationTask
 import com.slu.campus.online.XqeExamItem
 import com.slu.campus.online.XqeTeacherRef
 import com.slu.campus.online.XqeExamRound
@@ -390,6 +393,24 @@ data class XqeUiState(
     }
 }
 
+data class XqeEvaluationUiState(
+    val tasksLoaded: Boolean = false,
+    val loading: Boolean = false,
+    val error: String? = null,
+    val termTitle: String = "",
+    val timeRange: String = "",
+    val tasks: List<XqeEvaluationTask> = emptyList(),
+    val selectedTask: XqeEvaluationTask? = null,
+    val formLoading: Boolean = false,
+    val formError: String? = null,
+    val form: XqeEvaluationForm? = null,
+    /** Local single-choice answers keyed by question field_ywid. Never uploaded until user confirms. */
+    val answers: Map<String, String> = emptyMap(),
+    val submitting: Boolean = false,
+    val submitError: String? = null,
+    val submitSuccess: Boolean = false,
+)
+
 data class XqeAcademicUiState(
     val loading: Set<String> = emptySet(),
     // Training plan (pyfa/list - verified non-empty)
@@ -418,6 +439,9 @@ data class XqeAcademicUiState(
     val examsError: String? = null,
     val examsFromCache: Boolean = false,
     val examsUpdatedAtMs: Long? = null,
+    /** Locally added exam entries shown independently of the official exam rounds. */
+    val customExams: List<XqeCustomExam> = emptyList(),
+    val evaluation: XqeEvaluationUiState = XqeEvaluationUiState(),
     // School calendar & bell schedule (xlcx + zxsj)
     val calendar: XqeSchoolCalendar? = null,
     val calendarLoaded: Boolean = false,

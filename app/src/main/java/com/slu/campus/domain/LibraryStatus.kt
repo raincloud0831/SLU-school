@@ -22,7 +22,7 @@ data class MonthlyBorrowProgress(
     val includeAllUnreturned: Boolean = true,
     /** Currently unreturned copies that are actually included in [borrowedCount]. */
     val countedUnreturnedCount: Int = 0,
-    /** Copies returned in [month] and not overlapping an active copy. */
+    /** Copies borrowed in [month] that are already returned, excluding active copies. */
     val returnedThisMonthCount: Int = 0,
 ) {
     val completed: Boolean get() = remainingCount <= 0
@@ -64,10 +64,14 @@ private fun sameLibraryTimestamp(a: String, b: String): Boolean {
  * splits renewals into multiple history rows or shifts Borrowing.aspx's borrow date to the renewal
  * timestamp.
  *
+ * Returned history is grouped by the **original borrow month** (the same month used by the
+ * history month filters), never by its return timestamp. A November borrow returned on December
+ * 7 therefore remains in November and must not inflate the December target.
+ *
  * Two configurable modes, literally matching the UI switch "统计含当前已借未还":
- * - [includeAllUnreturned] = `true` (default): copies returned in
- *   [targetMonth] **plus every currently unreturned copy** (regardless of borrow month).
- * - [includeAllUnreturned] = `false`: only copies returned in [targetMonth];
+ * - [includeAllUnreturned] = `true` (default): copies borrowed in [targetMonth] and already
+ *   returned **plus every currently unreturned copy** (regardless of borrow month).
+ * - [includeAllUnreturned] = `false`: only copies borrowed in [targetMonth] and already returned;
  *   currently unreturned copies are excluded entirely. Turning the switch on therefore always
  *   adds exactly the current unreturned book count (deduplicated once per copy).
  */
@@ -90,8 +94,10 @@ fun calculateMonthlyBorrowProgress(
         if (item.currentlyBorrowed) {
             allActiveCopies.add(identity)
         } else {
-            // Renewal chains have already been collapsed. A renewal alone is not a return.
-            val date = parseLibraryDate(item.returnDate) ?: return@forEach
+            // Renewal chains have already been collapsed and preserve the earliest borrow date.
+            // Group by borrow month so history month chips and the monthly goal use one rule;
+            // a return in December for a November borrow must stay in November.
+            val date = parseLibraryDate(item.borrowDate) ?: return@forEach
             if (YearMonth.from(date) == targetMonth) returnedTargetMonth.add(identity)
         }
     }

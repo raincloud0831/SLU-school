@@ -42,6 +42,22 @@ interface XqeRemote {
         roundCode: String,
     ): List<XqeExamItem> = emptyList()
 
+    /** Student teaching evaluation task list (`action=xspj&step=getdefaulttemplate`). */
+    suspend fun studentEvaluationTasks(session: XqeSession): XqeEvaluationTaskList = XqeEvaluationTaskList()
+
+    /** Loads the questionnaire after the same getQjxz precheck used by the official client. */
+    suspend fun studentEvaluationForm(
+        session: XqeSession,
+        task: XqeEvaluationTask,
+    ): XqeEvaluationForm = XqeEvaluationForm(emptyList())
+
+    /** Explicit user-confirmed submission only; never called by auto-fill helpers. */
+    suspend fun submitStudentEvaluation(
+        session: XqeSession,
+        task: XqeEvaluationTask,
+        answers: Map<String, String>,
+    ): XqeEvaluationSubmitResult = XqeEvaluationSubmitResult(false, "当前客户端不支持提交评教")
+
     /** Teaching building directory for live free-room inquiry (`action=oriKxjs&step=jxl&flag=1`). */
     suspend fun freeRoomBuildings(session: XqeSession): List<XqeClassroomBuilding> = emptyList()
 
@@ -145,6 +161,25 @@ class XiqueerApi(
                     }
                 }
             }
+            throw onlineError(message, errcode.toIntOrNull())
+        }
+        return json
+    }
+
+    /** Official gateway form-POST variant used by write endpoints such as student evaluation. */
+    private suspend fun postAuthedJson(
+        raw: String,
+        session: XqeSession,
+        appVersion: String = APP_VERSION,
+    ): JSONObject {
+        val body = postSigned(raw, session.token, appVersion).trim()
+        if (body.isEmpty()) throw OnlineException("喜鹊儿服务返回空内容，请稍后重试")
+        val json = runCatching { JSONObject(body) }.getOrElse {
+            throw OnlineException("喜鹊儿服务返回了无法识别的数据")
+        }
+        val errcode = json.stringOrNull("errcode")
+        if (errcode != null && errcode != "0") {
+            val message = json.stringOrNull("message") ?: json.stringOrNull("msg") ?: "喜鹊儿服务返回错误（$errcode）"
             throw onlineError(message, errcode.toIntOrNull())
         }
         return json
@@ -405,6 +440,78 @@ class XiqueerApi(
             ),
         )
         return parseXqeExams(getSigned(raw, session))
+    }
+
+    override suspend fun studentEvaluationTasks(session: XqeSession): XqeEvaluationTaskList {
+        val raw = authedRaw(
+            session,
+            listOf(
+                "lcid" to "xspj",
+                "xxdm" to session.schoolCode,
+                "yhzh" to session.account,
+                "action" to "xspj",
+                "usertype" to session.userType,
+                "step" to "getdefaulttemplate",
+                "userId" to session.userId,
+                "systemsource" to "jw",
+            ),
+        )
+        return parseXqeEvaluationTasks(postAuthedJson(raw, session))
+    }
+
+    override suspend fun studentEvaluationForm(
+        session: XqeSession,
+        task: XqeEvaluationTask,
+    ): XqeEvaluationForm {
+        val hide = encodeXqeEvaluationHideKey(task.hideKey)
+        val base = listOf(
+            "hidekey" to hide,
+            "usertype" to session.userType,
+            "action" to "xspj",
+            "userId" to session.userId,
+            "systemsource" to "jw",
+        )
+        val precheckRaw = authedRaw(
+            session,
+            base + listOf(
+                "step" to "getQjxz",
+                "dataset" to "%7B%7D",
+            ),
+        )
+        val precheck = postAuthedJson(precheckRaw, session)
+        if (precheck.optString("flag") != "1") {
+            val message = precheck.stringOrNull("msg").orEmpty().ifBlank { "当前无法进入该教师的评教问卷" }
+            throw OnlineException(message)
+        }
+        val raw = authedRaw(
+            session,
+            base + listOf(
+                "step" to "getXq",
+                "dataset" to "",
+            ),
+        )
+        return parseXqeEvaluationForm(postAuthedJson(raw, session))
+    }
+
+    override suspend fun submitStudentEvaluation(
+        session: XqeSession,
+        task: XqeEvaluationTask,
+        answers: Map<String, String>,
+    ): XqeEvaluationSubmitResult {
+        val hideValues = task.hideKey
+        val raw = authedRaw(
+            session,
+            listOf(
+                "hidekey" to encodeXqeEvaluationHideKey(hideValues),
+                "usertype" to session.userType,
+                "action" to "xspj",
+                "step" to "submitgetTj",
+                "userId" to session.userId,
+                "dataset" to encodeXqeEvaluationForm(answers),
+                "systemsource" to "jw",
+            ),
+        )
+        return parseXqeEvaluationSubmitResult(postAuthedJson(raw, session))
     }
 
     override suspend fun freeRoomBuildings(session: XqeSession): List<XqeClassroomBuilding> {
