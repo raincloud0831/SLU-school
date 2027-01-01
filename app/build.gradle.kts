@@ -13,8 +13,8 @@ android {
         applicationId = "com.slu.campus"
         minSdk = 26
         targetSdk = 36
-        versionCode = 36
-        versionName = "1.3.3"
+        versionCode = 37
+        versionName = "1.4.0"
         vectorDrawables {
             useSupportLibrary = true
         }

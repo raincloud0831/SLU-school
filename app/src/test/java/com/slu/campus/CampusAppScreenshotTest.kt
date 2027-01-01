@@ -1,10 +1,28 @@
 package com.slu.campus
 
 import android.app.Application
+import android.content.Intent
+import android.os.PowerManager
 import android.graphics.Bitmap
 import android.graphics.Color as AndroidColor
+import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.assertIsEnabled
+import androidx.compose.ui.test.assertIsNotEnabled
+import androidx.compose.ui.test.assertIsSelected
+import androidx.compose.ui.test.assertTouchHeightIsEqualTo
+import androidx.compose.ui.test.assertTouchWidthIsEqualTo
+import androidx.compose.ui.test.assertWidthIsAtLeast
+import androidx.compose.ui.test.hasAnyAncestor
+import androidx.compose.ui.test.hasTestTag
+import androidx.compose.ui.test.hasScrollToIndexAction
 import androidx.compose.ui.test.hasText
+import androidx.compose.ui.test.isDialog
+import androidx.compose.ui.test.onNodeWithContentDescription
+import androidx.compose.ui.test.performScrollTo
+import androidx.compose.ui.test.performSemanticsAction
+import androidx.compose.ui.test.performImeAction
+import androidx.compose.ui.test.performTextReplacement
 import androidx.compose.ui.test.performScrollToNode
 import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.test.swipeUp
@@ -15,9 +33,14 @@ import androidx.compose.ui.graphics.asAndroidBitmap
 import androidx.compose.ui.test.captureToImage
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onRoot
+import androidx.compose.ui.text.TextLayoutResult
+import androidx.compose.ui.unit.dp
 import androidx.test.core.app.ApplicationProvider
 import com.slu.campus.data.MainTab
+import com.slu.campus.data.AppearanceConfig
 import com.slu.campus.data.GlassStyle
+import com.slu.campus.data.GlassMode
+import com.slu.campus.data.GlassOptics
 import com.slu.campus.data.ThemeMode
 import com.slu.campus.data.ThemePalette
 import com.slu.campus.data.TimetableViewMode
@@ -66,6 +89,9 @@ import com.slu.campus.online.XqeClassroomBuilding
 import com.slu.campus.online.XqeClassroomSchedule
 import com.slu.campus.online.XqeCourse
 import com.slu.campus.online.XqeCourseSearchItem
+import com.slu.campus.online.XqeCustomExam
+import com.slu.campus.online.XqeExamItem
+import com.slu.campus.online.XqeExamRound
 import com.slu.campus.online.XqeFreeClassroom
 import com.slu.campus.online.XqeGradeFlag
 import com.slu.campus.online.XqeGradeItem
@@ -87,8 +113,16 @@ import com.slu.campus.online.XqeWeek
 import com.slu.campus.online.YktTrade
 import com.slu.campus.online.summarizeXqeGrades
 import com.slu.campus.ui.CampusApp
+import com.slu.campus.ui.AppearanceTab
 import com.slu.campus.ui.CampusViewModel
 import com.slu.campus.ui.DetailRoute
+import com.slu.campus.ui.ProfileDialog
+import com.slu.campus.ui.TimetablePanel
+import com.slu.campus.ui.XqeAcademicUiState
+import com.slu.campus.ui.screens.XqeAcademicScreen
+import com.slu.campus.ui.screens.XqeCourseSheet
+import com.slu.campus.ui.searchFeatures
+import com.slu.campus.ui.theme.SLUCampusTheme
 import org.junit.Before
 import org.junit.Rule
 import org.junit.Test
@@ -143,6 +177,225 @@ class CampusAppScreenshotTest {
     }
 
     @Test
+    fun dryerRefreshFailureHidesTheOldTimeWithoutClaimingThatTheMachineIsIdle() {
+        val dryer = sampleHairdryerDevice()
+        var unavailable = false
+        val remote = object : com.slu.campus.online.QzxyRemote by qzxy {
+            override suspend fun queryUsing(session: com.slu.campus.online.QzxySession, snCode: String): com.slu.campus.online.QzxyUsingOrder {
+                if (unavailable) throw com.slu.campus.online.OnlineException("unavailable")
+                return com.slu.campus.online.QzxyUsingOrder(snCode = dryer.snCode, isOwner = false, remainingSeconds = 180)
+            }
+        }
+        val vm = CampusViewModel(ApplicationProvider.getApplicationContext(), qzxyRemote = remote, autoSync = false)
+        vm.submitQzxyLogin("13800001111", "sample")
+        vm.submitDeviceCode(dryer.macAddress)
+        composeRule.setContent { CampusApp(vm) }
+        composeRule.onNodeWithText("预计剩余").assertIsDisplayed()
+        unavailable = true
+        act { vm.refreshHairdryer() }
+        org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper())
+            .idleFor(3, java.util.concurrent.TimeUnit.SECONDS)
+        composeRule.waitForIdle()
+        composeRule.onNodeWithText("预计剩余").assertDoesNotExist()
+        composeRule.onNodeWithText("空闲，可开始吹风").assertDoesNotExist()
+        composeRule.onNodeWithText("状态待确认").assertIsDisplayed()
+    }
+
+    @Test
+    fun dryerTimeVisibleOnBothOverviewCardsAndClearsWhenIdle() {
+        viewModel.submitQzxyLogin("13800001111", "sample")
+        val dryer = sampleHairdryerDevice()
+        viewModel.submitDeviceCode(dryer.macAddress)
+        viewModel.selectTab(MainTab.HOME)
+        val using = com.slu.campus.online.QzxyUsingOrder(
+            snCode = dryer.snCode, isOwner = false, remainingSeconds = 180,
+        )
+        qzxy.usingQueue.add(using)
+        composeRule.setContent { CampusApp(viewModel) }
+        val time = hasText("预计剩余", substring = true)
+        composeRule.onNodeWithTag("homeScroll").performScrollToNode(time)
+        composeRule.onNode(time).assertIsDisplayed()
+        preview("dryer-home")
+        qzxy.usingQueue.add(using)
+        act { viewModel.selectTab(MainTab.LIFE) }
+        composeRule.onNode(hasScrollToIndexAction()).performScrollToNode(time)
+        composeRule.onNode(time).assertIsDisplayed()
+        preview("dryer-life")
+        act { viewModel.refreshHairdryer() }
+        composeRule.onNode(time).assertDoesNotExist()
+    }
+
+    @Test
+    fun dryerForeignTimeOnlyUsesTheCurrentOrderAndCannotControlIt() {
+        viewModel.submitQzxyLogin("13800001111", "sample")
+        val dryer = sampleHairdryerDevice()
+        viewModel.submitDeviceCode(dryer.macAddress)
+        val using = com.slu.campus.online.QzxyUsingOrder(orderNo = "foreign", snCode = dryer.snCode, isOwner = false)
+        val recent = java.time.ZonedDateTime.now(java.time.ZoneId.of("Asia/Shanghai")).minusSeconds(30)
+        qzxy.usingQueue.add(using)
+        qzxy.lastOrderValue = com.slu.campus.online.WasherLastOrder(
+            orderKey = "foreign", liquidOrderStatus = 0, modeTimeSeconds = 300,
+            consumeDate = recent.format(java.time.format.DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm:ss")),
+        )
+        composeRule.setContent { CampusApp(viewModel) }
+        composeRule.onNodeWithText("预计剩余").assertIsDisplayed()
+        composeRule.onNodeWithText("结束吹风").assertDoesNotExist()
+        check(viewModel.uiState.value.qzxy.hairdryer.order == null)
+        check(qzxy.closeOrderCalls == 0)
+        preview("dryer-occupied")
+        qzxy.lastOrderValue = qzxy.lastOrderValue?.copy(orderKey = "old")
+        qzxy.usingQueue.add(using)
+        act { viewModel.refreshHairdryer() }
+        composeRule.onNodeWithText("设备未提供剩余时间").assertIsDisplayed()
+        composeRule.onNodeWithText("预计剩余").assertDoesNotExist()
+        act { viewModel.refreshHairdryer() }
+        composeRule.onNodeWithText("设备未提供剩余时间").assertDoesNotExist()
+    }
+
+    @Test
+    fun washerUnavailableStatusNeverEnablesStartAndRecoversOnRefresh() {
+        var failed = true
+        val remote = object : com.slu.campus.online.QzxyRemote by qzxy {
+            override suspend fun washerStatus(
+                session: com.slu.campus.online.QzxySession,
+                device: com.slu.campus.online.QzxyDeviceInfo,
+            ): com.slu.campus.online.WasherStatus {
+                if (failed) throw com.slu.campus.online.OnlineException("unavailable")
+                return qzxy.washerStatus(session, device)
+            }
+        }
+        val vm = CampusViewModel(ApplicationProvider.getApplicationContext(), qzxyRemote = remote, autoSync = false)
+        vm.submitQzxyLogin("13800001111", "sample")
+        vm.submitDeviceCode(sampleWasherDevice().macAddress)
+        composeRule.setContent { CampusApp(vm) }
+        // The status retry belongs to viewModelScope on Android's main looper.
+        org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper())
+            .idleFor(3, java.util.concurrent.TimeUnit.SECONDS)
+        composeRule.waitForIdle()
+        composeRule.onNodeWithText("空闲，可开始洗衣").assertDoesNotExist()
+        composeRule.onNodeWithText("状态待确认").assertIsDisplayed()
+        composeRule.onNodeWithText("洗衣模式").assertDoesNotExist()
+        // Advancing a full minute here would start a new automatic status query.
+        preview("washer-unknown", settleMs = 500)
+        failed = false
+        qzxy.lastOrderValue = com.slu.campus.online.WasherLastOrder(liquidOrderStatus = 0, typeName = "快洗")
+        act { vm.refreshWasher() }
+        composeRule.onNodeWithText("正在被他人使用").assertIsDisplayed()
+        composeRule.onNodeWithText("洗衣模式").assertDoesNotExist()
+        preview("washer-occupied")
+        qzxy.lastOrderValue = null
+        act { vm.refreshWasher() }
+        composeRule.onNodeWithText("空闲，可开始洗衣").assertIsDisplayed()
+        composeRule.onNodeWithText("洗衣模式").assertIsDisplayed()
+        composeRule.onNodeWithText("确认启动 · 标准洗 · ¥4.00").assertIsEnabled()
+        preview("washer-idle")
+    }
+
+    @Test
+    fun washerIdleListsModesInlineAndConfirmsSelectionWithoutAnotherStep() {
+        viewModel.submitQzxyLogin("13800001111", "sample")
+        viewModel.submitDeviceCode(sampleWasherDevice().macAddress)
+        composeRule.setContent { CampusApp(viewModel) }
+        composeRule.waitForIdle()
+        composeRule.onNodeWithText("空闲，可开始洗衣").assertIsDisplayed()
+        composeRule.onNodeWithText("下一步").assertDoesNotExist()
+        // Both modes are already visible; selecting one updates the primary action to that mode.
+        composeRule.onNodeWithText("快速洗").assertIsDisplayed().performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithText("确认启动 · 快速洗 · ¥2.50").assertIsEnabled().performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithText("启动洗衣机？").assertIsDisplayed()
+        composeRule.onNodeWithText("模式：快速洗").assertIsDisplayed()
+        composeRule.onNodeWithText("价格：¥2.50 · 约 20 分钟").assertIsDisplayed()
+        composeRule.onNodeWithText("取消").performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithText("启动洗衣机？").assertDoesNotExist()
+        check(qzxy.startWasherCalls == 0)
+    }
+
+    @Test
+    fun washerForegroundIdleStateIsRecheckedWithoutLeavingThePage() {
+        viewModel.submitQzxyLogin("13800001111", "sample")
+        viewModel.submitDeviceCode(sampleWasherDevice().macAddress)
+        composeRule.setContent { CampusApp(viewModel) }
+        composeRule.onNodeWithText("空闲，可开始洗衣").assertIsDisplayed()
+        qzxy.lastOrderValue = com.slu.campus.online.WasherLastOrder(orderKey = "foreign", liquidOrderStatus = 0)
+        composeRule.mainClock.advanceTimeBy(65_000)
+        composeRule.onNodeWithText("正在被他人使用").assertIsDisplayed()
+    }
+
+    @Test
+    fun washerHomeStopsRefreshingWhenSearchCoversIt() {
+        viewModel.submitQzxyLogin("13800001111", "sample")
+        viewModel.submitDeviceCode(sampleWasherDevice().macAddress)
+        viewModel.selectTab(MainTab.HOME)
+        composeRule.setContent { CampusApp(viewModel) }
+        composeRule.waitForIdle()
+        fun label() = com.slu.campus.ui.screens.lifeDeviceActivityLabel(viewModel.uiState.value.qzxy, LifeCategory.WASHER)
+        check(label() == "空闲")
+        qzxy.lastOrderValue = com.slu.campus.online.WasherLastOrder(orderKey = "foreign", liquidOrderStatus = 0)
+        composeRule.mainClock.advanceTimeBy(65_000)
+        composeRule.waitForIdle()
+        check(label() == "他人使用中")
+        act { viewModel.openDetail(DetailRoute.FeatureSearch) }
+        qzxy.lastOrderValue = null
+        composeRule.mainClock.advanceTimeBy(125_000)
+        composeRule.waitForIdle()
+        check(label() == "他人使用中")
+        act { viewModel.closeDetail() }
+        check(label() == "空闲")
+    }
+
+    @Test
+    fun homeCampusShortcutOpensBindingAndDirectory() {
+        composeRule.setContent { CampusApp(viewModel) }
+        composeRule.onNodeWithText("智慧校园").assertIsDisplayed().performClick()
+        composeRule.waitForIdle()
+        check(viewModel.uiState.value.detail == DetailRoute.DormLogin)
+        act { viewModel.closeDetail() }
+        composeRule.onNodeWithText("全部功能").performClick()
+        composeRule.waitForIdle()
+        check(viewModel.uiState.value.detail == DetailRoute.FeatureSearch)
+    }
+
+    @Test
+    fun homeShortcutsKeepCampusLifeEntryAboveTheFloatingBar() {
+        composeRule.setContent { CampusApp(viewModel) }
+        composeRule.waitForIdle()
+        val shortcuts = listOf("学业成绩", "考试安排", "学生评教", "培养方案", "智慧校园", "空教室", "教师课表", "全部功能")
+        val bounds = shortcuts.map { composeRule.onNodeWithText(it).fetchSemanticsNode().boundsInRoot }
+        val rows = bounds.chunked(4)
+        rows.forEach { row ->
+            check(row.all { kotlin.math.abs(it.top - row.first().top) < 1f }) { "Expected four shortcuts on one row: $row" }
+            check(row.zipWithNext().all { (left, right) -> right.left >= left.right - 1f }) { "Shortcut tiles overlap: $row" }
+        }
+        check(rows[1].first().top >= rows[0].first().bottom - 1f) { "Second shortcut row must sit below the first: ${rows[0]} then ${rows[1]}" }
+        val header = composeRule.onNodeWithText("校园生活").fetchSemanticsNode().boundsInRoot
+        val bar = composeRule.onNodeWithTag("glassNavigation").fetchSemanticsNode().boundsInRoot
+        check(header.bottom <= bar.top) { "Campus life header $header is hidden by navigation $bar" }
+        val firstLifeCard = composeRule.onNodeWithText("洗澡").fetchSemanticsNode().boundsInRoot
+        check(firstLifeCard.top < bar.top) { "Campus life card $firstLifeCard does not peek above navigation $bar" }
+    }
+
+    @Test
+    @Config(qualifiers = "w320dp-h680dp-xhdpi", fontScale = 1.5f)
+    fun homeShortcutsCollapseToTwoColumnsForLargeText() {
+        composeRule.setContent { CampusApp(viewModel) }
+        composeRule.waitForIdle()
+        val shortcuts = listOf("学业成绩", "考试安排", "学生评教", "培养方案", "智慧校园", "空教室", "教师课表", "全部功能")
+        val bounds = shortcuts.map { composeRule.onNodeWithText(it).fetchSemanticsNode().boundsInRoot }
+        val rows = bounds.chunked(2)
+        rows.forEach { row ->
+            check(kotlin.math.abs(row[0].top - row[1].top) < 1f) { "Expected two shortcuts on one row: $row" }
+            check(row[1].left >= row[0].right - 1f) { "Two-column shortcut tiles overlap: $row" }
+        }
+        check(rows.zipWithNext().all { (above, below) -> below.first().top >= above.first().bottom - 1f }) {
+            "Rows must not overlap: $rows"
+        }
+        check(rows.map { it.first().left }.distinct().size == 1) { "Both shortcut columns must share a left edge" }
+    }
+
+    @Test
     fun homeCardsExposeTheSameDeviceStatusesAsLife() {
         viewModel.submitQzxyLogin("13800001111", "sample")
         val devices = listOf(
@@ -166,7 +419,727 @@ class CampusAppScreenshotTest {
         composeRule.onNodeWithText("他人使用中").assertIsDisplayed()
         composeRule.onNodeWithText("离线").assertIsDisplayed()
         composeRule.onAllNodes(hasText("空闲"), useUnmergedTree = true).fetchSemanticsNodes().also { check(it.size == 3) }
+        // snap advances the clock by one minute, including the foreground recheck.
+        qzxy.washerStatusQueue.add(
+            com.slu.campus.online.WasherStatus(isOwner = false, remainingSeconds = 60, orderKey = "other"),
+        )
         snap("05b-home-life-status")
+        composeRule.onNodeWithText("他人使用中").assertIsDisplayed()
+    }
+
+    private fun tapFirstCourse(
+        dark: Boolean = false,
+        background: String? = null,
+        courses: (XqeCourse) -> List<XqeCourse> = { listOf(it) },
+    ) {
+        val remote = object : XqeRemote by xqe {
+            override suspend fun weekTimetable(
+                session: XqeSession, termCode: String, week: Int, periods: Map<Int, XqePeriodTime>,
+            ): XqeWeek {
+                val timetable = xqe.weekTimetable(session, termCode, week, periods)
+                val monday = timetable.coursesFor(1)
+                val updated = courses(monday.first()) + monday.drop(1)
+                return timetable.copy(days = timetable.days + (1 to updated))
+            }
+        }
+        val app = ApplicationProvider.getApplicationContext<Application>()
+        viewModel = CampusViewModel(app, qzxy, remote, OnlineStore(app), autoSync = false,
+            yktRemote = ykt, libraryRemote = library)
+        viewModel.selectXqeSchool(xqe.schoolsList.first())
+        viewModel.submitXqeLogin("student", "sample")
+        viewModel.setThemeMode(if (dark) ThemeMode.DARK else ThemeMode.LIGHT)
+        viewModel.selectTab(MainTab.TIMETABLE)
+        composeRule.setContent { CampusApp(viewModel) }
+        if (background != null) preview(background)
+        val monday = viewModel.uiState.value.xqe.week!!.coursesFor(1).filter { it.startSection == 1 }
+        val title = if (monday.size == 1) monday.single().name else "+${monday.size - 1}"
+        composeRule.onNodeWithText(title).performClick()
+        composeRule.waitForIdle()
+    }
+
+    private fun assertCourseSheetBounded(heightDp: Int = 800) {
+        val bounds = composeRule.onNodeWithTag("courseSheet", useUnmergedTree = true)
+            .fetchSemanticsNode().boundsInRoot
+        val height = with(composeRule.density) { heightDp.dp.toPx() }
+        val maxHeight = height * 0.75f
+        check(bounds.bottom >= height - 1 && bounds.bottom <= height + 1) { "Floating sheet $bounds in $height px" }
+        check(bounds.height > 0 && bounds.height <= maxHeight + 1) {
+            "Course sheet $bounds exceeds $maxHeight px"
+        }
+    }
+
+    @Test
+    fun courseSheetOpensFromTheWeekGrid() {
+        tapFirstCourse(background = "course-timetable")
+        preview("course-sheet", dialog = true)
+        assertCourseSheetBounded()
+        composeRule.onNodeWithText("自定义上课地点与时间").performScrollTo().performClick()
+        composeRule.onNodeWithText("上课教室 / 楼栋").assertIsDisplayed()
+        preview("course-editor", dialog = true)
+        assertCourseSheetBounded()
+        composeRule.onNodeWithText("取消").performClick()
+        composeRule.onNodeWithContentDescription("关闭课程详情").assertIsDisplayed().performClick()
+    }
+
+    @Test
+    @Config(qualifiers = "w320dp-h680dp-xhdpi", fontScale = 1.5f)
+    fun courseSheetFitsLongWeeksAndTeachingClass() {
+        val weeks = "第1、3、5、7、9、11、13、15周（单周），第16、17、18周"
+        val group = "软件工程2026级1班、2班及人工智能2026级创新实验班"
+        tapFirstCourse(dark = true, background = "course-timetable-narrow") {
+            listOf(it.copy(name = "计算机网络原理与应用课程设计（双语教学）", weeksText = weeks,
+                teacher = "李明、王伟、赵晓华", teachingClass = group, courseCode = "CS-NET-2026-102"))
+        }
+        preview("course-narrow", dialog = true)
+        assertCourseSheetBounded(680)
+        assertTextFits("08:15–09:50", maxLines = 1)
+        val before = composeRule.onNodeWithTag("courseSheet").fetchSemanticsNode().boundsInRoot
+        composeRule.onNodeWithTag("courseBody").performTouchInput { swipeUp() }
+        check(composeRule.onNodeWithTag("courseSheet").fetchSemanticsNode().boundsInRoot == before)
+        composeRule.onNodeWithText(weeks).performScrollTo()
+        assertTextFits(weeks)
+        composeRule.onNodeWithText(group).performScrollTo()
+        assertTextFits(group)
+        assertCourseSheetBounded(680)
+        composeRule.onNodeWithContentDescription("关闭课程详情").assertIsDisplayed()
+    }
+
+    @Test
+    fun courseSheetEditsValidatesAndResetsInPlace() {
+        tapFirstCourse()
+        composeRule.onNodeWithText("自定义上课地点与时间").performScrollTo().performClick()
+        composeRule.onNodeWithTag("courseRoom").performTextReplacement("A301")
+        composeRule.onNodeWithTag("courseStart").performScrollTo().performTextReplacement("09:50")
+        composeRule.onNodeWithText("保存").assertIsNotEnabled()
+        composeRule.onNodeWithTag("courseEnd").performScrollTo().performTextReplacement("09:30")
+        composeRule.onNodeWithText("下课时间需要晚于上课时间").performScrollTo().assertIsDisplayed()
+        composeRule.onNodeWithText("保存").assertIsNotEnabled()
+        composeRule.onNodeWithTag("courseEnd").performScrollTo().performTextReplacement("10:50")
+        composeRule.onNodeWithText("保存").assertIsDisplayed().assertIsEnabled().performClick()
+        assertCourseSheetBounded()
+        composeRule.onNodeWithText("09:50–10:50").assertIsDisplayed()
+        composeRule.onNodeWithText("A301（手动）").assertIsDisplayed()
+        composeRule.onNodeWithText("自定义上课地点与时间").performScrollTo().performClick()
+        composeRule.onNodeWithText("恢复默认").performScrollTo().performClick()
+        composeRule.onNodeWithText("08:15–09:50").assertIsDisplayed()
+        check(viewModel.uiState.value.xqe.courseCustomRooms.isEmpty())
+        check(viewModel.uiState.value.xqe.courseCustomTimes.isEmpty())
+    }
+
+    @Test
+    fun courseSheetConflictsOpenSelectedCourse() {
+        tapFirstCourse { listOf(it, it.copy(id = "other", name = "第二门课", courseCode = "OTHER-2026")) }
+        composeRule.onNodeWithText("该时段有多门课程").assertIsDisplayed()
+        assertCourseSheetBounded()
+        preview("course-conflict", dialog = true)
+        composeRule.onNode(hasText("第二门课") and hasAnyAncestor(isDialog())).performClick()
+        composeRule.onNodeWithText("OTHER-2026").assertIsDisplayed()
+        assertCourseSheetBounded()
+        composeRule.onNodeWithText("查看教师课表").performScrollTo().performClick()
+        composeRule.waitForIdle()
+        check(viewModel.uiState.value.timetablePanel == TimetablePanel.TEACHERS)
+    }
+
+    @Test
+    @Config(qualifiers = "w720dp-h320dp-land-xhdpi")
+    fun courseSheetLandscapeCanScrollToActions() {
+        tapFirstCourse()
+        assertCourseSheetBounded(320)
+        composeRule.onNodeWithText("自定义上课地点与时间").performScrollTo().assertIsDisplayed()
+        composeRule.onNodeWithContentDescription("关闭课程详情").assertIsDisplayed()
+        assertCourseSheetBounded(320)
+    }
+
+    @Test
+    fun courseSheetOpacityReachesTheHeaderAndGutters() {
+        tapFirstCourse()
+        val config = viewModel.uiState.value.appearance
+        fun capture(opacity: Float): Bitmap {
+            act { viewModel.updateAppearance(config.copy(cardOpacity = opacity,
+                timetable = config.timetable.copy(bgBlurDp = 0f, bgScrimAlpha = 0f))) }
+            return composeRule.onNodeWithTag("courseSheet").captureToImage().asAndroidBitmap()
+        }
+        val thin = capture(0.35f)
+        val thick = capture(1f)
+        check(thin.getPixel(thin.width / 2, 70) != thick.getPixel(thick.width / 2, 70)) {
+            "Glass setting did not reach the header"
+        }
+        check(thin.getPixel(12, thin.height / 2) != thick.getPixel(12, thick.height / 2)) {
+            "Opaque sheet behind transparent cards"
+        }
+    }
+
+    @Test
+    fun courseSheetCardsFollowAppearanceChanges() {
+        tapFirstCourse()
+        val original = viewModel.uiState.value.appearance
+        val cards = listOf("courseSummary", "courseActions").map {
+            composeRule.onNodeWithTag(it, useUnmergedTree = true)
+        }
+        fun capture() = cards.map { it.captureToImage().asAndroidBitmap() }
+        val glass = capture()
+        act { viewModel.updateAppearance(original.copy(glassStyle = GlassStyle.SOLID)) }
+        val solid = capture()
+        preview("course-solid", dialog = true)
+        act { viewModel.updateAppearance(original.copy(glassStyle = GlassStyle.FROSTED, cardOpacity = 0.55f)) }
+        val frosted = capture()
+        preview("course-frosted", dialog = true)
+        for (index in cards.indices) {
+            check(!glass[index].sameAs(solid[index])) { "Course card $index ignored solid mode" }
+            check(!solid[index].sameAs(frosted[index])) { "Course card $index ignored frosted mode" }
+        }
+        assertCourseSheetBounded()
+    }
+
+    @Test
+    @Config(qualifiers = "w320dp-h640dp-xhdpi", fontScale = 2f)
+    fun courseSheetLargestFontKeepsActionsReachable() {
+        tapFirstCourse()
+        preview("course-large", dialog = true)
+        assertCourseSheetBounded(640)
+        assertTextFits("08:15–09:50", maxLines = 1)
+        composeRule.onNodeWithText("自定义上课地点与时间").performScrollTo().performClick()
+        assertCourseSheetBounded(640)
+        preview("course-editor-large", dialog = true)
+        composeRule.onNodeWithTag("courseEnd").performScrollTo().assertIsDisplayed()
+        composeRule.onNodeWithText("取消").assertIsDisplayed().performClick()
+        composeRule.onNodeWithContentDescription("关闭课程详情").assertIsDisplayed()
+    }
+
+    @Test
+    fun courseSheetTeacherViewUsesReadOnlyDetails() {
+        val course = sampleWeek("20261", 1, xqe.periodTimes, LocalDate.now()).coursesFor(1).first()
+            .copy(studentCount = "48")
+        var dismissed = false
+        composeRule.setContent {
+            SLUCampusTheme(darkTheme = false) {
+                XqeCourseSheet(course = course, teacherCode = "T12345", onDismiss = { dismissed = true })
+            }
+        }
+        assertCourseSheetBounded()
+        composeRule.onNodeWithText("T12345").performScrollTo().assertIsDisplayed()
+        composeRule.onNodeWithText("48 人").performScrollTo().assertIsDisplayed()
+        composeRule.onNodeWithText("自定义上课地点与时间").assertDoesNotExist()
+        composeRule.onNodeWithText("查看教师课表").assertDoesNotExist()
+        composeRule.onNodeWithContentDescription("关闭课程详情").performClick()
+        check(dismissed)
+    }
+
+    private fun showExamSchedule(
+        dark: Boolean = false,
+        customize: (XqeAcademicUiState) -> XqeAcademicUiState = { it },
+    ) {
+        val round = XqeExamRound("20261", "2026-2027 学年第一学期", "01", "期末考试")
+        val academic = XqeAcademicUiState(
+            examRounds = listOf(round, round.copy(roundCode = "02", roundName = "补考")),
+            selectedExamRound = round,
+            examsLoaded = true,
+            customExams = listOf(
+                XqeCustomExam("local", "计算机网络原理与应用课程设计", "2026-12-30 09:00–11:00", "实验楼 A 区 302 机房", "18", "机考"),
+            ),
+            exams = listOf(
+                XqeExamItem("高等数学（上）", "2027-01-04 09:00–11:00", "教学楼 2 栋 305", "26", "闭卷"),
+                XqeExamItem("马克思主义基本原理与社会实践", "2027-01-06 14:00–16:00", examMode = "开卷"),
+            ),
+        )
+        val base = viewModel.uiState.value
+        val state = base.copy(
+            xqe = base.xqe.copy(
+                session = XqeSession("test", "测试学院", "sample", "student", "STU", "uuid", "fake", "同学"),
+                academic = customize(academic),
+            ),
+        )
+        composeRule.setContent {
+            SLUCampusTheme(darkTheme = dark) {
+                XqeAcademicScreen(initialSection = 1, state = state, viewModel = viewModel)
+            }
+        }
+    }
+
+    private fun assertTextFits(text: String, maxLines: Int = Int.MAX_VALUE) {
+        val layouts = mutableListOf<TextLayoutResult>()
+        composeRule.onNodeWithText(text, useUnmergedTree = true)
+            .assertIsDisplayed()
+            .performSemanticsAction(SemanticsActions.GetTextLayoutResult) { it(layouts) }
+        val layout = layouts.single()
+        // The paragraph can span the whole parent even when the Text node wraps its content.
+        val fits = (0 until layout.lineCount).all { line ->
+            !layout.isLineEllipsized(line) && layout.getLineRight(line) - layout.getLineLeft(line) <= layout.size.width + 1
+        }
+        check(fits && !layout.didOverflowHeight && layout.lineCount <= maxLines &&
+            layout.getLineEnd(layout.lineCount - 1) == text.length) {
+            "Clipped or over-wrapped label: $text (${layout.lineCount} lines, ${layout.size})"
+        }
+    }
+
+    @Test
+    fun examScheduleShowsBothSourcesAndModeWithoutLocation() {
+        showExamSchedule()
+        snap("44-exam-schedule")
+        assertTextFits("自定义考试", maxLines = 1)
+        composeRule.onNodeWithText("考试安排").assertIsSelected()
+        composeRule.onNodeWithText("新增").assertIsDisplayed()
+        composeRule.onNodeWithText("高等数学（上）").assertIsDisplayed()
+        composeRule.onNodeWithText("座位 26").assertIsDisplayed()
+        composeRule.onNodeWithText("开卷", substring = true).performScrollTo().assertIsDisplayed()
+    }
+
+    @Test
+    @Config(qualifiers = "w320dp-h720dp-xhdpi", fontScale = 1.5f)
+    fun examScheduleNarrowScreenKeepsActionsReachable() {
+        showExamSchedule(dark = true)
+        snap("45-exam-narrow")
+        for (label in listOf("学业成绩", "考试安排", "学生评教", "培养方案", "自定义考试", "新增")) {
+            assertTextFits(label, maxLines = 1)
+        }
+        assertTextFits("计算机网络原理与应用课程设计", maxLines = 2)
+        assertTextFits("仅本机当前账号可见", maxLines = 1)
+        for (action in listOf("编辑", "删除")) {
+            composeRule.onNodeWithContentDescription("$action 计算机网络原理与应用课程设计")
+                .assertIsDisplayed().assertTouchWidthIsEqualTo(48.dp).assertTouchHeightIsEqualTo(48.dp)
+        }
+        composeRule.onNodeWithText("新增").performClick()
+        preview("exam-editor", dialog = true)
+        composeRule.onNodeWithText("课程名称 *").assertIsDisplayed()
+        composeRule.onNodeWithText("保存").assertIsNotEnabled()
+        composeRule.onNodeWithText("考试形式").performScrollTo().assertIsDisplayed()
+        composeRule.onNodeWithText("取消").performClick()
+        composeRule.onNode(hasScrollToIndexAction()).performScrollToNode(hasText("开卷"))
+        composeRule.onNodeWithText("开卷").assertIsDisplayed()
+    }
+
+    @Test
+    @Config(qualifiers = "w320dp-h640dp-xhdpi", fontScale = 2f)
+    fun examScheduleLargeTextCanReachLocalActionsAndEmptyRound() {
+        showExamSchedule { it.copy(exams = emptyList()) }
+        preview("exam-large")
+        assertTextFits("自定义考试", maxLines = 1)
+        composeRule.onNodeWithContentDescription("编辑 计算机网络原理与应用课程设计")
+            .performScrollTo().performClick()
+        preview("exam-large-editor", dialog = true)
+        composeRule.onNodeWithText("编辑自定义考试").assertIsDisplayed()
+        composeRule.onNodeWithText("取消").performClick()
+        composeRule.onNodeWithContentDescription("删除 计算机网络原理与应用课程设计")
+            .performScrollTo().performClick()
+        composeRule.onNodeWithText("删除自定义考试").assertIsDisplayed()
+        composeRule.onNodeWithText("取消").performClick()
+        composeRule.onNode(hasScrollToIndexAction()).performScrollToNode(hasText("暂无教务排考"))
+        composeRule.onNodeWithText("暂无教务排考").assertIsDisplayed()
+    }
+
+    @Test
+    @Config(qualifiers = "w720dp-h320dp-land-xhdpi")
+    fun examScheduleLandscapeEditorScrollsToLastField() {
+        showExamSchedule()
+        preview("exam-landscape")
+        composeRule.onNodeWithText("新增").performClick()
+        preview("exam-land-editor", dialog = true)
+        composeRule.onNodeWithText("考试形式").performScrollTo().assertIsDisplayed()
+        composeRule.onNodeWithText("取消").performClick()
+    }
+
+    @Test
+    @Config(qualifiers = "w760dp-h1024dp-xhdpi")
+    fun examScheduleWideKeepsAllTabsOnOneRow() {
+        showExamSchedule()
+        preview("exam-wide")
+        composeRule.onNodeWithText("考试安排").assertWidthIsAtLeast(160.dp)
+        composeRule.onNodeWithText("培养方案").performClick().assertIsSelected()
+        composeRule.onNodeWithText("考试安排").performClick().assertIsSelected()
+        composeRule.onNodeWithText("新增").assertIsDisplayed()
+    }
+
+    @Test
+    @Config(qualifiers = "w375dp-h812dp-xhdpi", fontScale = 1.3f)
+    fun examScheduleLongTextAndSeatNumberShareNoSpaceWithCourseTitle() {
+        val exam = XqeExamItem(
+            courseName = "大学计算机基础与网络应用（理论与实践综合考核）",
+            timeText = "2027-01-04 09:00–11:00",
+            location = "计算机实训中心 2 号楼三层西侧综合实验室",
+            seatNumber = "上机考试第 12 考场第 5 组 24 号工位",
+            examMode = "上机实践与闭卷笔试",
+        )
+        showExamSchedule { it.copy(customExams = emptyList(), exams = listOf(exam)) }
+        preview("exam-long")
+        assertTextFits(exam.courseName, maxLines = 2)
+        assertTextFits(exam.location)
+        assertTextFits("座位 ${exam.seatNumber}")
+        assertTextFits(exam.examMode)
+    }
+
+    @Test
+    fun liquidGlassNavigationFollowsTheSelectedPageAndTheme() {
+        viewModel.submitXqeLogin("student", "sample")
+        viewModel.submitQzxyLogin("13800001111", "sample")
+        viewModel.selectTab(MainTab.HOME)
+        viewModel.setThemeMode(ThemeMode.LIGHT)
+        val config = viewModel.uiState.value.appearance
+        check(config.glassStyle == GlassStyle.LIQUID_GLASS)
+        check(config.globalBgBlurDp == 0f)
+        composeRule.setContent { CampusApp(viewModel) }
+        composeRule.onNodeWithTag("glassNavigation").assertIsDisplayed()
+        settleImages()
+        preview("liquid-day")
+        act { viewModel.setThemeMode(ThemeMode.DARK) }
+        settleImages()
+        preview("liquid-night")
+        composeRule.onNodeWithText("生活").performClick()
+        preview("liquid-life")
+        composeRule.onNodeWithText("生活").assertIsSelected()
+        val navigation = composeRule.onNodeWithTag("glassNavigation")
+        val stable = navigation.captureToImage().asAndroidBitmap()
+        composeRule.mainClock.advanceTimeBy(2_000)
+        check(stable.sameAs(navigation.captureToImage().asAndroidBitmap())) { "Navigation did not settle" }
+        check(viewModel.uiState.value.tab == MainTab.LIFE)
+        composeRule.onNode(hasScrollToIndexAction()).performTouchInput { swipeUp() }
+        composeRule.waitForIdle()
+        val scrolled = navigation.captureToImage().asAndroidBitmap()
+        check(!stable.sameAs(scrolled)) {
+            "Changing content below the bar had no effect on the glass"
+        }
+        preview("liquid-life-scrolled")
+        act { viewModel.updateAppearance(config.copy(bottomBarGlassEnabled = false)) }
+        navigation.assertDoesNotExist()
+        composeRule.onNodeWithText("首页").performClick()
+        composeRule.onNodeWithText("搜索校园功能").assertIsDisplayed()
+    }
+
+    @Test
+    fun liquidGlassBottomBarKeepsContentBehindItInLightweightMode() {
+        val appearance = viewModel.uiState.value.appearance
+        viewModel.updateAppearance(appearance.copy(glass = appearance.glass.copy(mode = GlassMode.LITE)))
+        composeRule.setContent { CampusApp(viewModel) }
+        composeRule.waitForIdle()
+        val bar = composeRule.onNodeWithTag("glassNavigation").fetchSemanticsNode().boundsInRoot
+        val content = composeRule.onNode(hasScrollToIndexAction()).fetchSemanticsNode().boundsInRoot
+        check(content.bottom > bar.top) { "Page $content should extend behind floating bar $bar" }
+        check(content.bottom >= bar.bottom - 1f) { "Floating bar must overlay the page canvas" }
+    }
+
+    @Test
+    @Config(qualifiers = "w320dp-h680dp-xhdpi", fontScale = 1.5f)
+    fun liquidGlassTabLabelsFitAtLargeFontScale() {
+        viewModel.updateAppearance(viewModel.uiState.value.appearance.copy(glassStyle = GlassStyle.LIQUID_GLASS))
+        composeRule.setContent { CampusApp(viewModel) }
+        MainTab.entries.forEach { assertTextFits(it.label, maxLines = 1) }
+        preview("liquid-small")
+        val inBar = hasAnyAncestor(hasTestTag("glassNavigation"))
+        composeRule.onNode(inBar and hasText("课表")).performClick().assertIsSelected()
+        composeRule.onNode(inBar and hasText("我的")).performClick().assertIsSelected()
+        val end = hasText("SLU 校园通 · 在线版", substring = true)
+        composeRule.onNode(hasScrollToIndexAction()).performScrollToNode(end)
+        val lastItem = composeRule.onNode(end).assertIsDisplayed().fetchSemanticsNode().boundsInRoot
+        val bar = composeRule.onNodeWithTag("glassNavigation").fetchSemanticsNode().boundsInRoot
+        check(lastItem.bottom <= bar.top) { "Footer $lastItem hidden by $bar" }
+        preview("liquid-profile-end")
+    }
+
+    @Test
+    fun liquidGlassIsReadyOnFirstLaunchAndAfterReset() {
+        val store = OnlineStore(ApplicationProvider.getApplicationContext<Application>())
+        viewModel.openDetail(DetailRoute.Personalization(AppearanceTab.GLASS))
+        composeRule.setContent { CampusApp(viewModel) }
+        composeRule.onNodeWithText("自动").assertIsSelected()
+        composeRule.onNodeWithText("玻璃折射度").assertIsDisplayed()
+        composeRule.onNodeWithText("启用液态玻璃").assertDoesNotExist()
+        composeRule.onNodeWithText("苹果风").assertDoesNotExist()
+        settleImages()
+        preview("default-glass")
+
+        val custom = AppearanceConfig(
+            glassStyle = GlassStyle.FROSTED,
+            palette = ThemePalette.ROSE,
+            bottomBarGlassEnabled = false,
+            glass = GlassOptics(mode = GlassMode.LITE, glare = 0.8f, touchLight = false),
+        )
+        act { viewModel.updateAppearance(custom) }
+        composeRule.onNodeWithText("启用液态玻璃").performScrollTo().performClick()
+        check(store.loadAppearance() == custom.copy(glassStyle = GlassStyle.LIQUID_GLASS))
+        composeRule.onNodeWithText("轻量").assertIsSelected()
+        composeRule.onNodeWithText("重置玻璃参数").performScrollTo().performClick()
+        check(store.loadAppearance() == AppearanceConfig(palette = ThemePalette.ROSE))
+
+        act { viewModel.updateAppearance(custom) }
+        composeRule.onNodeWithText("主题").performClick()
+        composeRule.onNodeWithText("一键恢复默认外观").performScrollTo().performClick()
+        composeRule.onNodeWithText("恢复默认").performClick()
+        composeRule.onNodeWithText("液态玻璃").assertIsSelected()
+        check(store.loadAppearance() == AppearanceConfig())
+    }
+
+    @Test
+    fun liquidGlassPowerSaverSwitchesLiveWithoutOverwritingPreferences() {
+        val app = ApplicationProvider.getApplicationContext<Application>()
+        val power = requireNotNull(app.getSystemService(PowerManager::class.java))
+        val store = OnlineStore(app)
+        val config = viewModel.uiState.value.appearance.copy(
+            glassStyle = GlassStyle.LIQUID_GLASS,
+            glass = GlassOptics(mode = GlassMode.DETAIL),
+        )
+        viewModel.updateAppearance(config)
+        viewModel.openDetail(DetailRoute.Personalization(AppearanceTab.GLASS))
+        composeRule.setContent { CampusApp(viewModel) }
+        val refraction = composeRule.onNodeWithContentDescription("玻璃折射度")
+        fun savePower(enabled: Boolean) {
+            org.robolectric.Shadows.shadowOf(power).setIsPowerSaveMode(enabled)
+            app.sendBroadcast(Intent(PowerManager.ACTION_POWER_SAVE_MODE_CHANGED))
+            composeRule.waitForIdle()
+        }
+        refraction.assertIsEnabled()
+        savePower(true)
+        refraction.assertIsNotEnabled()
+        composeRule.onNodeWithContentDescription("色散强度").assertIsNotEnabled()
+        check(store.loadAppearance() == config)
+        preview("power-saver")
+        savePower(false)
+        refraction.assertIsEnabled()
+        composeRule.onNodeWithContentDescription("色散强度").assertIsEnabled()
+        for (width in 4..22) act { viewModel.previewAppearance(config.copy(glass = config.glass.copy(edgeWidthDp = width.toFloat()))) }
+        check(store.loadAppearance() == config)
+        act { viewModel.closeDetail() }
+        check(store.loadAppearance().glass.edgeWidthDp == 22f)
+    }
+
+    @Test
+    fun liquidGlassPreviewReflectsOpticsAndStaysStillWhenIdle() {
+        val settings = viewModel.uiState.value.appearance.copy(
+            palette = ThemePalette.IRIS,
+            glassStyle = GlassStyle.LIQUID_GLASS,
+            glass = GlassOptics(mode = GlassMode.DETAIL, refraction = 1f, glare = 1f, dispersion = 1f),
+            cardOpacity = 0.48f,
+        )
+        viewModel.updateAppearance(settings)
+        viewModel.openDetail(DetailRoute.Personalization(AppearanceTab.GLASS))
+        composeRule.setContent { CampusApp(viewModel) }
+        settleImages()
+        val preview = composeRule.onNodeWithTag("appearancePreview")
+        fun render(optics: GlassOptics): Bitmap {
+            act { viewModel.updateAppearance(settings.copy(glass = optics)) }
+            return preview.captureToImage().asAndroidBitmap()
+        }
+        val optics = settings.glass
+        val reference = render(optics)
+        composeRule.mainClock.advanceTimeBy(2_000)
+        check(reference.sameAs(render(optics))) { "An idle lens changed without input" }
+        check(!reference.sameAs(render(optics.copy(refraction = 0f)))) { "Refraction had no effect" }
+        check(!reference.sameAs(render(optics.copy(glare = 0f)))) { "Glare had no effect" }
+        check(!reference.sameAs(render(optics.copy(lightAngle = 45f)))) { "Light angle had no effect" }
+        check(!reference.sameAs(render(optics.copy(dispersion = 0f)))) { "Detail mode did not disperse light" }
+        render(optics)
+        preview.performTouchInput { down(center) }
+        composeRule.waitForIdle()
+        val pressed = preview.captureToImage().asAndroidBitmap()
+        preview.performTouchInput { up() }
+        check(!reference.sameAs(pressed)) { "Touch light had no effect" }
+        check(reference.sameAs(render(optics))) { "Highlight remained after release" }
+        val light = optics.copy(mode = GlassMode.LITE)
+        check(render(light).sameAs(render(light.copy(refraction = 0f, dispersion = 0f)))) {
+            "Inactive optics affected the power saving path"
+        }
+    }
+
+    @Test
+    fun liquidGlassSearchAndControlsFollowThemeAndRetainSettings() {
+        val store = OnlineStore(ApplicationProvider.getApplicationContext<Application>())
+        val config = viewModel.uiState.value.appearance.copy(
+            palette = ThemePalette.IRIS,
+            glassStyle = GlassStyle.LIQUID_GLASS,
+            glass = GlassOptics(mode = GlassMode.DETAIL),
+            cardOpacity = 0.6f,
+        )
+        viewModel.updateAppearance(config)
+        viewModel.setThemeMode(ThemeMode.LIGHT)
+        viewModel.openDetail(DetailRoute.FeatureSearch)
+        composeRule.setContent { CampusApp(viewModel) }
+        val input = composeRule.onNodeWithTag("featureQuery")
+        input.assertIsDisplayed()
+        settleImages()
+        snap("48-search-glass")
+        input.performTextReplacement("空教示")
+        input.performImeAction()
+        composeRule.onNodeWithText("你可能想找").assertIsDisplayed()
+        composeRule.onNodeWithText("空教室").assertIsDisplayed()
+        check(viewModel.uiState.value.detail == DetailRoute.FeatureSearch)
+        act { viewModel.setThemeMode(ThemeMode.DARK) }
+        settleImages()
+        snap("49-search-suggestion")
+        // A transparent Scaffold and card still need light text on a dark backdrop.
+        for (label in listOf("功能搜索", "空教室")) {
+            val layouts = mutableListOf<TextLayoutResult>()
+            composeRule.onNodeWithText(label, useUnmergedTree = true)
+                .performSemanticsAction(SemanticsActions.GetTextLayoutResult) { it(layouts) }
+            check(layouts.single().layoutInput.style.color.red > 0.65f) { "Unreadable dark text in $label" }
+        }
+        input.performTextReplacement("眩光")
+        composeRule.onNodeWithText("液态玻璃").performClick()
+        check(viewModel.uiState.value.detail == DetailRoute.Personalization(AppearanceTab.GLASS))
+        composeRule.onNodeWithText("精细").assertIsSelected()
+        val refraction = composeRule.onNodeWithContentDescription("玻璃折射度")
+        refraction.performScrollTo().performSemanticsAction(SemanticsActions.SetProgress) { it(0.86f) }
+        composeRule.waitForIdle()
+        check(viewModel.uiState.value.appearance.glass.refraction == 0.86f)
+        check(store.loadAppearance().glass.refraction == 0.86f)
+        snap("50-glass-controls")
+        composeRule.onNodeWithText("轻量").performScrollTo().performClick()
+        refraction.assertIsNotEnabled()
+        check(store.loadAppearance().glass.mode == GlassMode.LITE)
+        composeRule.onNodeWithText("重置玻璃参数").performScrollTo().performClick()
+        composeRule.waitForIdle()
+        check(store.loadAppearance().glass == GlassOptics())
+        check(store.loadAppearance().palette == ThemePalette.IRIS)
+        check(store.loadAppearance().glassStyle == GlassStyle.LIQUID_GLASS)
+        act { viewModel.openDetail(DetailRoute.FeatureSearch) }
+        input.performTextReplacement("我想换个壁纸")
+        input.performImeAction()
+        composeRule.onNodeWithText("背景").assertIsSelected()
+        composeRule.onNodeWithText("选择照片").assertIsDisplayed()
+    }
+
+    @Test
+    @Config(qualifiers = "w320dp-h680dp-xhdpi", fontScale = 1.5f)
+    fun liquidGlassEntryDoesNotChangeThemeUntilEnabled() {
+        viewModel.updateAppearance(AppearanceConfig(glassStyle = GlassStyle.SOLID))
+        viewModel.openDetail(DetailRoute.Personalization(AppearanceTab.GLASS))
+        composeRule.setContent { CampusApp(viewModel) }
+        check(viewModel.uiState.value.appearance.glassStyle == GlassStyle.SOLID)
+        composeRule.onNodeWithText("启用液态玻璃").performScrollTo().performClick()
+        composeRule.onNodeWithText("玻璃折射度").performScrollTo().assertIsDisplayed()
+        for (label in listOf("主题", "背景", "玻璃", "自动", "精细", "轻量")) assertTextFits(label, maxLines = 1)
+        preview("glass-narrow")
+        composeRule.onNodeWithText("背景").performClick()
+        composeRule.onNodeWithText("背景遮罩强度").performScrollTo().assertIsDisplayed()
+        composeRule.onNodeWithText("主题").performClick()
+        composeRule.onNodeWithText("卡片质感").performScrollTo().assertIsDisplayed()
+        preview("theme-narrow")
+    }
+
+    @Test
+    fun featureSearchOpensExamAndClassroomFromHome() {
+        viewModel.selectXqeSchool(xqe.schoolsList.first())
+        viewModel.submitXqeLogin("student", "sample")
+        viewModel.selectTab(MainTab.HOME)
+        composeRule.setContent { CampusApp(viewModel) }
+        composeRule.onNodeWithText("搜索校园功能").performClick()
+        val input = composeRule.onNodeWithTag("featureQuery")
+        input.assertIsDisplayed()
+        snap("46-feature-search")
+        input.performTextReplacement("考试")
+        snap("47-feature-results")
+        composeRule.onNodeWithText("考试安排").performClick()
+        composeRule.onNodeWithText("自定义考试").assertIsDisplayed()
+        check(viewModel.uiState.value.detailStack == listOf(DetailRoute.XqeAcademic(1)))
+        composeRule.onNodeWithContentDescription("返回").performClick()
+        composeRule.onNodeWithText("搜索校园功能").performClick()
+        input.performTextReplacement("KJS")
+        input.performImeAction()
+        composeRule.onNodeWithText("空教室").assertIsSelected()
+        check(viewModel.uiState.value.timetablePanel == TimetablePanel.ROOMS)
+        composeRule.onNodeWithText("校历").assertDoesNotExist()
+        act { viewModel.selectTab(MainTab.HOME) }
+        composeRule.onNodeWithText("搜索校园功能").performClick()
+        input.performTextReplacement("校历")
+        input.performImeAction()
+        composeRule.onNodeWithContentDescription("刷新校历").assertIsDisplayed()
+        check(viewModel.uiState.value.detail == DetailRoute.SchoolCalendar)
+        composeRule.onNodeWithContentDescription("返回").performClick()
+        check(viewModel.uiState.value.detail == null)
+        act { viewModel.selectTab(MainTab.HOME) }
+        composeRule.onNodeWithText("考试安排").performClick()
+        composeRule.onNodeWithText("自定义考试").assertIsDisplayed()
+    }
+
+    @Test
+    @Config(qualifiers = "w320dp-h740dp-xhdpi", fontScale = 1.5f)
+    fun featureSearchCanRecoverFromNoMatchAndRoutesUnboundDevicesToLogin() {
+        viewModel.setThemeMode(ThemeMode.DARK)
+        composeRule.setContent { CampusApp(viewModel) }
+        preview("home-narrow")
+        act { viewModel.selectTab(MainTab.PROFILE) }
+        preview("profile-narrow")
+        composeRule.onNodeWithText("功能搜索").performClick()
+        val input = composeRule.onNodeWithTag("featureQuery")
+        preview("search-narrow")
+        assertTextFits("名称或首字母", maxLines = 1)
+        input.performTextReplacement("不存在的功能")
+        composeRule.onNodeWithText("未找到相关功能").assertIsDisplayed()
+        composeRule.onNodeWithContentDescription("清空搜索").performClick()
+        composeRule.onNodeWithText("考试安排").assertIsDisplayed()
+        input.performTextReplacement("洗衣机")
+        composeRule.onNodeWithText("洗衣").performClick()
+        check(viewModel.uiState.value.detailStack == listOf(DetailRoute.BindQzxy))
+        act { viewModel.closeDetail() }
+        composeRule.onNodeWithText("功能搜索").assertIsDisplayed()
+    }
+
+    @Test
+    @Config(qualifiers = "w320dp-h740dp-xhdpi", fontScale = 1.5f)
+    fun featureSearchNarrowHostLabelsFitAndPickupIsReadable() {
+        composeRule.setContent { CampusApp(viewModel) }
+        for (label in listOf("绑定趣智校园", "绑定喜鹊儿")) assertTextFits(label, maxLines = 1)
+        composeRule.onNodeWithTag("homeScroll").performScrollToNode(hasText("（新食堂）"))
+        preview("pickup-narrow")
+        assertTextFits("老食堂快递", maxLines = 1)
+        act { viewModel.selectTab(MainTab.PROFILE) }
+        for (label in listOf("已绑定服务", "已绑定设备")) assertTextFits(label, maxLines = 1)
+    }
+
+    @Test
+    @Config(qualifiers = "w320dp-h660dp-xhdpi", fontScale = 1.5f)
+    fun featureSearchKeepsSettingsDialogsUsableAndExternalResultsExplicit() {
+        composeRule.setContent { CampusApp(viewModel) }
+        composeRule.onNodeWithText("搜索校园功能").performClick()
+        val input = composeRule.onNodeWithTag("featureQuery")
+        input.performTextReplacement("京东")
+        input.performImeAction()
+        composeRule.onNodeWithText("快递取件 · 打开外部应用").assertIsDisplayed()
+        input.performTextReplacement("检查更新")
+        input.performImeAction()
+        composeRule.onNodeWithText("在线更新").assertIsDisplayed()
+        check(!viewModel.uiState.value.appUpdate.checking)
+        input.performTextReplacement("每月借阅目标")
+        composeRule.onNodeWithText("借阅目标").performClick()
+        preview("goal-narrow", dialog = true)
+        composeRule.onNodeWithText("20本").performScrollTo().assertIsDisplayed()
+        assertTextFits("20本", maxLines = 1)
+        composeRule.onNodeWithText("取消").performClick()
+        composeRule.onNodeWithText("功能搜索").performClick()
+        input.performTextReplacement("关于")
+        composeRule.onNodeWithText("关于与数据说明").performClick()
+        preview("about-narrow", dialog = true)
+        composeRule.onNodeWithText("知道了").assertIsDisplayed().performClick()
+        composeRule.onNodeWithText("账号与绑定").assertIsDisplayed()
+        check(viewModel.uiState.value.profileDialog == null)
+    }
+
+    @Test
+    fun featureSearchResolvesCurrentSessionAndDeviceOnlyOnSelection() {
+        val washer = searchFeatures("洗衣机").first()
+        fun open(query: String) {
+            viewModel.openDetail(DetailRoute.FeatureSearch)
+            searchFeatures(query).first().open(viewModel)
+        }
+        open("考试安排")
+        check(viewModel.uiState.value.detail == DetailRoute.BindXiqueer)
+        viewModel.closeDetail()
+        open("综合测评")
+        check(viewModel.uiState.value.detail == DetailRoute.SecondClassroomLogin)
+        viewModel.closeDetail()
+        open("宿舍报备")
+        check(viewModel.uiState.value.detail == DetailRoute.DormLogin)
+        viewModel.closeDetail()
+        viewModel.submitQzxyLogin("13800001111", "sample")
+        washer.open(viewModel)
+        check(viewModel.uiState.value.detail == DetailRoute.AddDevice)
+        viewModel.submitDeviceCode(sampleWasherDevice().macAddress)
+        viewModel.closeDetail()
+        washer.open(viewModel)
+        check(viewModel.uiState.value.detail == DetailRoute.Washer)
+        viewModel.closeDetail()
+        open("备份")
+        check(viewModel.uiState.value.profileDialog == ProfileDialog.BACKUP)
+        check(viewModel.uiState.value.tab == MainTab.PROFILE && viewModel.uiState.value.detail == null)
+        viewModel.selectTab(MainTab.HOME)
+        check(viewModel.uiState.value.profileDialog == null)
     }
 
     @Test
@@ -330,17 +1303,17 @@ class CampusAppScreenshotTest {
                     ),
                 ),
             )
-            viewModel.openDetail(DetailRoute.Personalization)
+            viewModel.openDetail(DetailRoute.Personalization())
         }
         settleImages()
         snap("23-personalization-glass")
         act {
-            composeRule.onNodeWithTag("personalizationScroll").performTouchInput { swipeUp() }
+            composeRule.onNodeWithText("玻璃").performClick()
         }
         settleImages()
         snap("23b-personalization-controls")
         act {
-            composeRule.onNodeWithTag("personalizationScroll").performTouchInput { swipeUp() }
+            composeRule.onNodeWithText("课表").performClick()
         }
         settleImages()
         snap("23c-personalization-timetable")
@@ -836,11 +1809,17 @@ class CampusAppScreenshotTest {
         composeRule.waitForIdle()
     }
 
-    private fun snap(name: String) {
+    // Only generate extra layout diagnostics on explicit screenshot runs.
+    private fun preview(name: String, dialog: Boolean = false, settleMs: Long = 60_000) {
+        if (!System.getenv("SLU_SCREENSHOT_DIR").isNullOrBlank()) snap(name, dialog, settleMs)
+    }
+
+    private fun snap(name: String, dialog: Boolean = false, settleMs: Long = 60_000) {
         // Let queued snackbars expire so they do not cover the captured page.
-        composeRule.mainClock.advanceTimeBy(60_000)
+        if (!dialog) composeRule.mainClock.advanceTimeBy(settleMs)
         composeRule.waitForIdle()
-        val bitmap = composeRule.onRoot().captureToImage().asAndroidBitmap()
+        val node = if (dialog) composeRule.onNode(isDialog()) else composeRule.onRoot()
+        val bitmap = node.captureToImage().asAndroidBitmap()
         FileOutputStream(File(screenshotDir, "$name.png")).use { stream ->
             bitmap.compress(Bitmap.CompressFormat.PNG, 100, stream)
         }

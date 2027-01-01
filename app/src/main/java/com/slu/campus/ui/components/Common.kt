@@ -27,9 +27,13 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
+import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowLeft
 import androidx.compose.material.icons.rounded.Info
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.CenterAlignedTopAppBar
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.Icon
@@ -71,11 +75,13 @@ fun CampusCard(
     containerColor: Color = MaterialTheme.colorScheme.surface,
     borderColor: Color? = null,
     contentPadding: PaddingValues = PaddingValues(0.dp),
+    glassControl: Boolean = false,
     content: @Composable ColumnScope.() -> Unit,
 ) {
     val appearance = LocalAppearanceConfig.current
     val isDark = isDarkSurface()
-    val shape = RoundedCornerShape(appearance.cardCornerRadiusDp.dp)
+    val shape = if (glassControl && onClick != null && appearance.glassStyle == GlassStyle.LIQUID_GLASS) CircleShape
+        else RoundedCornerShape(appearance.cardCornerRadiusDp.dp)
     val resolvedBorder = borderColor ?: MaterialTheme.colorScheme.outlineVariant.copy(
         alpha = if (isDark) 0.78f else 0.7f,
     )
@@ -89,13 +95,14 @@ fun CampusCard(
             shape = shape,
             solidColor = containerColor,
             solidBorderColor = resolvedBorder,
+            control = glassControl,
         )
     }
     if (onClick != null) {
         val interactionSource = remember { MutableInteractionSource() }
         Surface(
             onClick = onClick,
-            modifier = modifier.then(glassModifier).pressScale(interactionSource, pressedScale = 0.982f),
+            modifier = modifier.pressScale(interactionSource, pressedScale = 0.982f).then(glassModifier),
             shape = shape,
             color = if (solidStyle) containerColor else Color.Transparent,
             border = if (solidStyle) border else null,
@@ -117,6 +124,41 @@ fun CampusCard(
     }
 }
 
+/** A set of related actions shares one continuous lens, including the gaps. */
+@Composable
+internal fun HeaderActions(content: @Composable RowScope.() -> Unit) {
+    val liquid = LocalGlassScene.current != null
+    Row(
+        modifier = if (liquid) Modifier.liquidGlassSurface(CircleShape) else Modifier,
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(if (liquid) 0.dp else 8.dp),
+        content = content,
+    )
+}
+
+@Composable
+internal fun HeaderAction(
+    onClick: () -> Unit,
+    enabled: Boolean = true,
+    color: Color = MaterialTheme.colorScheme.surface,
+    borderColor: Color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.78f),
+    content: @Composable () -> Unit,
+) {
+    val liquid = LocalGlassScene.current != null
+    val interaction = remember { MutableInteractionSource() }
+    Surface(
+        onClick = onClick,
+        enabled = enabled,
+        modifier = Modifier.size(if (liquid) 48.dp else 40.dp)
+            .pressScale(interaction, enabled, pressedScale = 0.94f),
+        shape = CircleShape,
+        color = if (liquid) Color.Transparent else color,
+        border = if (liquid) null else BorderStroke(1.dp, borderColor),
+        interactionSource = interaction,
+        content = content,
+    )
+}
+
 /**
  * Elevated gradient hero card with layered radial highlights and a crisp 1dp glass edge.
  * Provides consistent depth across Home, Life, Device, YKT, Recharge, and Profile screens.
@@ -132,9 +174,9 @@ fun HeroCardContainer(
     val appearance = LocalAppearanceConfig.current
     val isDark = isDarkSurface()
     val shape = RoundedCornerShape(cornerRadius)
-    val glassHero = appearance.globalBgImagePath != null && appearance.glassStyle == GlassStyle.LIQUID_GLASS
+    val glassHero = appearance.glassStyle == GlassStyle.LIQUID_GLASS
     val borderBrush = if (glassHero) {
-        val spec = appearance.glassSpecularStrength.coerceIn(0f, 1f)
+        val spec = appearance.glassSpecularStrength.coerceIn(0f, 1f) * 0.68f
         Brush.linearGradient(
             colors = listOf(
                 Color.White.copy(alpha = (if (isDark) 0.38f else 0.68f) * spec),
@@ -179,7 +221,7 @@ fun HeroCardContainer(
             .clip(shape)
             .background(backgroundBrush)
             .then(if (glassHero) Modifier.background(sheenBrush, shape) else Modifier)
-            .border(width = if (glassHero) 1.25.dp else 1.dp, brush = borderBrush, shape = shape),
+            .border(width = if (glassHero) 0.8.dp else 1.dp, brush = borderBrush, shape = shape),
     ) {
         HeroDecorations(modifier = Modifier.matchParentSize())
         Column(modifier = Modifier.fillMaxWidth().padding(contentPadding), content = content)
@@ -189,6 +231,7 @@ fun HeroCardContainer(
 private fun glassHeroColors(gradient: List<Color>): List<Color> =
     gradient.map { it.copy(alpha = 0.90f) }
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun DetailScaffold(
     title: String,
@@ -199,11 +242,32 @@ fun DetailScaffold(
 ) {
     val appearance = LocalAppearanceConfig.current
     val colors = MaterialTheme.colorScheme
-    val hasPhoto = !opaqueBackground && appearance.globalBgImagePath != null
+    val hasPhoto = !opaqueBackground && (appearance.globalBgImagePath != null || LocalGlassScene.current != null)
     Scaffold(
         containerColor = if (hasPhoto) Color.Transparent else colors.background,
         topBar = {
-            Surface(color = if (hasPhoto) colors.surface.copy(alpha = 0.78f) else colors.background) {
+            if (!opaqueBackground && LocalGlassScene.current != null) {
+                CenterAlignedTopAppBar(
+                    title = {
+                        Text(title, style = MaterialTheme.typography.titleMedium,
+                            maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    },
+                    navigationIcon = {
+                        IconButton(onClick = onBack) {
+                            Box(Modifier.size(40.dp).liquidGlassSurface(CircleShape),
+                                contentAlignment = Alignment.Center) {
+                                Icon(Icons.AutoMirrored.Rounded.KeyboardArrowLeft, contentDescription = "返回",
+                                    tint = colors.onSurface, modifier = Modifier.size(28.dp))
+                            }
+                        }
+                    },
+                    actions = actions,
+                    colors = TopAppBarDefaults.topAppBarColors(containerColor = Color.Transparent),
+                    modifier = Modifier.background(Brush.verticalGradient(listOf(
+                        colors.background.copy(alpha = 0.62f), Color.Transparent,
+                    ))).padding(horizontal = 8.dp),
+                )
+            } else Surface(color = if (hasPhoto) colors.surface.copy(alpha = 0.78f) else colors.background) {
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()

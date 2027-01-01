@@ -309,8 +309,10 @@ class AuditRegressionTest {
         assertNull(otherSnap.order)
         assertTrue(otherSnap.occupiedByOthers)
 
-        qzxy.downResultQueue.add(null)
-        qzxy.usingQueue.add(QzxyUsingOrder(orderNo = "UNKNOWN-99", isOwner = null, snCode = dryer.snCode))
+        repeat(3) {
+            qzxy.downResultQueue.add(null)
+            qzxy.usingQueue.add(QzxyUsingOrder(orderNo = "UNKNOWN-99", isOwner = null, snCode = dryer.snCode))
+        }
         val unknownSnap = QzxyController.refreshHairdryer(qzxy, session, dryer)
         assertNull(unknownSnap.order)
         assertTrue(unknownSnap.ownershipUncertain)
@@ -345,6 +347,7 @@ class AuditRegressionTest {
         assertEquals(drinkA.macAddress, vm.uiState.value.qzxy.selectedDevice(LifeCategory.DRINKING)?.macAddress)
 
         // Start water on drinkA
+        vm.refreshLifeUsage(LifeCategory.DRINKING)
         qzxy.usingQueue.add(null)
         qzxy.downResultQueue.add(QzxyDownRateResult(orderNo = "DRINK-ORD-1", state = 1, result = 0))
         vm.startLifeWater(LifeCategory.DRINKING)
@@ -373,13 +376,15 @@ class AuditRegressionTest {
         qzxy.projectsValue = listOf(QzxyProject("905", "项目905"), QzxyProject("906", "项目906"))
         qzxy.deviceByMac[dryer.macAddress] = dryer
         val delayedQzxy = object : QzxyRemote by qzxy {
+            var reads = 0
             override suspend fun queryDownRateResult(session: QzxySession, snCode: String): QzxyDownRateResult? =
-                startGate.await()
+                if (++reads <= 2) null else startGate.await()
         }
         val vm = newVm(qzxyRemote = delayedQzxy)
         vm.submitQzxyLogin("13800001111", "pwd")
         vm.submitDeviceCode(dryer.macAddress)
 
+        vm.refreshHairdryer()
         vm.startHairdryer(qzxy.hairdryerModesValue.first())
         assertEquals("start", vm.uiState.value.qzxy.hairdryer.busy)
 
@@ -480,7 +485,7 @@ class AuditRegressionTest {
         vm.updateReminderSettings(ReminderSettings(deviceReminderEnabled = true))
 
         // Server restores active order without startedAtMs / modeTimeSeconds (0)
-        qzxy.downResultQueue.add(QzxyDownRateResult(orderNo = "HAIR-RESTORED", modeName = "模式一"))
+        qzxy.downResultQueue.add(QzxyDownRateResult(orderNo = "HAIR-RESTORED", modeName = "模式一", isOwner = true))
         qzxy.consumeQueue.add(null)
         vm.refreshHairdryer()
 
@@ -771,13 +776,11 @@ class AuditRegressionTest {
         }
         src.recycle()
 
-        val method = BackgroundImageStore::class.java.getDeclaredMethod(
-            "decodeLegacy",
-            Context::class.java,
-            Uri::class.java,
+        val decoded = BackgroundImageStore.decodeLegacy(
+            tempFile,
+            androidx.compose.ui.unit.IntSize(64, 48),
+            4 * 1024 * 1024,
         )
-        method.isAccessible = true
-        val decoded = method.invoke(BackgroundImageStore, app, Uri.fromFile(tempFile)) as Bitmap?
         assertNotNull(decoded)
         assertEquals(64, decoded!!.width)
         assertEquals(48, decoded.height)

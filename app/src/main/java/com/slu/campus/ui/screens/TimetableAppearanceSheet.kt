@@ -7,12 +7,10 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Text
-import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import com.slu.campus.data.AppearanceConfig
@@ -20,7 +18,6 @@ import com.slu.campus.data.TimetableAppearance
 import com.slu.campus.ui.components.PrimaryActionButton
 import com.slu.campus.ui.components.TimetableAppearanceControls
 
-@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun TimetableAppearanceSheet(
     appearance: AppearanceConfig,
@@ -28,21 +25,19 @@ fun TimetableAppearanceSheet(
     onPickBackground: () -> Unit,
     onClearBackground: () -> Unit,
     onUpdate: (TimetableAppearance) -> Unit,
+    onPreview: (TimetableAppearance) -> Unit,
+    onFinish: () -> Unit,
     onDismiss: () -> Unit,
 ) {
+    DisposableEffect(onFinish) { onDispose { onFinish() } }
     val colors = MaterialTheme.colorScheme
-    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
-    ModalBottomSheet(
-        onDismissRequest = onDismiss,
-        sheetState = sheetState,
-        containerColor = colors.surface,
-    ) {
+    TimetableSheet(onDismiss) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
                 .verticalScroll(rememberScrollState())
                 .padding(horizontal = 20.dp)
-                .padding(bottom = 28.dp),
+                .padding(top = 14.dp, bottom = 28.dp),
         ) {
             Text(
                 text = "课表外观",
@@ -62,6 +57,8 @@ fun TimetableAppearanceSheet(
                 onPickBackground = onPickBackground,
                 onClearBackground = onClearBackground,
                 onUpdate = onUpdate,
+                onPreview = onPreview,
+                onFinish = onFinish,
             )
             Spacer(modifier = Modifier.height(14.dp))
             PrimaryActionButton(

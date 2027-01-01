@@ -4,7 +4,10 @@ import com.slu.campus.online.ble.BleDeviceState
 import com.slu.campus.online.ble.BleDownRateData
 import com.slu.campus.online.ble.BleUploadResult
 
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -26,6 +29,7 @@ private class FakeQzxyRemote : QzxyRemote {
     var startWaterCalls = 0
     var closeCalls = 0
     var washerStatusCalls = 0
+    var lastOrderCalls = 0
 
     override suspend fun queryUsing(session: QzxySession, snCode: String): QzxyUsingOrder? {
         usingCalls++
@@ -60,7 +64,10 @@ private class FakeQzxyRemote : QzxyRemote {
     override suspend fun startWasher(session: QzxySession, device: QzxyDeviceInfo, modeId: Int): WasherStartResponse =
         startWasherResponse
 
-    override suspend fun lastOrderByMac(session: QzxySession, device: QzxyDeviceInfo): WasherLastOrder? = lastOrder
+    override suspend fun lastOrderByMac(session: QzxySession, device: QzxyDeviceInfo): WasherLastOrder? {
+        lastOrderCalls++
+        return lastOrder
+    }
 
     override suspend fun login(telephone: String, rawPassword: String): QzxySession = TODO()
     override suspend fun requestSmsCode(telephone: String) = TODO()
@@ -103,6 +110,7 @@ private class FakeQzxyRemote : QzxyRemote {
     ) = TODO()
 }
 
+@OptIn(ExperimentalCoroutinesApi::class)
 class QzxyControllerTest {
 
     private val session = QzxySession("code", "uid", "aid", "pid", "13800001111")
@@ -360,12 +368,12 @@ class QzxyControllerTest {
                 liquidOrderStatus = 0,
             ),
         )
-        // Device-perspective last order has null liquidOrderStatus, parsed conservatively as 1.
+        // Device-perspective last order really omits the status. Explicitly finished orders stay finished.
         remote.lastOrder = WasherLastOrder(
             orderKey = "13202612261937588881",
             typeName = "快速洗",
             modeTimeSeconds = 1500,
-            liquidOrderStatus = 1,
+            liquidOrderStatus = null,
             consumeDate = "2026-12-26 19:37:58",
             accountId = "17900",
         )
@@ -376,6 +384,232 @@ class QzxyControllerTest {
         assertEquals("13202612261937588881", snapshot.lastOrder!!.orderKey)
         assertEquals(0, snapshot.lastOrder!!.liquidOrderStatus)
         assertTrue(snapshot.lastOrder!!.isRunning)
+    }
+
+    @Test
+    fun `refreshWasher treats a long-expired order without status as historical`() = runBlocking {
+        val remote = FakeQzxyRemote()
+        remote.washerStatuses.add(WasherStatus(isOwner = true))
+        remote.lastOrder = WasherLastOrder(
+            orderKey = "OLD-ORDER",
+            typeName = "标准洗",
+            modeTimeSeconds = 2100,
+            liquidOrderStatus = null,
+            consumeDate = "2026-12-31 13:00:00",
+        )
+        val nowMs = parseServerTimeMs("2026-12-31 17:00:00")!!
+        val snapshot = QzxyController.refreshWasher(remote, session, device, nowMs)
+        assertFalse(snapshot.ownRunning)
+        assertFalse(snapshot.othersRunning)
+        assertTrue(snapshot.lastOrder?.isFinished == true)
+    }
+
+    @Test
+    fun `refreshWasher keeps an order without status pending while its programme could still run`() = runTest {
+        val remote = FakeQzxyRemote()
+        remote.washerStatuses.add(WasherStatus(isOwner = true))
+        remote.lastOrder = WasherLastOrder(
+            orderKey = "RECENT-ORDER",
+            typeName = "标准洗",
+            modeTimeSeconds = 2100,
+            liquidOrderStatus = null,
+            consumeDate = "2026-12-31 16:20:00",
+        )
+        val nowMs = parseServerTimeMs("2026-12-31 17:00:00")!!
+        val failure = runCatching { QzxyController.refreshWasher(remote, session, device, nowMs) }.exceptionOrNull()
+        assertEquals("设备订单状态不明确，请稍后刷新", failure?.message)
+        assertEquals(3, remote.washerStatusCalls)
+        assertEquals(3, remote.lastOrderCalls)
+        assertTrue(testScheduler.currentTime in 1L..5_000L)
+    }
+
+    @Test
+    fun `a delayed busy signal resolves a redacted recent order and stops retries`() = runTest {
+        val remote = FakeQzxyRemote()
+        remote.washerStatuses.addAll(listOf(WasherStatus(), WasherStatus(isOwner = false)))
+        remote.lastOrder = WasherLastOrder(
+            orderKey = "recent", modeTimeSeconds = 2100, consumeDate = "2027-01-01 15:00:00",
+        )
+        val result = runCatching {
+            QzxyController.refreshWasher(remote, session, device, parseServerTimeMs("2027-01-01 15:05:00")!!)
+        }
+        assertTrue(result.getOrNull()?.othersRunning == true)
+        assertFalse(result.getOrThrow().ownRunning)
+        assertEquals(2, remote.washerStatusCalls)
+        assertEquals(2, remote.lastOrderCalls)
+    }
+
+    @Test
+    fun `a failed account read and a failed device read from different rounds cannot combine into idle`() = runTest {
+        var statusCalls = 0
+        var deviceCalls = 0
+        val remote = object : QzxyRemote by FakeQzxyRemote() {
+            override suspend fun washerStatus(session: QzxySession, device: QzxyDeviceInfo): WasherStatus {
+                if (++statusCalls % 2 == 0) throw OnlineException("account unavailable")
+                return WasherStatus()
+            }
+            override suspend fun lastOrderByMac(session: QzxySession, device: QzxyDeviceInfo): WasherLastOrder? {
+                if (++deviceCalls % 2 == 1) throw OnlineException("device unavailable")
+                return null
+            }
+        }
+        val result = runCatching { QzxyController.refreshWasher(remote, session, device) }
+        assertTrue(result.exceptionOrNull() is OnlineException)
+        assertEquals(3, statusCalls)
+        assertEquals(3, deviceCalls)
+    }
+
+    @Test
+    fun `a failed account request cannot hide a definite foreign running order`() = runTest {
+        val remote = object : QzxyRemote by FakeQzxyRemote() {
+            override suspend fun washerStatus(session: QzxySession, device: QzxyDeviceInfo): WasherStatus =
+                throw java.io.IOException("offline")
+            override suspend fun lastOrderByMac(session: QzxySession, device: QzxyDeviceInfo) =
+                WasherLastOrder(liquidOrderStatus = 0, accountId = "other")
+        }
+        val result = runCatching { QzxyController.refreshWasher(remote, session, device) }
+        assertTrue(result.getOrNull()?.othersRunning == true)
+        assertEquals(0L, testScheduler.currentTime)
+    }
+
+    @Test
+    fun `matching liquid order numbers identify my running order even with a separate time ID`() = runTest {
+        val fake = FakeQzxyRemote()
+        fake.washerStatuses.add(WasherStatus(
+            orderKey = "time-id", liquidOrderNo = "order-id", accountId = session.accountId,
+        ))
+        fake.lastOrder = WasherLastOrder(
+            orderKey = "order-id", liquidOrderStatus = 0, accountId = session.accountId,
+        )
+        val result = QzxyController.refreshWasher(fake, session, device)
+        assertTrue(result.ownRunning)
+        assertFalse(result.othersRunning)
+    }
+
+    @Test
+    fun `a single order cannot be both active and finished across endpoints`() = runTest {
+        for (accountCode in listOf(0, 1)) {
+            val fake = FakeQzxyRemote()
+            repeat(3) {
+                fake.washerStatuses.add(WasherStatus(orderKey = "same", liquidOrderStatus = accountCode))
+            }
+            fake.lastOrder = WasherLastOrder(orderKey = "same", liquidOrderStatus = 1 - accountCode)
+            val read = runCatching { QzxyController.refreshWasher(fake, session, device) }
+            assertTrue(read.exceptionOrNull() is OnlineException)
+            assertEquals(3, fake.washerStatusCalls)
+            assertEquals(3, fake.lastOrderCalls)
+        }
+    }
+
+    @Test
+    fun `a rate limit stops the entire read even when the other endpoint is down`() = runTest {
+        val fake = FakeQzxyRemote()
+        var orderCalls = 0
+        val remote = object : QzxyRemote by fake {
+            override suspend fun washerStatus(session: QzxySession, device: QzxyDeviceInfo): WasherStatus =
+                throw OnlineException("unavailable", code = 503)
+            override suspend fun lastOrderByMac(session: QzxySession, device: QzxyDeviceInfo): WasherLastOrder? {
+                orderCalls++
+                throw OnlineException("rate limited", code = 429)
+            }
+        }
+        val failure = runCatching { QzxyController.refreshWasher(remote, session, device) }.exceptionOrNull()
+        assertEquals(429, (failure as OnlineException).code)
+        assertEquals(1, orderCalls)
+        assertEquals(0L, testScheduler.currentTime)
+    }
+
+    @Test
+    fun `a hanging device lookup is cancelled before retrying both reads`() = runTest {
+        val fake = FakeQzxyRemote()
+        var reads = 0
+        var cancelled = false
+        val remote = object : QzxyRemote by fake {
+            override suspend fun lastOrderByMac(session: QzxySession, device: QzxyDeviceInfo): WasherLastOrder? {
+                if (++reads == 1) {
+                    try {
+                        kotlinx.coroutines.awaitCancellation()
+                    } finally {
+                        cancelled = true
+                    }
+                }
+                return WasherLastOrder(liquidOrderStatus = 0, accountId = "other")
+            }
+        }
+        val result = QzxyController.refreshWasher(remote, session, device)
+        assertTrue(cancelled)
+        assertTrue(result.othersRunning)
+        assertEquals(2, fake.washerStatusCalls)
+        assertEquals(2, reads)
+        assertEquals(4_800L, testScheduler.currentTime)
+    }
+
+    @Test
+    fun `expired sessions and cancellations stop reads immediately`() = runTest {
+        for (error in listOf(OnlineException("expired", sessionExpired = true), CancellationException())) {
+            val fake = FakeQzxyRemote()
+            val remote = object : QzxyRemote by fake {
+                override suspend fun washerStatus(session: QzxySession, device: QzxyDeviceInfo): WasherStatus =
+                    throw error
+            }
+            val failure = runCatching { QzxyController.refreshWasher(remote, session, device) }.exceptionOrNull()
+            assertEquals(error.javaClass, failure?.javaClass)
+            if (error is OnlineException) assertTrue((failure as OnlineException).sessionExpired)
+            assertEquals(0, fake.lastOrderCalls)
+            assertEquals(0L, testScheduler.currentTime)
+        }
+    }
+
+    @Test
+    fun `status retries do not multiply order confirmation polls or submit twice`() = runTest {
+        val fake = FakeQzxyRemote()
+        fake.lastOrder = WasherLastOrder(orderKey = "unclear")
+        var submissions = 0
+        val remote = object : QzxyRemote by fake {
+            override suspend fun startWasher(session: QzxySession, device: QzxyDeviceInfo, modeId: Int): WasherStartResponse {
+                submissions++
+                return WasherStartResponse(false, WasherStartData(orderKey = "new"), null)
+            }
+        }
+        val result = QzxyController.startWasherAndConfirm(remote, session, device, mode, attempts = 2, delayMs = 0)
+        assertTrue(result is WasherStartOutcome.Started && !result.confirmed)
+        assertEquals(1, submissions)
+        assertEquals(2, fake.washerStatusCalls)
+        assertEquals(2, fake.lastOrderCalls)
+    }
+
+    @Test
+    fun `unavailable dryer primary plus empty backup never proves idle`() = runTest {
+        val fake = FakeQzxyRemote()
+        val remote = object : QzxyRemote by fake {
+            override suspend fun queryDownRateResult(session: QzxySession, snCode: String): QzxyDownRateResult? =
+                throw OnlineException("unavailable")
+        }
+        val snapshot = QzxyController.refreshHairdryer(remote, session, device)
+        assertTrue(snapshot.ownershipUncertain)
+        assertNull(snapshot.order)
+        assertEquals(3, fake.usingCalls)
+    }
+
+    @Test
+    fun `dryer cannot restore an unowned order or query its settlement`() = runTest {
+        val fake = FakeQzxyRemote()
+        repeat(3) { fake.downResults.add(QzxyDownRateResult(orderNo = "anonymous")) }
+        val result = QzxyController.refreshHairdryer(fake, session, device)
+        assertTrue(result.ownershipUncertain)
+        assertNull(result.order)
+        assertEquals(0, fake.consumeCalls)
+        assertEquals(3, fake.downCalls)
+    }
+
+    @Test
+    fun `a redacted running order cannot confirm valve closure`() = runTest {
+        val fake = FakeQzxyRemote()
+        repeat(2) { fake.usingResults.add(QzxyUsingOrder(isOwner = false)) }
+        val result = QzxyController.stopAndSettle(fake, session, "SN-1", "mine", verifyAttempts = 2)
+        assertFalse(result.closedConfirmed)
+        assertEquals(0, fake.consumeCalls)
+        assertEquals(1, fake.closeCalls)
     }
 
     @Test
@@ -396,7 +630,7 @@ class QzxyControllerTest {
         assertEquals("电吹风模式一", started.status?.modeName)
         assertEquals(1, remote.downCalls)
 
-        remote.downResults.add(QzxyDownRateResult(orderNo = "HAIR-1", modeName = "电吹风模式一"))
+        remote.downResults.add(QzxyDownRateResult(orderNo = "HAIR-1", modeName = "电吹风模式一", isOwner = true))
         remote.consumeResults.add(null)
         val active = QzxyController.refreshHairdryer(remote, session, device)
         assertEquals("HAIR-1", active.order?.orderNo)
@@ -406,7 +640,7 @@ class QzxyControllerTest {
 
         remote.downResults.add(QzxyDownRateResult(orderNo = "HAIR-1"))
         remote.consumeResults.add(QzxyConsumeResult(0.10, "2026-12-19 22:30:00", "HAIR-1"))
-        val settled = QzxyController.refreshHairdryer(remote, session, device)
+        val settled = QzxyController.refreshHairdryer(remote, session, device, existing = active.order)
         assertNull(settled.order)
         assertEquals(0.10, settled.completedConsume!!.amountYuan, 0.001)
         assertEquals(0, remote.usingCalls)

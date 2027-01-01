@@ -138,7 +138,7 @@ class CampusViewModel @JvmOverloads constructor(
             this@CampusViewModel.pushDetail(stack, route)
         override fun openDetail(route: DetailRoute) = this@CampusViewModel.openDetail(route)
         override fun closeDetail() = this@CampusViewModel.closeDetail()
-        override fun selectTab(tab: MainTab) = this@CampusViewModel.selectTab(tab)
+        override fun selectTab(tab: MainTab) = this@CampusViewModel.showTab(tab)
         override fun syncDeviceReminders() = this@CampusViewModel.syncDeviceReminders()
         override fun cancelDeviceReminders() = this@CampusViewModel.cancelDeviceReminders()
         override fun maybeNotifyYktLowBalance(walletCents: Long?) =
@@ -460,13 +460,34 @@ class CampusViewModel @JvmOverloads constructor(
 
     private fun pushDetail(stack: List<DetailRoute>, route: DetailRoute): List<DetailRoute> {
         if (stack.lastOrNull() == route) return stack
-        return stack.filterNot { it == route } + route
+        // A search is transient. Back from a result should return to the original screen.
+        return stack.filterNot { it == route || it == DetailRoute.FeatureSearch } + route
     }
 
     fun selectTab(tab: MainTab) {
-        if (_uiState.value.detail != null || _uiState.value.qzxy.ble.connected) qzxyController.disconnectBleTransport()
-        _uiState.update { it.copy(tab = tab, detailStack = emptyList()) }
+        showTab(tab)
         if (tab == MainTab.TIMETABLE) focusXqeCurrentWeek()
+    }
+
+    // An explicit calendar or course link supplies its own target week.
+    private fun showTab(tab: MainTab) {
+        if (_uiState.value.detail != null || _uiState.value.qzxy.ble.connected) qzxyController.disconnectBleTransport()
+        _uiState.update {
+            it.copy(tab = tab, detailStack = emptyList(), timetablePanel = TimetablePanel.COURSES, profileDialog = null)
+        }
+    }
+
+    fun selectTimetablePanel(panel: TimetablePanel) {
+        _uiState.update { it.copy(timetablePanel = panel) }
+    }
+
+    fun openProfileDialog(dialog: ProfileDialog) {
+        if (_uiState.value.tab != MainTab.PROFILE || _uiState.value.detail != null) selectTab(MainTab.PROFILE)
+        _uiState.update { it.copy(profileDialog = dialog) }
+    }
+
+    fun dismissProfileDialog() {
+        _uiState.update { it.copy(profileDialog = null) }
     }
 
     fun openDetail(route: DetailRoute) {
@@ -594,13 +615,29 @@ class CampusViewModel @JvmOverloads constructor(
         store.saveMonthlyBudgetYuan(normalized)
     }
 
-    fun updateAppearance(config: AppearanceConfig) {
+    // Slider gestures can update the preview many times. Persist only the final value.
+    private var appearancePending = false
+
+    fun previewAppearance(config: AppearanceConfig) {
         val normalized = config.normalized()
+        if (normalized == _uiState.value.appearance) return
         _uiState.update { it.copy(appearance = normalized) }
-        store.saveAppearance(normalized)
+        appearancePending = true
+    }
+
+    fun commitAppearance() {
+        if (!appearancePending) return
+        store.saveAppearance(_uiState.value.appearance)
+        appearancePending = false
+    }
+
+    fun updateAppearance(config: AppearanceConfig) {
+        previewAppearance(config)
+        commitAppearance()
     }
 
     fun resetAppearance() {
+        appearancePending = false
         _uiState.update {
             it.copy(
                 appearance = AppearanceConfig(),
@@ -1111,6 +1148,7 @@ class CampusViewModel @JvmOverloads constructor(
         if (state.ykt.isLoggedIn) refreshYktBalance(announce = false)
     }
     fun refreshBoundDeviceStatuses() = qzxyController.refreshBoundDeviceStatuses()
+    fun refreshVisibleWashers() = qzxyController.refreshBoundDeviceStatuses(washersOnly = true)
     fun loadQzxyProjects(force: Boolean = false) = qzxyController.loadProjects(force)
     fun switchQzxyProject(project: QzxyProject): Boolean = qzxyController.switchProject(project)
     fun rechargeProject(project: QzxyProject) = qzxyController.rechargeProject(project)

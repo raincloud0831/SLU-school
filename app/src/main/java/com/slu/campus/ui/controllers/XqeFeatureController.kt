@@ -565,12 +565,10 @@ internal class XqeFeatureController(
         selectDay(day)
         val currentTerm = current.terms.firstOrNull { it.isCurrent }
         if (currentTerm != null && current.selectedTerm?.code != currentTerm.code) {
-            selectTerm(currentTerm, preferCurrentWeek = true)
+            selectTerm(currentTerm, requestedWeek = week)
             return
         }
-        if (host.state.xqe.selectedWeek != targetWeek) {
-            selectWeek(targetWeek)
-        }
+        if (current.selectedTerm == null) focusCurrentWeek() else selectWeek(targetWeek)
     }
 
     fun focusCurrentWeek() {
@@ -606,7 +604,7 @@ internal class XqeFeatureController(
         }
     }
 
-    fun selectTerm(term: XqeTerm, preferCurrentWeek: Boolean = false) {
+    fun selectTerm(term: XqeTerm, preferCurrentWeek: Boolean = false, requestedWeek: Int? = null) {
         val current = host.state.xqe
         val session = current.session ?: return
         if ("timetable" in current.loading) return
@@ -621,7 +619,8 @@ internal class XqeFeatureController(
                     val first = xqeRemote.weekTimetable(activeSession, term.code, 1, periods)
                     val maxWeek = first.maxWeek.coerceAtLeast(1)
                     val currentWeek = weekOfTerm(first.firstMonday, LocalDate.now(), maxWeek)
-                    val targetWeek = if (term.isCurrent || preferCurrentWeek) currentWeek else 1
+                    val targetWeek = requestedWeek?.coerceIn(1, maxWeek)
+                        ?: if (term.isCurrent || preferCurrentWeek) currentWeek else 1
                     val week = if (targetWeek == 1) first else xqeRemote.weekTimetable(activeSession, term.code, targetWeek, periods)
                     XqeTermResult(periods, week, currentWeek, maxWeek, targetWeek)
                 }
@@ -675,7 +674,8 @@ internal class XqeFeatureController(
                     if (cached != null && sample != null) {
                         val computedMax = maxOf(cached.maxWeek, sample.maxWeek).coerceAtLeast(1)
                         val computedCurrent = weekOfTerm(sample.firstMonday, LocalDate.now(), computedMax)
-                        val targetWeek = if (term.isCurrent || preferCurrentWeek) computedCurrent else 1
+                        val targetWeek = requestedWeek?.coerceIn(1, computedMax)
+                            ?: if (term.isCurrent || preferCurrentWeek) computedCurrent else 1
                         val rawCached = cached.weekFor(term.code, targetWeek) ?: sample
                         val (scopedRooms, scopedTimes) = loadScopedOverrides(session, term.code)
                         rawCurrentWeek = rawCached

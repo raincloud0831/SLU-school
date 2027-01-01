@@ -41,6 +41,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -53,6 +54,9 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.repeatOnLifecycle
 import com.slu.campus.domain.formatClock
 import com.slu.campus.domain.formatMoney
 import com.slu.campus.domain.formatYuan
@@ -77,6 +81,7 @@ import com.slu.campus.ui.components.PrimaryActionButton
 import com.slu.campus.ui.components.SecondaryActionButton
 import com.slu.campus.ui.components.StatusBadge
 import com.slu.campus.ui.components.pressScale
+import com.slu.campus.ui.statusKey
 import com.slu.campus.ui.theme.heroHairdryerGradient
 import kotlinx.coroutines.delay
 
@@ -97,24 +102,32 @@ fun HairdryerScreen(
     val bleUnsupported = device?.isBle == true
 
     var selectedModeId by rememberSaveable { mutableStateOf<Int?>(null) }
-    var confirmMode by remember { mutableStateOf<WasherMode?>(null) }
+    var confirmMode by remember(device?.statusKey) { mutableStateOf<WasherMode?>(null) }
     var showUnbindDialog by remember { mutableStateOf(false) }
     var renameCandidate by remember { mutableStateOf<QzxyDeviceInfo?>(null) }
     var nowMs by remember { mutableLongStateOf(System.currentTimeMillis()) }
 
-    LaunchedEffect(device?.macAddress, session?.loginCode) {
+    val lifecycleOwner = LocalLifecycleOwner.current
+    LaunchedEffect(lifecycleOwner, device?.statusKey, session?.userId, bleUnsupported) {
         if (session != null && device != null && !bleUnsupported) {
-            viewModel.refreshHairdryer()
-            viewModel.loadHairdryerModes()
-        }
-    }
-    LaunchedEffect(order?.isActive, order?.orderNo) {
-        if (order?.isActive == true) {
-            while (true) {
-                nowMs = System.currentTimeMillis()
-                delay(1000)
+            lifecycleOwner.lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
+                viewModel.refreshHairdryer()
+                viewModel.loadHairdryerModes()
             }
         }
+    }
+    LaunchedEffect(lifecycleOwner, active, order?.orderNo) {
+        if (active) {
+            lifecycleOwner.lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
+                while (true) {
+                    nowMs = System.currentTimeMillis()
+                    delay(1000)
+                }
+            }
+        }
+    }
+    LaunchedEffect(hairdryer.occupiedMessage, active, hairdryer.refreshedAtMs, device?.isOnline) {
+        if (active || hairdryer.occupiedMessage != null || hairdryer.refreshedAtMs == null || device?.isOnline != true) confirmMode = null
     }
     LaunchedEffect(hairdryer.modes) {
         val modes = hairdryer.modes
@@ -275,17 +288,17 @@ fun HairdryerScreen(
                                             )
                                         }
                                         Spacer(modifier = Modifier.height(6.dp))
-                                        Text(
-                                            text = "设备当前不可用",
-                                            style = MaterialTheme.typography.titleLarge,
-                                            color = colors.secondary,
-                                        )
-                                        Spacer(modifier = Modifier.height(4.dp))
-                                        Text(
-                                            text = hairdryer.occupiedMessage,
-                                            style = MaterialTheme.typography.bodySmall,
-                                            color = colors.onSurfaceVariant,
-                                        )
+                                        if (hairdryer.ownershipUncertain) {
+                                            Text(hairdryer.occupiedMessage, style = MaterialTheme.typography.bodyMedium)
+                                        } else {
+                                            Text(
+                                                "他人使用中",
+                                                style = MaterialTheme.typography.titleLarge,
+                                                color = colors.onSurface,
+                                            )
+                                            Spacer(Modifier.height(12.dp))
+                                            OccupiedHairdryerTime(hairdryer.occupiedUntilMs)
+                                        }
                                         Spacer(modifier = Modifier.height(14.dp))
                                         SecondaryActionButton(
                                             text = if (busy == "refresh") "正在刷新…" else "刷新吹风机状态",
@@ -293,6 +306,29 @@ fun HairdryerScreen(
                                             onClick = { viewModel.refreshHairdryer(true) },
                                             leadingIcon = Icons.Rounded.Refresh,
                                         )
+                                    } else if (hairdryer.refreshedAtMs == null || !device.isOnline) {
+                                        if (busy == "refresh" || busy == "start") {
+                                            LoadingRow("正在核对吹风机状态…")
+                                        } else {
+                                            Text(
+                                                if (device.isOnline) "状态待确认" else "设备离线",
+                                                style = MaterialTheme.typography.titleLarge,
+                                                color = colors.onSurface,
+                                            )
+                                            Spacer(Modifier.height(6.dp))
+                                            Text(
+                                                "暂时无法确认吹风机是否空闲，请刷新后再试。",
+                                                style = MaterialTheme.typography.bodyMedium,
+                                                color = colors.onSurfaceVariant,
+                                            )
+                                            Spacer(Modifier.height(14.dp))
+                                            SecondaryActionButton(
+                                                text = "刷新吹风机状态",
+                                                enabled = busy == null,
+                                                onClick = { viewModel.refreshHairdryer(true) },
+                                                leadingIcon = Icons.Rounded.Refresh,
+                                            )
+                                        }
                                     } else {
                                         Row(verticalAlignment = Alignment.CenterVertically) {
                                             Text(
@@ -459,7 +495,7 @@ fun HairdryerScreen(
 
                     Spacer(modifier = Modifier.height(14.dp))
                     InfoNote(
-                        "联网吹风机使用 modeOrder 启动，启动结果通过 downRateResult 确认，结束后通过 consumeResult 确认结算；部分接口对吹风机可能返回空数据，因此本应用不会仅凭空数据判断已停止，也不会自动重复下单。蓝牙直连吹风机与独立烘干机暂不支持。",
+                        "联网吹风机的剩余时间仅供参考。使用结束后请刷新确认，结算以平台账单为准。暂不支持蓝牙直连吹风机和独立烘干机。",
                     )
                     Spacer(modifier = Modifier.height(10.dp))
                     val canUnbind = busy == null && !active
@@ -728,5 +764,47 @@ private fun HairdryerMetric(
                 overflow = TextOverflow.Ellipsis,
             )
         }
+    }
+}
+
+/** This timer only redraws its own text while the detail page is in the foreground. */
+@Composable
+internal fun OccupiedHairdryerTime(untilMs: Long?, compact: Boolean = false) {
+    val colors = MaterialTheme.colorScheme
+    if (untilMs == null) {
+        Text("设备未提供剩余时间", style = MaterialTheme.typography.bodyMedium, color = colors.onSurfaceVariant)
+        return
+    }
+    val owner = LocalLifecycleOwner.current
+    fun secondsLeft() = ((untilMs - System.currentTimeMillis() + 999) / 1_000).coerceAtLeast(0).toInt()
+    var seconds by remember(untilMs) { mutableIntStateOf(secondsLeft()) }
+    LaunchedEffect(owner, untilMs, compact) {
+        owner.lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
+            while (true) {
+                seconds = secondsLeft()
+                if (seconds == 0) break
+                // Overview cards change only when the rounded minute changes.
+                val step = if (compact) (seconds - 1) % 60 + 1 else 1
+                delay(step * 1000L)
+            }
+        }
+    }
+    if (compact) {
+        Text(
+            text = if (seconds > 0) "预计剩余 ${(seconds + 59) / 60} 分钟" else "已到预计时间，请刷新",
+            style = MaterialTheme.typography.labelMedium,
+            color = colors.primary,
+        )
+    } else if (seconds > 0) {
+        Text("预计剩余", color = colors.onSurfaceVariant, style = MaterialTheme.typography.bodyMedium)
+        Text(
+            formatClock(seconds),
+            style = MaterialTheme.typography.headlineLarge.copy(fontFeatureSettings = "tnum"),
+            fontWeight = FontWeight.Bold,
+            color = colors.primary,
+        )
+        Text("实际结束时间以设备为准", style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant)
+    } else {
+        Text("预计时间已到，请刷新确认设备状态", style = MaterialTheme.typography.bodyMedium, color = colors.onSurfaceVariant)
     }
 }

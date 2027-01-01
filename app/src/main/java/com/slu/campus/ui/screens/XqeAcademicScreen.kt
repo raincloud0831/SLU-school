@@ -8,6 +8,8 @@ import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -18,15 +20,16 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.EventNote
 import androidx.compose.material.icons.automirrored.rounded.MenuBook
-import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.Delete
@@ -59,17 +62,24 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.style.LineBreak
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import com.slu.campus.online.XqeGradeFlag
-import com.slu.campus.online.XqeGradePassStatus
+import androidx.compose.ui.window.DialogProperties
 import com.slu.campus.online.XqeCustomExam
 import com.slu.campus.online.XqeEvaluationQuestion
 import com.slu.campus.online.XqeEvaluationTask
+import com.slu.campus.online.XqeExamItem
+import com.slu.campus.online.XqeGradeFlag
+import com.slu.campus.online.XqeGradePassStatus
 import com.slu.campus.online.formatCacheTimestamp
+import com.slu.campus.ui.AcademicCenterTab
 import com.slu.campus.ui.CampusUiState
 import com.slu.campus.ui.CampusViewModel
 import com.slu.campus.ui.DetailRoute
@@ -85,19 +95,13 @@ import com.slu.campus.ui.components.PagePadding
 import com.slu.campus.ui.components.PrimaryActionButton
 import com.slu.campus.ui.components.SectionHeader
 import com.slu.campus.ui.components.SecondaryActionButton
+import com.slu.campus.ui.components.SectionTabs
 import com.slu.campus.ui.components.StatusBadge
 import com.slu.campus.ui.theme.heroBlueGradient
 import java.util.Locale
 
-private enum class AcademicCenterTab(val label: String) {
-    GRADES("学业成绩"),
-    EXAMS("考试安排"),
-    EVALUATION("学生评教"),
-    TRAINING_PLAN("培养方案"),
-}
-
 /**
- * Focused academic & exam center (学业成绩 · 考试安排 · 培养方案).
+ * Focused academic & exam center (学业成绩 · 考试安排 · 学生评教 · 培养方案).
  * Free classrooms and school calendar live directly inside TimetableScreen where students expect them.
  */
 @Composable
@@ -162,7 +166,7 @@ fun XqeAcademicScreen(
                 EmptyState(
                     icon = Icons.Rounded.School,
                     title = "尚未绑定喜鹊儿教务",
-                    description = "绑定喜鹊儿账号后即可只读查看学业成绩、考试安排与培养方案计划学分。",
+                    description = "绑定喜鹊儿后可查看成绩、考试和培养方案，也可参与学生评教。",
                     actionLabel = "去绑定喜鹊儿",
                     onAction = { viewModel.openDetail(DetailRoute.BindXiqueer) },
                 )
@@ -176,37 +180,11 @@ fun XqeAcademicScreen(
             verticalArrangement = Arrangement.spacedBy(14.dp),
         ) {
             item {
-                Surface(
-                    modifier = Modifier.fillMaxWidth(),
-                    shape = RoundedCornerShape(16.dp),
-                    color = colors.surface.copy(alpha = 0.82f),
-                    border = BorderStroke(1.dp, colors.outlineVariant.copy(alpha = 0.6f)),
-                ) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth().padding(4.dp),
-                        horizontalArrangement = Arrangement.spacedBy(4.dp),
-                    ) {
-                        AcademicCenterTab.entries.forEachIndexed { idx, item ->
-                            val selected = idx == selectedTab
-                            Surface(
-                                onClick = { selectedTab = idx },
-                                modifier = Modifier.weight(1f),
-                                shape = RoundedCornerShape(12.dp),
-                                color = if (selected) colors.primary else Color.Transparent,
-                            ) {
-                                Text(
-                                    text = item.label,
-                                    style = MaterialTheme.typography.labelLarge.copy(
-                                        fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
-                                    ),
-                                    color = if (selected) colors.onPrimary else colors.onSurfaceVariant,
-                                    textAlign = TextAlign.Center,
-                                    modifier = Modifier.padding(vertical = 9.dp),
-                                )
-                            }
-                        }
-                    }
-                }
+                SectionTabs(
+                    labels = AcademicCenterTab.entries.map { it.label },
+                    selectedTab = selectedTab,
+                    onSelect = { selectedTab = it },
+                )
             }
 
             when (tab) {
@@ -730,44 +708,31 @@ fun XqeAcademicScreen(
 
                 AcademicCenterTab.EXAMS -> {
                     item {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text(
-                                    text = "自定义考试",
-                                    style = MaterialTheme.typography.titleSmall,
-                                    fontWeight = FontWeight.SemiBold,
-                                )
-                                Text(
-                                    text = "手动添加的考试仅保存在当前账号本机，不提交学校系统。",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = colors.onSurfaceVariant,
-                                )
-                            }
-                            Spacer(modifier = Modifier.width(8.dp))
-                            SecondaryActionButton(
-                                text = "新增",
-                                leadingIcon = Icons.Rounded.Add,
-                                onClick = {
-                                    customExamEditor = null
-                                    showCustomExamEditor = true
-                                },
-                            )
-                        }
+                        SectionHeader(
+                            title = "自定义考试",
+                            supporting = "仅本机当前账号可见",
+                            actionLabel = "新增",
+                            onAction = {
+                                customExamEditor = null
+                                showCustomExamEditor = true
+                            },
+                        )
                     }
-                    if (academic.customExams.isNotEmpty()) {
-                        items(academic.customExams, key = { "custom-exam-${it.id}" }) { exam ->
-                            CustomExamCard(
-                                exam = exam,
-                                onEdit = {
-                                    customExamEditor = exam
-                                    showCustomExamEditor = true
-                                },
-                                onDelete = { customExamDeleteCandidate = exam },
-                            )
-                        }
+                    items(academic.customExams, key = { "custom-exam-${it.id}" }) { exam ->
+                        CustomExamCard(
+                            exam = exam,
+                            onEdit = {
+                                customExamEditor = exam
+                                showCustomExamEditor = true
+                            },
+                            onDelete = { customExamDeleteCandidate = exam },
+                        )
+                    }
+                    item {
+                        SectionHeader(
+                            title = "教务排考",
+                            supporting = academic.selectedExamRound?.termName?.takeIf { it.isNotBlank() },
+                        )
                     }
                     if (academic.examRounds.isNotEmpty()) {
                         item {
@@ -798,7 +763,7 @@ fun XqeAcademicScreen(
                         item {
                             EmptyState(
                                 icon = Icons.AutoMirrored.Rounded.EventNote,
-                                title = "暂无考试安排",
+                                title = "暂无教务排考",
                                 description = buildString {
                                     val r = academic.selectedExamRound
                                     if (r != null) append("轮次「${r.roundName}（${r.termCode}）」未返回排考记录。")
@@ -810,41 +775,8 @@ fun XqeAcademicScreen(
                             )
                         }
                     } else {
-                        items(academic.exams.indices.toList(), key = { "exam-$it" }) { idx ->
-                            val exam = academic.exams[idx]
-                            CampusCard(contentPadding = PaddingValues(15.dp)) {
-                                Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.Top) {
-                                    Text(
-                                        text = exam.courseName,
-                                        style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
-                                        modifier = Modifier.weight(1f),
-                                    )
-                                    if (exam.seatNumber.isNotBlank()) {
-                                        Spacer(modifier = Modifier.width(8.dp))
-                                        StatusBadge("座位 ${exam.seatNumber}", colors.primaryContainer, colors.onPrimaryContainer)
-                                    }
-                                }
-                                if (exam.timeText.isNotBlank()) {
-                                    Spacer(modifier = Modifier.height(6.dp))
-                                    Row(verticalAlignment = Alignment.CenterVertically) {
-                                        Icon(Icons.Rounded.Schedule, contentDescription = null, modifier = Modifier.size(14.dp), tint = colors.primary)
-                                        Spacer(modifier = Modifier.width(4.dp))
-                                        Text(exam.timeText, style = MaterialTheme.typography.bodySmall, color = colors.primary)
-                                    }
-                                }
-                                if (exam.location.isNotBlank()) {
-                                    Spacer(modifier = Modifier.height(4.dp))
-                                    Row(verticalAlignment = Alignment.CenterVertically) {
-                                        Icon(Icons.Rounded.LocationOn, contentDescription = null, modifier = Modifier.size(14.dp), tint = colors.onSurfaceVariant)
-                                        Spacer(modifier = Modifier.width(4.dp))
-                                        Text(
-                                            text = listOf(exam.location, exam.examMode).filter { it.isNotBlank() }.joinToString(" · "),
-                                            style = MaterialTheme.typography.labelSmall,
-                                            color = colors.onSurfaceVariant,
-                                        )
-                                    }
-                                }
-                            }
+                        items(academic.exams.size, key = { "exam-$it" }) { index ->
+                            ExamCard(academic.exams[index])
                         }
                     }
                 }
@@ -878,7 +810,12 @@ fun XqeAcademicScreen(
         AlertDialog(
             onDismissRequest = { customExamDeleteCandidate = null },
             title = { Text("删除自定义考试") },
-            text = { Text("确定删除「${target.courseName}」吗？官方教务排考不会受影响。") },
+            text = {
+                Text(
+                    "确定删除「${target.courseName}」吗？官方教务排考不会受影响。",
+                    modifier = Modifier.verticalScroll(rememberScrollState()),
+                )
+            },
             confirmButton = {
                 TextButton(
                     onClick = {
@@ -909,22 +846,30 @@ private fun CustomExamEditDialog(
     var mode by remember(initial?.id) { mutableStateOf(initial?.examMode.orEmpty()) }
     AlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text(if (initial == null) "新增自定义考试" else "编辑自定义考试") },
+        properties = DialogProperties(usePlatformDefaultWidth = false),
+        modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp).widthIn(max = 480.dp).fillMaxWidth(),
+        title = {
+            Text(
+                if (initial == null) "新增自定义考试" else "编辑自定义考试",
+                style = MaterialTheme.typography.titleLarge,
+            )
+        },
         text = {
             Column(
                 modifier = Modifier.verticalScroll(rememberScrollState()),
                 verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
                 Text(
-                    "仅保存在当前喜鹊儿账号的本机，不会提交到学校系统，也不影响官方排考。",
-                    style = MaterialTheme.typography.labelSmall,
+                    "仅保存在本机当前账号，不影响教务排考。",
+                    style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
                 OutlinedTextField(
                     value = course,
                     onValueChange = { course = it.take(80) },
                     label = { Text("课程名称 *") },
-                    singleLine = true,
+                    maxLines = 3,
+                    keyboardOptions = KeyboardOptions(imeAction = ImeAction.Next),
                     modifier = Modifier.fillMaxWidth(),
                 )
                 OutlinedTextField(
@@ -932,14 +877,16 @@ private fun CustomExamEditDialog(
                     onValueChange = { time = it.take(120) },
                     label = { Text("考试时间") },
                     placeholder = { Text("如 2026-12-30 09:00-11:00") },
-                    singleLine = true,
+                    maxLines = 2,
+                    keyboardOptions = KeyboardOptions(imeAction = ImeAction.Next),
                     modifier = Modifier.fillMaxWidth(),
                 )
                 OutlinedTextField(
                     value = location,
                     onValueChange = { location = it.take(80) },
                     label = { Text("考试地点") },
-                    singleLine = true,
+                    maxLines = 3,
+                    keyboardOptions = KeyboardOptions(imeAction = ImeAction.Next),
                     modifier = Modifier.fillMaxWidth(),
                 )
                 OutlinedTextField(
@@ -947,6 +894,7 @@ private fun CustomExamEditDialog(
                     onValueChange = { seat = it.take(30) },
                     label = { Text("座位号") },
                     singleLine = true,
+                    keyboardOptions = KeyboardOptions(imeAction = ImeAction.Next),
                     modifier = Modifier.fillMaxWidth(),
                 )
                 OutlinedTextField(
@@ -974,44 +922,87 @@ private fun CustomExamEditDialog(
 }
 
 @Composable
-private fun CustomExamCard(
-    exam: XqeCustomExam,
-    onEdit: () -> Unit,
-    onDelete: () -> Unit,
-) {
-    val colors = MaterialTheme.colorScheme
-    CampusCard(contentPadding = PaddingValues(15.dp)) {
-        Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.Top) {
-            Text(
-                text = exam.courseName,
-                style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
-                modifier = Modifier.weight(1f),
+private fun CustomExamCard(exam: XqeCustomExam, onEdit: () -> Unit, onDelete: () -> Unit) {
+    val item = XqeExamItem(
+        courseName = exam.courseName,
+        timeText = exam.timeText,
+        location = exam.location,
+        seatNumber = exam.seatNumber,
+        examMode = exam.examMode,
+    )
+    ExamCard(item) {
+        IconButton(onClick = onEdit) {
+            Icon(Icons.Rounded.Edit, contentDescription = "编辑 ${exam.courseName}", modifier = Modifier.size(20.dp))
+        }
+        IconButton(onClick = onDelete) {
+            Icon(
+                Icons.Rounded.Delete,
+                contentDescription = "删除 ${exam.courseName}",
+                tint = MaterialTheme.colorScheme.error,
+                modifier = Modifier.size(20.dp),
             )
-            StatusBadge("自定义", colors.tertiaryContainer, colors.onTertiaryContainer)
-            IconButton(onClick = onEdit, modifier = Modifier.size(34.dp)) {
-                Icon(Icons.Rounded.Edit, contentDescription = "编辑 ${exam.courseName}", modifier = Modifier.size(18.dp))
-            }
-            IconButton(onClick = onDelete, modifier = Modifier.size(34.dp)) {
-                Icon(Icons.Rounded.Delete, contentDescription = "删除 ${exam.courseName}", tint = colors.error, modifier = Modifier.size(18.dp))
-            }
         }
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun ExamCard(exam: XqeExamItem, actions: (@Composable () -> Unit)? = null) {
+    val colors = MaterialTheme.colorScheme
+    CampusCard(contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp)) {
+        Text(exam.courseName, style = MaterialTheme.typography.titleMedium.copy(lineBreak = LineBreak.Heading))
         if (exam.timeText.isNotBlank()) {
-            Spacer(modifier = Modifier.height(6.dp))
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Icon(Icons.Rounded.Schedule, contentDescription = null, modifier = Modifier.size(14.dp), tint = colors.primary)
-                Spacer(modifier = Modifier.width(4.dp))
-                Text(exam.timeText, style = MaterialTheme.typography.bodySmall, color = colors.primary)
+            ExamDetail(Icons.Rounded.Schedule, exam.timeText, colors.primary)
+        }
+        if (exam.location.isNotBlank()) {
+            ExamDetail(Icons.Rounded.LocationOn, exam.location, colors.onSurfaceVariant)
+        }
+        if (exam.seatNumber.isNotBlank() || exam.examMode.isNotBlank() || actions != null) {
+            Row(
+                modifier = Modifier.fillMaxWidth().padding(top = if (actions == null) 10.dp else 4.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                FlowRow(
+                    modifier = Modifier.weight(1f),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    if (exam.seatNumber.isNotBlank()) {
+                        ExamLabel("座位 ${exam.seatNumber}", colors.primaryContainer, colors.onPrimaryContainer)
+                    }
+                    if (exam.examMode.isNotBlank()) {
+                        ExamLabel(exam.examMode, colors.surfaceContainerHigh, colors.onSurfaceVariant)
+                    }
+                }
+                actions?.invoke()
             }
         }
-        val detail = buildList {
-            exam.location.takeIf { it.isNotBlank() }?.let(::add)
-            exam.seatNumber.takeIf { it.isNotBlank() }?.let { add("座位 $it") }
-            exam.examMode.takeIf { it.isNotBlank() }?.let(::add)
-        }.joinToString(" · ")
-        if (detail.isNotBlank()) {
-            Spacer(modifier = Modifier.height(4.dp))
-            Text(detail, style = MaterialTheme.typography.labelSmall, color = colors.onSurfaceVariant)
+    }
+}
+
+@Composable
+private fun ExamDetail(icon: ImageVector, text: String, color: Color) {
+    val style = MaterialTheme.typography.bodyMedium
+    val firstLineHeight = with(LocalDensity.current) { style.lineHeight.toDp() }
+    Row(
+        modifier = Modifier.fillMaxWidth().padding(top = 6.dp),
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
+    ) {
+        Box(Modifier.height(firstLineHeight), contentAlignment = Alignment.Center) {
+            Icon(icon, contentDescription = null, modifier = Modifier.size(16.dp), tint = color)
         }
+        Text(text, style = style.copy(lineBreak = LineBreak.Heading), color = color)
+    }
+}
+
+@Composable
+private fun ExamLabel(text: String, background: Color, foreground: Color) {
+    Surface(color = background, contentColor = foreground, shape = RoundedCornerShape(8.dp)) {
+        Text(
+            text = text,
+            modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.dp),
+            style = MaterialTheme.typography.labelMedium.copy(lineBreak = LineBreak.Heading),
+        )
     }
 }
 

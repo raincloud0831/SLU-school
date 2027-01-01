@@ -277,6 +277,9 @@ data class QzxyUsingOrder(
     val snCode: String? = null,
     val isOwner: Boolean? = null,
     val preDeductMoneyRaw: Double? = null,
+    val remainingSeconds: Int? = null,
+    val durationSeconds: Int? = null,
+    val consumeDate: String? = null,
 )
 
 data class QzxyDownRateResult(
@@ -288,6 +291,9 @@ data class QzxyDownRateResult(
     val consumeDate: String? = null,
     val deviceSnCode: String? = null,
     val modeName: String? = null,
+    val isOwner: Boolean? = null,
+    val remainingSeconds: Int? = null,
+    val pending: Boolean = false,
 )
 
 data class QzxyConsumeResult(
@@ -394,13 +400,16 @@ data class WasherLastOrder(
     val typeName: String? = null,
     val priceYuan: Double = 0.0,
     val modeTimeSeconds: Int = 0,
-    val liquidOrderStatus: Int = 0,
+    val liquidOrderStatus: Int? = null,
     val liquidOrderStatusDisplay: String? = null,
     val consumeDate: String? = null,
     val accountId: String? = null,
     val deviceName: String? = null,
+    val remainingSeconds: Int? = null,
 ) {
-    val isRunning: Boolean get() = orderKey.isNotBlank() && liquidOrderStatus == 0
+    // The device endpoint may redact identifiers of another user's order.
+    val isRunning: Boolean get() = liquidOrderStatus == 0
+    val isFinished: Boolean get() = liquidOrderStatus == 1 || liquidOrderStatus == 2
 
     val stageText: String
         get() = liquidOrderStatusDisplay?.takeIf { it.isNotBlank() }
@@ -413,7 +422,20 @@ data class WasherLastOrder(
         val elapsed = ((nowMs - startMs) / 1000L).toInt().coerceAtLeast(0)
         return (modeTimeSeconds - elapsed).coerceAtLeast(0)
     }
+
+    /**
+     * Some devices return their latest historical order with null status fields. A missing
+     * status stays unknown while the programme could still be running; only after the whole
+     * programme plus a generous grace window can the record be treated as finished.
+     */
+    fun isClearlyHistorical(nowMs: Long): Boolean {
+        if (liquidOrderStatus != null || modeTimeSeconds <= 0) return false
+        val startMs = parseServerTimeMs(consumeDate) ?: return false
+        return nowMs - startMs > (modeTimeSeconds + WASHER_HISTORICAL_GRACE_SECONDS) * 1000L
+    }
 }
+
+private const val WASHER_HISTORICAL_GRACE_SECONDS = 15 * 60L
 
 private val SHANGHAI_ZONE: ZoneId = ZoneId.of("Asia/Shanghai")
 private val SERVER_TIME_FORMATTERS: List<DateTimeFormatter> = listOf(

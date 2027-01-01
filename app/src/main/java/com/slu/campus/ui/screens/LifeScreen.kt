@@ -17,7 +17,6 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.BarChart
@@ -37,7 +36,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
-import androidx.compose.material3.pulltorefresh.PullToRefreshBox
+import com.slu.campus.ui.components.CampusRefreshBox
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -61,9 +60,12 @@ import com.slu.campus.online.maskPhone
 import com.slu.campus.ui.CampusUiState
 import com.slu.campus.ui.CampusViewModel
 import com.slu.campus.ui.DetailRoute
+import com.slu.campus.ui.DeviceActivity
 import com.slu.campus.ui.LifeUsageState
 import com.slu.campus.ui.QzxyUiState
-import com.slu.campus.ui.statusKey
+import com.slu.campus.ui.components.HeaderAction
+import com.slu.campus.ui.components.HeaderActions
+import com.slu.campus.ui.components.LocalFloatingBarInset
 import com.slu.campus.ui.components.AccentIconBox
 import com.slu.campus.ui.components.BillRow
 import com.slu.campus.ui.components.CampusCard
@@ -79,6 +81,8 @@ import com.slu.campus.ui.components.YktSummaryCard
 import com.slu.campus.ui.components.pressScale
 import com.slu.campus.ui.lifeCategoryAccent
 import com.slu.campus.ui.lifeCategoryIcon
+import com.slu.campus.ui.serviceRoute
+import com.slu.campus.ui.statusKey
 import com.slu.campus.ui.theme.heroTealBlueGradient
 import com.slu.campus.ui.theme.occupiedBadgeColors
 
@@ -116,14 +120,14 @@ fun LifeScreen(
     }
 
 
-    PullToRefreshBox(
+    CampusRefreshBox(
         isRefreshing = refreshing,
         onRefresh = viewModel::refreshLifeOverview,
         modifier = Modifier.fillMaxSize(),
     ) {
         LazyColumn(
             modifier = Modifier.fillMaxSize(),
-            contentPadding = PaddingValues(bottom = 28.dp),
+            contentPadding = PaddingValues(bottom = 28.dp + LocalFloatingBarInset.current),
         ) {
             item {
                 Row(
@@ -146,48 +150,37 @@ fun LifeScreen(
                             color = colors.onSurfaceVariant,
                         )
                     }
-                    if (qzxy.isLoggedIn) {
-                        val scanInteraction = remember { MutableInteractionSource() }
-                        Surface(
-                            onClick = scanQr,
-                            modifier = Modifier.size(40.dp).pressScale(scanInteraction, pressedScale = 0.94f),
-                            shape = CircleShape,
-                            color = colors.surface,
-                            border = BorderStroke(1.dp, colors.outlineVariant.copy(alpha = 0.78f)),
-                            interactionSource = scanInteraction,
-                        ) {
-                            Box(contentAlignment = Alignment.Center) {
-                                Icon(
-                                    imageVector = Icons.Rounded.QrCodeScanner,
-                                    contentDescription = "扫码绑定设备",
-                                    tint = colors.onSurface,
-                                    modifier = Modifier.size(20.dp),
-                                )
-                            }
-                        }
-                    }
                     if (qzxy.isLoggedIn || state.ykt.isLoggedIn) {
-                        if (qzxy.isLoggedIn) Spacer(modifier = Modifier.width(8.dp))
-                        val refreshInteraction = remember { MutableInteractionSource() }
-                        Surface(
-                            onClick = viewModel::refreshLifeOverview,
-                            enabled = !refreshing,
-                            modifier = Modifier.size(40.dp).pressScale(refreshInteraction, enabled = !refreshing, pressedScale = 0.94f),
-                            shape = CircleShape,
-                            color = colors.surface,
-                            border = BorderStroke(1.dp, colors.outlineVariant.copy(alpha = 0.78f)),
-                            interactionSource = refreshInteraction,
-                        ) {
-                            Box(contentAlignment = Alignment.Center) {
-                                if (refreshing) {
-                                    CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp)
-                                } else {
-                                    Icon(
-                                        imageVector = Icons.Rounded.Refresh,
-                                        contentDescription = "刷新校园生活数据（趣智校园与一卡通）",
-                                        tint = colors.onSurface,
-                                        modifier = Modifier.size(20.dp),
-                                    )
+                        HeaderActions {
+                            if (qzxy.isLoggedIn) {
+                                HeaderAction(
+                                    onClick = scanQr,
+                                ) {
+                                    Box(contentAlignment = Alignment.Center) {
+                                        Icon(
+                                            imageVector = Icons.Rounded.QrCodeScanner,
+                                            contentDescription = "扫码绑定设备",
+                                            tint = colors.onSurface,
+                                            modifier = Modifier.size(20.dp),
+                                        )
+                                    }
+                                }
+                            }
+                            HeaderAction(
+                                onClick = viewModel::refreshLifeOverview,
+                                enabled = !refreshing,
+                            ) {
+                                Box(contentAlignment = Alignment.Center) {
+                                    if (refreshing) {
+                                        CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp)
+                                    } else {
+                                        Icon(
+                                            imageVector = Icons.Rounded.Refresh,
+                                            contentDescription = "刷新校园生活数据（趣智校园与一卡通）",
+                                            tint = colors.onSurface,
+                                            modifier = Modifier.size(20.dp),
+                                        )
+                                    }
                                 }
                             }
                         }
@@ -336,14 +329,7 @@ fun LifeScreen(
                     qzxy = qzxy,
                     category = category,
                     device = device,
-                    onClick = {
-                        when {
-                            device == null -> viewModel.openDetail(DetailRoute.AddDevice)
-                            category == LifeCategory.WASHER -> viewModel.openDetail(DetailRoute.Washer)
-                            category == LifeCategory.HAIR_DRYER -> viewModel.openDetail(DetailRoute.HairDryer)
-                            else -> viewModel.openDetail(DetailRoute.LifeDevice(category))
-                        }
-                    },
+                    onClick = { viewModel.openDetail(qzxy.serviceRoute(category)) },
                     modifier = Modifier.padding(horizontal = PagePadding).padding(bottom = 10.dp),
                 )
             }
@@ -918,6 +904,9 @@ private fun LifeServiceCard(
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )
+                qzxy.dryerDeadline(category)?.let {
+                    OccupiedHairdryerTime(it, compact = true)
+                }
                 Spacer(modifier = Modifier.height(2.dp))
                 Text(
                     text = if (device != null) {
@@ -942,6 +931,12 @@ private fun LifeServiceCard(
     }
 }
 
+internal fun QzxyUiState.dryerDeadline(category: LifeCategory): Long? =
+    hairdryer.occupiedUntilMs?.takeIf {
+        category == LifeCategory.HAIR_DRYER && hairdryer.occupiedMessage != null && !hairdryer.ownershipUncertain &&
+            selectedDevice(category)?.isOnline == true
+    }
+
 @Composable
 internal fun lifeBadge(qzxy: QzxyUiState, category: LifeCategory): Pair<String, Pair<Color, Color>>? {
     val text = lifeDeviceActivityLabel(qzxy, category) ?: return null
@@ -962,20 +957,20 @@ internal fun lifeDeviceActivityLabel(qzxy: QzxyUiState, category: LifeCategory):
     val device = qzxy.selectedDevice(category)
     if (device != null && !device.isOnline && !device.shouldUseBluetooth) return "离线"
     val text: String? = if (category == LifeCategory.WASHER) {
-        val own = qzxy.washer.ownStatus
-        val lastOrder = qzxy.washer.lastOrder
+        val activity = qzxy.washer.activity
         when {
-            own?.isRunning == true -> "运行中"
-            own?.isOtherRunning == true || lastOrder?.isRunning == true -> "他人使用中"
-            qzxy.washer.busy == "refresh" -> "刷新中"
-            qzxy.washer.refreshedAtMs != null -> "空闲"
+            activity == DeviceActivity.OCCUPIED || activity == DeviceActivity.RUNNING -> activity.label
+            qzxy.washer.busy == "refresh" || device?.statusKey in qzxy.refreshingDevices -> "刷新中"
+            qzxy.washer.busy == "start" -> "启动中"
+            activity == DeviceActivity.IDLE -> activity.label
+            device != null -> DeviceActivity.PENDING.label
             else -> null
         }
     } else if (category == LifeCategory.HAIR_DRYER) {
         when {
             qzxy.hairdryer.order?.isActive == true -> "使用中"
             qzxy.hairdryer.busy == "refresh" -> "刷新中"
-            qzxy.hairdryer.ownershipUncertain && qzxy.hairdryer.occupiedMessage != null -> "待刷新"
+            qzxy.hairdryer.ownershipUncertain -> DeviceActivity.PENDING.label
             !qzxy.hairdryer.occupiedMessage.isNullOrBlank() -> "他人使用中"
             qzxy.hairdryer.refreshedAtMs != null -> "空闲"
             else -> null
@@ -984,7 +979,7 @@ internal fun lifeDeviceActivityLabel(qzxy: QzxyUiState, category: LifeCategory):
         when (qzxy.usage[category]) {
             is LifeUsageState.Mine -> "使用中"
             is LifeUsageState.Occupied -> "他人使用中"
-            LifeUsageState.Idle -> "空闲"
+            LifeUsageState.Idle -> if ("usage_${category.name}" in qzxy.loading) "刷新中" else "空闲"
             else -> null
         }
     }
@@ -992,7 +987,7 @@ internal fun lifeDeviceActivityLabel(qzxy: QzxyUiState, category: LifeCategory):
         device == null -> null
         device.shouldUseBluetooth -> "蓝牙直连"
         device.statusKey in qzxy.refreshingDevices || "usage_${category.name}" in qzxy.loading -> "刷新中"
-        else -> "待刷新"
+        else -> DeviceActivity.PENDING.label
     }
 }
 
@@ -1003,7 +998,7 @@ internal fun lifeDeviceActivityLabel(qzxy: QzxyUiState, device: QzxyDeviceInfo):
         device.shouldUseBluetooth -> "蓝牙直连"
         !device.isOnline -> "离线"
         device.statusKey in qzxy.refreshingDevices -> "刷新中"
-        else -> qzxy.secondaryActivity[device.statusKey]?.label ?: "待刷新"
+        else -> (qzxy.secondaryActivity[device.statusKey] ?: DeviceActivity.PENDING).label
     }
 }
 

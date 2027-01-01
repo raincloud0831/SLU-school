@@ -58,6 +58,7 @@ import com.slu.campus.online.LifeCategory
 import com.slu.campus.online.QzxyDeviceInfo
 import com.slu.campus.ui.CampusUiState
 import com.slu.campus.ui.CampusViewModel
+import com.slu.campus.ui.statusKey
 import com.slu.campus.ui.DetailRoute
 import com.slu.campus.ui.LifeUsageState
 import com.slu.campus.ui.components.CampusCard
@@ -118,10 +119,14 @@ fun LifeDeviceScreen(
     val useBle = isShower && device?.shouldUseBluetooth == true
     val bleBusy = useBle && qzxy.ble.connecting
     val bleUnsupported = device?.needsBluetoothControl == true && !isShower
-    val usage = qzxy.usage[category] ?: LifeUsageState.Unknown
+    val offline = !useBle && device?.isOnline == false
+    val usage = qzxy.usage[category]?.takeUnless { offline && it !is LifeUsageState.Mine } ?: LifeUsageState.Unknown
     val mine = usage as? LifeUsageState.Mine
 
-    var showStartDialog by remember { mutableStateOf(false) }
+    var showStartDialog by remember(device?.statusKey) { mutableStateOf(false) }
+    LaunchedEffect(usage) {
+        if (usage != LifeUsageState.Idle) showStartDialog = false
+    }
     var showUnbindDialog by remember { mutableStateOf(false) }
     var renameCandidate by remember { mutableStateOf<QzxyDeviceInfo?>(null) }
     var nowMs by remember { mutableLongStateOf(System.currentTimeMillis()) }
@@ -342,7 +347,7 @@ fun LifeDeviceScreen(
                                             text = if (bleBusy || loadingUsage) {
                                                 if (useBle) "正在连接蓝牙设备…" else "正在查询设备状态…"
                                             } else {
-                                                "状态待确认"
+                                                if (offline) "设备离线" else "状态待确认"
                                             },
                                             style = MaterialTheme.typography.titleLarge,
                                             color = colors.onSurface,
@@ -511,7 +516,7 @@ fun LifeDeviceScreen(
         }
     }
 
-    if (showStartDialog && device != null) {
+    if (showStartDialog && device != null && usage == LifeUsageState.Idle) {
         AlertDialog(
             onDismissRequest = { showStartDialog = false },
             title = { Text("开始${category.label}？") },

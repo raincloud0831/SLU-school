@@ -23,6 +23,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.CalendarMonth
+import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.ChevronLeft
 import androidx.compose.material.icons.rounded.ChevronRight
 import androidx.compose.material.icons.rounded.MeetingRoom
@@ -63,7 +64,9 @@ import com.slu.campus.online.XqeSlotStatus
 import com.slu.campus.online.formatCacheTimestamp
 import com.slu.campus.ui.CampusUiState
 import com.slu.campus.ui.CampusViewModel
+import com.slu.campus.ui.components.LocalFloatingBarInset
 import com.slu.campus.ui.components.CampusCard
+import com.slu.campus.ui.components.DetailScaffold
 import com.slu.campus.ui.components.ChoicePill
 import com.slu.campus.ui.components.EmptyState
 import com.slu.campus.ui.components.InfoNote
@@ -269,7 +272,7 @@ internal fun TimetableFreeRoomsView(
 
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
-        contentPadding = PaddingValues(start = PagePadding, end = PagePadding, top = 6.dp, bottom = 28.dp),
+        contentPadding = PaddingValues(start = PagePadding, end = PagePadding, top = 6.dp, bottom = 28.dp + LocalFloatingBarInset.current),
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
         if (hasLiveMode || academic.freeClassroomsLoading || !academic.freeClassroomsLoaded) {
@@ -886,12 +889,26 @@ private fun RoomCompactTile(
     }
 }
 
-/**
- * True 7-column school calendar embedded inside the Timetable tab.
- * Highlights the current teaching week and allows tapping any week row to jump directly to that week's schedule.
- */
 @Composable
-internal fun TimetableCalendarView(
+internal fun SchoolCalendarScreen(state: CampusUiState, viewModel: CampusViewModel) {
+    DetailScaffold(
+        title = "校历",
+        onBack = viewModel::closeDetail,
+        actions = {
+            IconButton(
+                onClick = { viewModel.loadXqeSchoolCalendar(force = true) },
+                enabled = !state.xqe.academic.calendarLoading,
+            ) { Icon(Icons.Rounded.Refresh, contentDescription = "刷新校历") }
+        },
+    ) {
+        TimetableCalendarView(state, viewModel) { week ->
+            viewModel.openTimetableDay(week, state.xqe.selectedDay)
+        }
+    }
+}
+
+@Composable
+private fun TimetableCalendarView(
     state: CampusUiState,
     viewModel: CampusViewModel,
     onJumpToWeek: (Int) -> Unit,

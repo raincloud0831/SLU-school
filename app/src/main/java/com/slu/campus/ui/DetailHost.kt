@@ -12,6 +12,7 @@ import com.slu.campus.ui.screens.BindXiqueerScreen
 import com.slu.campus.ui.screens.CampusCardScreen
 import com.slu.campus.ui.screens.DormLeaveScreen
 import com.slu.campus.ui.screens.DormLoginScreen
+import com.slu.campus.ui.screens.FeatureSearchScreen
 import com.slu.campus.ui.screens.LifeDeviceScreen
 import com.slu.campus.ui.screens.LibraryBookScreen
 import com.slu.campus.ui.screens.LibraryLoginScreen
@@ -31,6 +32,7 @@ import com.slu.campus.ui.screens.SecondClassroomLoginScreen
 import com.slu.campus.ui.screens.SecondClassroomOrgDetailScreen
 import com.slu.campus.ui.screens.SecondClassroomOrgPlazaScreen
 import com.slu.campus.ui.screens.SecondClassroomScreen
+import com.slu.campus.ui.screens.SchoolCalendarScreen
 import com.slu.campus.ui.screens.SpendingStatsScreen
 import com.slu.campus.ui.screens.WasherScreen
 import com.slu.campus.ui.screens.XqeAcademicScreen
@@ -43,6 +45,8 @@ fun DetailHost(
     viewModel: CampusViewModel,
 ) {
     when (detail) {
+        DetailRoute.SchoolCalendar -> SchoolCalendarScreen(state, viewModel)
+        DetailRoute.FeatureSearch -> FeatureSearchScreen(viewModel)
         is DetailRoute.LifeDevice -> {
             if (detail.category == LifeCategory.WASHER) {
                 WasherScreen(state = state, viewModel = viewModel)
@@ -61,7 +65,7 @@ fun DetailHost(
         DetailRoute.Ykt -> YktScreen(state = state, viewModel = viewModel)
         DetailRoute.Alerts -> AlertsScreen(state = state, viewModel = viewModel)
         DetailRoute.SpendingStats -> SpendingStatsScreen(state = state, viewModel = viewModel)
-        DetailRoute.Personalization -> PersonalizationScreen(state = state, viewModel = viewModel)
+        is DetailRoute.Personalization -> PersonalizationScreen(state, viewModel, detail.tab)
         DetailRoute.Library -> LibraryScreen(state = state, viewModel = viewModel)
         DetailRoute.LibraryLogin -> LibraryLoginScreen(state = state, viewModel = viewModel)
         DetailRoute.LibrarySearch -> LibrarySearchScreen(state = state, viewModel = viewModel)

@@ -32,18 +32,14 @@ import androidx.compose.material.icons.rounded.LocalLaundryService
 import androidx.compose.material.icons.rounded.QrCodeScanner
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.BottomSheetDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.ModalBottomSheet
-import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
-import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -59,8 +55,12 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.repeatOnLifecycle
 import com.slu.campus.domain.formatClock
 import com.slu.campus.domain.formatMoney
+import com.slu.campus.domain.formatYuan
 import com.slu.campus.online.LifeCategory
 import com.slu.campus.online.QzxyDeviceInfo
 import com.slu.campus.online.WasherLastOrder
@@ -69,6 +69,7 @@ import com.slu.campus.online.WasherStatus
 import com.slu.campus.ui.CampusUiState
 import com.slu.campus.ui.CampusViewModel
 import com.slu.campus.ui.DetailRoute
+import com.slu.campus.ui.DeviceActivity
 import com.slu.campus.ui.components.CampusCard
 import com.slu.campus.ui.components.CampusMotion
 import com.slu.campus.ui.components.ChoicePill
@@ -83,6 +84,7 @@ import com.slu.campus.ui.components.PrimaryActionButton
 import com.slu.campus.ui.components.SecondaryActionButton
 import com.slu.campus.ui.components.StatusBadge
 import com.slu.campus.ui.components.pressScale
+import com.slu.campus.ui.statusKey
 import com.slu.campus.ui.theme.heroWasherGradient
 import com.slu.campus.ui.theme.occupiedBadgeColors
 import com.slu.campus.ui.theme.occupiedStatusColor
@@ -104,10 +106,10 @@ fun WasherScreen(
     val washer = qzxy.washer
     val ownStatus = washer.ownStatus
     val lastOrder = washer.lastOrder
-    val ownRunning = ownStatus?.isRunning == true
-    val otherStatusRunning = ownStatus?.isOtherRunning == true
-    val othersRunning = otherStatusRunning || (ownStatus?.isRunning != true && lastOrder?.isRunning == true)
-    val otherOrder = lastOrder ?: ownStatus?.takeIf { it.isOtherRunning }?.let { status ->
+    val ownRunning = washer.activity == DeviceActivity.RUNNING
+    val othersRunning = washer.activity == DeviceActivity.OCCUPIED
+    val available = device?.isOnline == true && washer.activity == DeviceActivity.IDLE
+    val otherOrder = lastOrder?.takeIf { it.isRunning } ?: ownStatus?.takeIf { it.isOtherRunning }?.let { status ->
         WasherLastOrder(
             orderKey = status.orderKey,
             typeName = status.modeName,
@@ -118,37 +120,43 @@ fun WasherScreen(
         )
     }
 
-    var showModes by remember { mutableStateOf(false) }
     var selectedModeId by rememberSaveable { mutableStateOf<Int?>(null) }
-    var confirmMode by remember { mutableStateOf<WasherMode?>(null) }
+    var confirmMode by remember(device?.statusKey) { mutableStateOf<WasherMode?>(null) }
     var showUnbindDialog by remember { mutableStateOf(false) }
     var renameCandidate by remember { mutableStateOf<QzxyDeviceInfo?>(null) }
     var nowMs by remember { mutableLongStateOf(System.currentTimeMillis()) }
 
-    LaunchedEffect(device?.macAddress, session?.loginCode) {
-        if (session != null && device != null) {
-            viewModel.refreshWasher()
-            // refreshWasher currently owns the busy slot; the controller queues this request
-            // and loads modes automatically as soon as the status refresh completes.
-            viewModel.loadWasherModes()
+    val lifecycleOwner = LocalLifecycleOwner.current
+    LaunchedEffect(lifecycleOwner, device?.statusKey, session?.userId) {
+        if (device != null && session != null) {
+            lifecycleOwner.lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
+                viewModel.refreshWasher()
+                viewModel.loadWasherModes()
+                while (true) {
+                    delay(60_000L)
+                    viewModel.refreshWasher()
+                }
+            }
         }
     }
-    LaunchedEffect(ownRunning, othersRunning) {
-        if (ownRunning || othersRunning) {
-            while (true) {
-                nowMs = System.currentTimeMillis()
-                delay(1000)
+    LaunchedEffect(lifecycleOwner, ownRunning, othersRunning, washer.refreshedAtMs) {
+        if (ownRunning || (othersRunning && (otherOrder?.consumeDate != null || otherOrder?.remainingSeconds != null || (ownStatus?.remainingSeconds ?: 0) > 0))) {
+            lifecycleOwner.lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
+                while (true) {
+                    nowMs = System.currentTimeMillis()
+                    delay(1000)
+                }
             }
+        }
+    }
+    LaunchedEffect(available, washer.busy) {
+        if (!available && washer.busy == null) {
+            confirmMode = null
         }
     }
     LaunchedEffect(washer.modes) {
         if (washer.modes.isNotEmpty() && washer.modes.none { it.modeId == selectedModeId }) {
             selectedModeId = washer.modes.first().modeId
-        }
-    }
-    LaunchedEffect(showModes, device?.macAddress) {
-        if (showModes && device != null && washer.modesDeviceKey != device.macAddress && washer.busy == null) {
-            viewModel.loadWasherModes()
         }
     }
 
@@ -248,11 +256,7 @@ fun WasherScreen(
                         Spacer(modifier = Modifier.height(10.dp))
                     }
 
-                    val visualPhase = when {
-                        ownRunning && ownStatus != null -> 0
-                        othersRunning && otherOrder != null -> 1
-                        else -> 2
-                    }
+                    val visualPhase = if (!device.isOnline && !ownRunning) DeviceActivity.PENDING else washer.activity
                     CampusCard(
                         modifier = Modifier.animateContentSize(
                             animationSpec = tween(CampusMotion.STANDARD_MS, easing = CampusMotion.EaseOut),
@@ -266,7 +270,7 @@ fun WasherScreen(
                         ) { phase ->
                             Column(modifier = Modifier.fillMaxWidth()) {
                                 when (phase) {
-                                    0 -> if (ownStatus != null) {
+                                    DeviceActivity.RUNNING -> if (ownStatus != null) {
                                         WasherRunningContent(
                                             status = ownStatus,
                                             refreshedAtMs = washer.refreshedAtMs,
@@ -280,7 +284,7 @@ fun WasherScreen(
                                             leadingIcon = Icons.Rounded.Refresh,
                                         )
                                     }
-                                    1 -> if (otherOrder != null) {
+                                    DeviceActivity.OCCUPIED -> if (otherOrder != null) {
                                         Row(verticalAlignment = Alignment.CenterVertically) {
                                             Text(
                                                 text = "设备占用中",
@@ -316,21 +320,17 @@ fun WasherScreen(
                                                 value = otherOrder.typeName?.takeIf { it.isNotBlank() } ?: otherOrder.stageText,
                                                 modifier = Modifier.weight(1f),
                                             )
-                                            val estimate = otherOrder.estimateRemainingSeconds(nowMs)
+                                            val seconds = otherOrder.remainingSeconds ?: ownStatus?.takeIf { it.isOtherRunning }?.remainingSeconds
+                                            val estimate = if (seconds != null && seconds > 0) {
+                                                val elapsed = ((nowMs - (washer.refreshedAtMs ?: nowMs)) / 1000L).coerceAtLeast(0)
+                                                (seconds - elapsed).coerceAtLeast(0).toInt()
+                                            } else otherOrder.estimateRemainingSeconds(nowMs)
                                             WasherMetric(
                                                 label = "预计剩余",
                                                 value = if (estimate > 0) formatClock(estimate) else "以设备为准",
                                                 modifier = Modifier.weight(1f),
                                             )
                                         }
-                                        Spacer(modifier = Modifier.height(10.dp))
-                                        Text(
-                                            text = "下单时间 ${otherOrder.consumeDate ?: "—"} · 订单 ${otherOrder.orderKey.ifBlank { "—" }}",
-                                            style = MaterialTheme.typography.labelSmall,
-                                            color = colors.onSurfaceVariant,
-                                            maxLines = 2,
-                                            overflow = TextOverflow.Ellipsis,
-                                        )
                                         Spacer(modifier = Modifier.height(16.dp))
                                         SecondaryActionButton(
                                             text = if (washer.busy == "refresh") "正在刷新…" else "刷新洗衣机状态",
@@ -339,58 +339,171 @@ fun WasherScreen(
                                             leadingIcon = Icons.Rounded.Refresh,
                                         )
                                     }
-                                    else -> {
-                                        Row(verticalAlignment = Alignment.CenterVertically) {
-                                            Text(
-                                                text = "设备状态",
-                                                style = MaterialTheme.typography.labelMedium,
-                                                color = colors.onSurfaceVariant,
-                                                modifier = Modifier.weight(1f),
-                                            )
-                                            if (washer.busy != "refresh") {
-                                                StatusBadge(
-                                                    text = "空闲",
-                                                    containerColor = colors.tertiaryContainer,
-                                                    contentColor = colors.onTertiaryContainer,
-                                                    showDot = true,
-                                                )
-                                            }
-                                        }
-                                        Spacer(modifier = Modifier.height(6.dp))
-                                        Text(
-                                            text = if (ownStatus == null && washer.busy == "refresh") "正在读取状态…" else "空闲，可开始洗衣",
-                                            style = MaterialTheme.typography.titleLarge,
-                                            color = colors.tertiary,
+                                    DeviceActivity.IDLE -> {
+                                        val modes = washer.modes
+                                        val selectedMode = modes.firstOrNull { it.modeId == selectedModeId }
+                                        StatusBadge(
+                                            text = "空闲",
+                                            containerColor = colors.tertiaryContainer,
+                                            contentColor = colors.onTertiaryContainer,
+                                            showDot = true,
                                         )
-                                        Spacer(modifier = Modifier.height(4.dp))
+                                        Spacer(Modifier.height(8.dp))
+                                        Text("空闲，可开始洗衣", style = MaterialTheme.typography.titleLarge, color = colors.tertiary)
+                                        Spacer(Modifier.height(4.dp))
                                         Text(
-                                            text = "选择洗衣模式并确认后启动，启动结果以服务端订单为准。",
+                                            "选择学校下发的洗衣模式并确认后启动；确认启动前会再次核对设备状态。",
                                             style = MaterialTheme.typography.bodySmall,
                                             color = colors.onSurfaceVariant,
                                         )
-                                        if (washer.busy == "refresh") {
-                                            Spacer(modifier = Modifier.height(8.dp))
-                                            LoadingRow(text = "正在读取洗衣机状态…")
-                                        }
-                                        if (washer.busy == "start") {
-                                            Spacer(modifier = Modifier.height(8.dp))
-                                            LoadingRow(text = "正在启动并确认订单…")
-                                        }
                                         Spacer(modifier = Modifier.height(16.dp))
+                                        Row(verticalAlignment = Alignment.CenterVertically) {
+                                            Text(
+                                                text = "洗衣模式",
+                                                style = MaterialTheme.typography.titleSmall,
+                                                color = colors.onSurface,
+                                                modifier = Modifier.weight(1f),
+                                            )
+                                            if (washer.busy == "modes") {
+                                                CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
+                                            }
+                                        }
+                                        Spacer(modifier = Modifier.height(8.dp))
+                                        when {
+                                            washer.busy == "modes" && modes.isEmpty() -> {
+                                                LoadingRow(text = "正在读取洗衣模式…")
+                                            }
+                                            modes.isEmpty() -> {
+                                                Text(
+                                                    text = "暂未获取到洗衣模式；请点击「刷新套餐」重试，或使用趣智校园官方 App。",
+                                                    style = MaterialTheme.typography.bodySmall,
+                                                    color = colors.onSurfaceVariant,
+                                                )
+                                            }
+                                            else -> {
+                                                modes.forEach { mode ->
+                                                    val selected = selectedModeId == mode.modeId
+                                                    val interactionSource = remember { MutableInteractionSource() }
+                                                    val bgColor by animateColorAsState(
+                                                        targetValue = if (selected) colors.primaryContainer.copy(alpha = 0.55f) else colors.surfaceContainerLow,
+                                                        animationSpec = tween(CampusMotion.QUICK_MS, easing = CampusMotion.EaseOut),
+                                                        label = "washerModeBg",
+                                                    )
+                                                    val borderColor by animateColorAsState(
+                                                        targetValue = if (selected) colors.primary else colors.outlineVariant.copy(alpha = 0.7f),
+                                                        animationSpec = tween(CampusMotion.QUICK_MS, easing = CampusMotion.EaseOut),
+                                                        label = "washerModeBorder",
+                                                    )
+                                                    Surface(
+                                                        onClick = { if (washer.busy == null) selectedModeId = mode.modeId },
+                                                        enabled = washer.busy == null,
+                                                        modifier = Modifier
+                                                            .fillMaxWidth()
+                                                            .padding(bottom = 8.dp)
+                                                            .pressScale(interactionSource, enabled = washer.busy == null, pressedScale = 0.985f),
+                                                        shape = RoundedCornerShape(14.dp),
+                                                        color = bgColor,
+                                                        border = BorderStroke(1.dp, borderColor),
+                                                        interactionSource = interactionSource,
+                                                    ) {
+                                                        Row(
+                                                            modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 12.dp),
+                                                            verticalAlignment = Alignment.CenterVertically,
+                                                        ) {
+                                                            Column(modifier = Modifier.weight(1f)) {
+                                                                Text(
+                                                                    text = mode.name,
+                                                                    style = MaterialTheme.typography.titleSmall,
+                                                                    color = colors.onSurface,
+                                                                    maxLines = 1,
+                                                                    overflow = TextOverflow.Ellipsis,
+                                                                )
+                                                                Spacer(modifier = Modifier.height(2.dp))
+                                                                Text(
+                                                                    text = buildString {
+                                                                        append("时长 ")
+                                                                        append(
+                                                                            if (mode.durationSeconds > 0) {
+                                                                                "${mode.durationMinutes} 分钟（${mode.durationSeconds} 秒）"
+                                                                            } else {
+                                                                                "以设备为准"
+                                                                            },
+                                                                        )
+                                                                        mode.description?.takeIf { it.isNotBlank() }?.let { append(" · $it") }
+                                                                    },
+                                                                    style = MaterialTheme.typography.labelSmall,
+                                                                    color = colors.onSurfaceVariant,
+                                                                    maxLines = 1,
+                                                                    overflow = TextOverflow.Ellipsis,
+                                                                )
+                                                            }
+                                                            Spacer(modifier = Modifier.width(10.dp))
+                                                            Text(
+                                                                text = formatYuan(mode.priceYuan),
+                                                                style = MaterialTheme.typography.titleMedium.copy(fontFeatureSettings = "tnum"),
+                                                                fontWeight = FontWeight.Bold,
+                                                                color = if (selected) colors.primary else colors.onSurface,
+                                                            )
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                        }
+                                        Spacer(modifier = Modifier.height(8.dp))
                                         PrimaryActionButton(
-                                            text = if (washer.busy == "start") "正在启动…" else "选择洗衣模式",
-                                            enabled = washer.busy == null && !device.needsBluetoothControl,
-                                            onClick = { showModes = true },
+                                            text = if (selectedMode != null) {
+                                                "确认启动 · ${selectedMode.name} · ${formatYuan(selectedMode.priceYuan)}"
+                                            } else {
+                                                "请先选择洗衣模式"
+                                            },
+                                            enabled = available && washer.busy == null && !device.needsBluetoothControl && selectedMode != null,
+                                            onClick = { if (selectedMode != null) confirmMode = selectedMode },
                                             leadingIcon = Icons.Rounded.LocalLaundryService,
                                         )
                                         Spacer(modifier = Modifier.height(8.dp))
-                                        SecondaryActionButton(
-                                            text = "刷新状态",
-                                            onClick = { viewModel.refreshWasher(true) },
-                                            enabled = washer.busy == null,
-                                            leadingIcon = Icons.Rounded.Refresh,
-                                        )
+                                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                            SecondaryActionButton(
+                                                text = if (washer.busy == "modes") "刷新中…" else "刷新套餐",
+                                                enabled = washer.busy == null,
+                                                onClick = { viewModel.loadWasherModes() },
+                                                leadingIcon = Icons.Rounded.Refresh,
+                                                modifier = Modifier.weight(1f),
+                                            )
+                                            SecondaryActionButton(
+                                                text = if (washer.busy == "refresh") "刷新中…" else "刷新状态",
+                                                enabled = washer.busy == null,
+                                                onClick = { viewModel.refreshWasher(true) },
+                                                leadingIcon = Icons.Rounded.Refresh,
+                                                modifier = Modifier.weight(1f),
+                                            )
+                                        }
                                     }
+                                    else -> when (washer.busy) {
+                                        "refresh" -> LoadingRow("正在读取洗衣机状态…")
+                                        "start" -> LoadingRow("正在核对设备并确认订单…")
+                                        else -> {
+                                            Text(
+                                                if (device.isOnline) DeviceActivity.PENDING.label else "设备离线",
+                                                style = MaterialTheme.typography.titleLarge,
+                                                color = colors.onSurface,
+                                            )
+                                            Spacer(Modifier.height(6.dp))
+                                            Text(
+                                                washer.refreshFailure ?: "暂时无法确认洗衣机是否空闲，请刷新后再试。",
+                                                style = MaterialTheme.typography.bodyMedium,
+                                                color = colors.onSurfaceVariant,
+                                            )
+                                        }
+                                    }
+                                }
+                                if (phase == DeviceActivity.PENDING) {
+                                    Spacer(Modifier.height(10.dp))
+                                    SecondaryActionButton(
+                                        text = "刷新状态",
+                                        onClick = { viewModel.refreshWasher(true) },
+                                        enabled = washer.busy == null,
+                                        leadingIcon = Icons.Rounded.Refresh,
+                                    )
                                 }
                             }
                         }
@@ -398,7 +511,7 @@ fun WasherScreen(
                     Spacer(modifier = Modifier.height(14.dp))
                     InfoNote("洗衣机启动与订单状态均以趣智校园服务端为准。部分学校机型（尤其蓝牙或海尔机型）可能只能使用官方 App，启动失败时请以机器面板为准，本应用不会自动重复下单。")
                     Spacer(modifier = Modifier.height(10.dp))
-                    val canUnbind = washer.busy == null && !ownRunning
+                    val canUnbind = washer.busy == null && ownStatus?.isRunning != true
                     TextButton(
                         onClick = { showUnbindDialog = true },
                         enabled = canUnbind,
@@ -417,147 +530,6 @@ fun WasherScreen(
                             style = MaterialTheme.typography.labelMedium,
                         )
                     }
-                }
-            }
-        }
-    }
-
-    if (showModes && device != null) {
-        ModalBottomSheet(
-            onDismissRequest = { showModes = false },
-            sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
-            containerColor = colors.surface,
-            shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp),
-            dragHandle = { BottomSheetDefaults.DragHandle() },
-        ) {
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 24.dp)
-                    .padding(bottom = 24.dp),
-            ) {
-                Text(text = "选择洗衣模式", style = MaterialTheme.typography.titleLarge)
-                Spacer(modifier = Modifier.height(4.dp))
-                Text(
-                    text = qzxy.deviceLabel(device),
-                    style = MaterialTheme.typography.bodySmall,
-                    color = colors.onSurfaceVariant,
-                )
-                Spacer(modifier = Modifier.height(14.dp))
-                when {
-                    washer.busy == "modes" || (washer.modes.isEmpty() && washer.busy != null) -> {
-                        Box(
-                            modifier = Modifier.fillMaxWidth().height(140.dp),
-                            contentAlignment = Alignment.Center,
-                        ) {
-                            LoadingRow(text = "正在读取可用洗衣模式…")
-                        }
-                    }
-                    washer.modes.isEmpty() -> {
-                        Column(
-                            modifier = Modifier.fillMaxWidth().padding(vertical = 14.dp),
-                            horizontalAlignment = Alignment.CenterHorizontally,
-                        ) {
-                            Text(
-                                text = "暂未获取到可用洗衣模式",
-                                style = MaterialTheme.typography.bodyMedium,
-                                color = colors.onSurfaceVariant,
-                                textAlign = TextAlign.Center,
-                            )
-                            Spacer(modifier = Modifier.height(12.dp))
-                            SecondaryActionButton(
-                                text = "重新加载",
-                                onClick = { viewModel.loadWasherModes() },
-                                enabled = washer.busy == null,
-                                modifier = Modifier.fillMaxWidth(0.6f),
-                            )
-                        }
-                    }
-                    else -> {
-                        Column(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .heightIn(max = 360.dp)
-                                .verticalScroll(rememberScrollState()),
-                            verticalArrangement = Arrangement.spacedBy(8.dp),
-                        ) {
-                            washer.modes.forEach { mode ->
-                                val checked = selectedModeId == mode.modeId
-                                val interactionSource = remember { MutableInteractionSource() }
-                                val bgColor by animateColorAsState(
-                                    targetValue = if (checked) colors.primaryContainer.copy(alpha = 0.55f) else colors.surface,
-                                    animationSpec = tween(CampusMotion.QUICK_MS, easing = CampusMotion.EaseOut),
-                                    label = "washerModeBg",
-                                )
-                                val borderColor by animateColorAsState(
-                                    targetValue = if (checked) colors.primary else colors.outlineVariant,
-                                    animationSpec = tween(CampusMotion.QUICK_MS, easing = CampusMotion.EaseOut),
-                                    label = "washerModeBorder",
-                                )
-                                Surface(
-                                    onClick = { selectedModeId = mode.modeId },
-                                    modifier = Modifier.fillMaxWidth().pressScale(interactionSource, pressedScale = 0.985f),
-                                    shape = RoundedCornerShape(16.dp),
-                                    color = bgColor,
-                                    border = BorderStroke(1.dp, borderColor),
-                                    interactionSource = interactionSource,
-                                ) {
-                                    Row(
-                                        modifier = Modifier.padding(10.dp),
-                                        verticalAlignment = Alignment.CenterVertically,
-                                    ) {
-                                        RadioButton(
-                                            selected = checked,
-                                            onClick = { selectedModeId = mode.modeId },
-                                        )
-                                        Spacer(modifier = Modifier.width(6.dp))
-                                        Column(modifier = Modifier.weight(1f)) {
-                                            Text(
-                                                text = mode.name,
-                                                style = MaterialTheme.typography.titleSmall,
-                                                color = colors.onSurface,
-                                            )
-                                            Spacer(modifier = Modifier.height(2.dp))
-                                            Text(
-                                                text = buildString {
-                                                    append("¥${formatMoney(mode.priceYuan)}")
-                                                    if (mode.durationMinutes > 0) append(" · 约 ${mode.durationMinutes} 分钟")
-                                                    mode.description?.takeIf { it.isNotBlank() }?.let { append(" · $it") }
-                                                },
-                                                style = MaterialTheme.typography.bodySmall.copy(fontFeatureSettings = "tnum"),
-                                                color = colors.onSurfaceVariant,
-                                            )
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
-                Spacer(modifier = Modifier.height(16.dp))
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(10.dp),
-                ) {
-                    TextButton(
-                        onClick = { showModes = false },
-                        modifier = Modifier.height(52.dp),
-                    ) {
-                        Text("取消")
-                    }
-                    PrimaryActionButton(
-                        text = "下一步",
-                        enabled = selectedModeId != null && washer.modes.isNotEmpty() && washer.busy == null,
-                        onClick = {
-                            val mode = washer.modes.firstOrNull { it.modeId == selectedModeId }
-                            if (mode != null) {
-                                confirmMode = mode
-                                showModes = false
-                            }
-                        },
-                        modifier = Modifier.weight(1f),
-                    )
                 }
             }
         }
@@ -588,6 +560,7 @@ fun WasherScreen(
             },
             confirmButton = {
                 TextButton(
+                    enabled = available && washer.busy == null,
                     onClick = {
                         confirmMode = null
                         viewModel.startWasher(pendingMode)

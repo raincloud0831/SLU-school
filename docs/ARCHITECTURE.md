@@ -135,16 +135,17 @@ online
 ```text
 进入设备页
   └─ refreshLifeUsage: POST queryUsing
-       ├─ data=null                         → Idle（空闲）
+       ├─ 成功且明确返回 data=null          → Idle（空闲）
        ├─ orderNo 非空且 isOwner=true        → Mine（使用中）
-       └─ 其他 / errorCode=307               → Occupied（他人使用中或归属待确认）
+       ├─ 非本人占用或无归属字段的 307       → Occupied（他人使用中）
+       └─ 缺失关键字段、归属或设备不明       → 有限重查，仍不明确则显示“状态待确认”
 
 Idle 下点击开始（二次确认）
   ├─ VM 先再次 queryUsing：若有订单 → 不重复开阀，更新为 Mine/Occupied
   ├─ POST downRate
   ├─ 最多 6 次轮询 downRateResult（800ms 间隔）；errorCode=1 视为未就绪
   ├─ 若仍无结果：fallback 到 queryUsing，只有 isOwner=true 且有 orderNo 才接受
-  └─ 仍无法确认 → 报错并保留 Idle，不自动重复开阀
+  └─ 仍无法确认 → 状态待确认，不自动重复开阀
 
 Mine 下点击结束（立即执行，无二次确认弹窗）
   ├─ POST closeOrder（307/“已在”视为受理）
@@ -162,13 +163,14 @@ Mine 下点击结束（立即执行，无二次确认弹窗）
 ### 3.5 洗衣机流程
 
 ```text
-进入洗衣页
-  └─ refreshWasher: POST washer/status
-       ├─ 同时查询 lastOrder/byMac 获取设备视角订单归属
+首页、生活页、已绑定设备和洗衣详情共用以下查询
+  └─ refreshWasher 每轮依次请求 POST washer/status 和 GET lastOrder/byMac
+       ├─ 同一订单的运行与结束标记冲突 → 重新核对
        ├─ 状态 isOwner=true、订单号/账户归属本人 → 显示运行中（模式、状态、剩余时间）
        ├─ isOwner=false、订单/状态 accountId 非本账号或运行订单号不一致 → 他人使用中
        │         └─ 仅展示占用提示，不产生本人倒计时、预计结束提醒或进度通知
-       └─ 其他 → 空闲
+       ├─ 查询失败或证据不足 → 有限重试，仍不明确则显示“状态待确认”，禁止启动
+       └─ 同一轮双方查询成功，账号无在用订单且设备无订单或订单已结束 → 空闲
 
 选择洗衣模式
   └─ GET device/mode/list?smallTypeId=...
@@ -179,20 +181,25 @@ Mine 下点击结束（立即执行，无二次确认弹窗）
        过滤 positionId != 0 的附加项，按取到的编号去重
 
 确认启动
+  ├─ 仅允许已确认空闲的在线设备，再复查一次当前账号和设备订单，已占用或查询失败就返回
   └─ POST downRate/modeOrder {snCode, xfModel=typeId, isHaier}
        ├─ errorCode=307 且 data.isOwner=false → OccupiedByOthers，不轮询
-       ├─ 成功或 307 且可能为本人订单 → 最多 5 次 query washer/status
+       ├─ 成功或 307 且可能为本人订单 → 最多 5 轮双接口确认，不叠加普通刷新重试
        ├─ 查到 looksActive → Started(confirmed=true)
        └─ 请求成功但状态未确认 → Started(confirmed=false)，提示稍后刷新，不重复下单
 ```
+
+每次普通刷新最多查询三轮。单个接口超时为 4 秒，前两轮结果不明确时分别等待 0.8 秒和 1.6 秒再查。每轮独立判断，不跨轮拼接结果。会话失效、权限拒绝、限流或设备切换时停止重试。已确认的个人订单在查询失败时保留原提醒时间。启动请求只提交一次。
+
+账号接口返回空数据仅代表当前账号无单。设备缺少状态时，沿用历史订单规则，只有已知开始时间且已超过整个程序时长加 15 分钟，才可与同轮账号无单结果一起判为空闲。近期订单缺少状态、接口响应缺失或标记矛盾时均不可按空闲处理。
 
 洗衣机状态字段兼容：`timeIds/orderNo/liquidOrderNo`、`time/expireTimes`、`modelName/modeName/xfModelName`、`perMoney/preDeductMoney`、`accountId/userId`、`isOwner`。`WasherStatus.isRunning` 必须是本人订单；`isOtherRunning` 表示他人占用。剩余时间在 `refreshedAtMs` 之后由界面按秒递减，最低到 0 时显示“即将结束，请刷新”。
 
 **2.6.1 误报「正在被他人使用」修复**：
 
 - `parseWasherMode` 之前优先使用 `modeId`；v3 洗衣机模式列表中 `modeId` 可能是模板编号，下单真正需要的是 `typeId`。现在洗衣机 `washerModes` 使用 `preferTypeId=true`（typeId → 缺失才回退 modeId），吹风机保持 `preferModeId`。启动 `xfModel` 使用修正后的编号。
-- `lastOrderByMac` 的历史记录若缺少 `liquidOrderStatus`，不再默认 0（0=运行中）而默认 1（非运行），避免旧单/未带状态的记录被误显示为他人使用中；只有显式 `liquidOrderStatus=0` 且有订单号才判为运行中。
-- 但 `washer/status` 返回 `errorCode=307 / isOwner=false`（常见仅带 `expireTimes`，无 `orderNo/modeName`）时是设备被他人占用的权威信号；此时即使 `lastOrderByMac` 的 `liquidOrderStatus=null` 被保守解析为 1，控制器也会把该有效最近订单提升为运行中，使生活页/首页/详情显示“他人使用中/设备占用中”。该分支只产生占用提示，不产生本人剩余时间、预计结束闹钟或通知进度。
+- 设备订单的运行状态与订单号是否公开无关。解析保留缺失的状态，结合明确的运行文案及剩余秒数判断。缺失状态且无运行证据时要求刷新，明确结束的订单不再用于展示他人的运行详情。
+- 307 占用响应若只含剩余秒数且未确认归属，不会产生本人的定时提醒。兼容成功返回且含有效订单号的旧协议。一个设备的查询失败不会将同类其他设备标为空闲。
 - `/device/info/mac` 常不返回 `projectId`（参考实现 DeviceInfo 无此字段），之前自动切换项目的条件依赖 `device.projectId`，导致当前在「洗浴」项目时扫码洗衣机仍用洗浴上下文调用 washer/status/modeOrder，服务端把订单当作非本人/他项目订单，表现为「设备正在被他人使用」但官方 App（洗衣饮水吹风项目上下文）正常。`submitDeviceCode` 现按设备分类选择可访问项目：洗衣机→名称/描述含「洗衣/洗烘」的项目、吹风机→「吹风/洗衣」、饮水→「饮水/直饮/开水/洗衣」、洗浴→「洗浴/洗澡/热水/淋浴」；在无活跃订单时静默切到该项目上下文后再绑定/进入洗衣页。
 
 ### 3.6 扫码 / 附近设备绑定
@@ -330,19 +337,21 @@ signature = md5_hex(raw)
 
 1. **识别与绑定**：二维码实测格式 `KLCXKJ-Water,W,<12位MAC>`；`QzxyDeviceInfo.isHairDryer = bigTypeId == 7 || deviceName contains 吹风/烘手`，`category = LifeCategory.HAIR_DRYER`；实测 `communicationTypeId=5`、`smallTypeId` 以设备详情为准。`submitDeviceCode` 仍用 `/device/info/mac` 查询，绑定后进入 `DetailRoute.HairDryer`；`isBle == true` 的吹风机会在绑定/操作前被拒绝并提示。`selectedDevices` 的 key 为 `HAIR_DRYER`，按项目隔离持久化。
 2. **套餐读取**：`QzxyApi.hairdryerModes(session, device)` 调 `GET /device/mode/list?smallTypeId=<device.smallTypeId>&deviceId=<device.deviceId>`（`deviceId>0` 时传），解析 `modeId`（不要用列表项的 `id`）、`modeName`、`modeMoneyYuan`（缺失时 `modeMoney/1000`）、`modeTimeQuantity` 秒或 `modeTimeMinute*60`；过滤 `isMain && modeId>0`。`CampusViewModel.loadHairdryerModes(force)` 写入 `hairdryer.modes` 与 `modesDeviceKey`。进入洗衣机/吹风页会同时请求刷新设备状态与套餐；由于两者共用 `washer.busy/hairdryer.busy`，控制器在 busy=`refresh` 时把套餐请求记为待办，`finishWasherBusy/finishHairdryerBusy` 释放 busy 后自动加载套餐，扫码绑定后无需再手动点“刷新套餐”。
-3. **启动**：`startHairdryer(mode)` 调 `QzxyController.startHairdryerAndConfirm` → `POST /order/tcpDevice/downRate/modeOrder`（表单 `snCode`、`xfModel=mode.modeId`、`isHaier`）；写接口成功可能 `data:null`，不能据此确认启动；随后轮询 `queryDownRateResult(snCode)`（`xfModel=0`）直到返回 `orderNo`（成功样本 `state=1,result=0`，可含 `xfModelName`/`deviceSnCode`），核对设备后构造 `HairdryerOrder(orderNo,modeName,modeId,modeTimeSeconds,priceYuan,preDeductMoneyRaw,startedAtMs,confirmed)` 写入 `hairdryer.order`；超时未确认时仍保留推测订单但 `confirmed=false` 并提示刷新，不重复下单。活跃订单阻止切换项目/解绑。
-4. **刷新与结束**：`QzxyController.refreshHairdryer` 先 `queryDownRateResult`，无结果时才尝试 `queryUsing`（文档说明吹风机 `query/rateOrder/using` 可返回 `data:null`，不能据此判断已停）；若有 `orderNo`，再调用 `consumeResult(sn,orderNo)`：非空表示已结算 → `order=null`；为空则仍活跃，保留本地已知订单（即使服务端 using 为空）并更新时间。`stopHairdryer` 调 `closeOrder(sn, orderNo)` 后轮询 `consumeResult` 直到非空才确认关闭/结算并清空订单、刷新余额；未确认时提示稍后刷新且不重试关停/下单。
+3. **启动** 仅允许已确认空闲的在线吹风机。提交前再复查一次，已占用或不能确认时停止。启动只发一次 `modeOrder`，再轮询 `queryDownRateResult`，核对设备并确认订单。等待超时时保留待确认订单，不自动重发启动请求。
+4. **刷新与结束** 先查 `queryDownRateResult`，缺少有效结果或订单归属时再读 `queryUsing`。主查询未就绪且备用查询无单时，需核对设备最近订单。网络失败不能由备用接口的空结果判为空闲。普通刷新与洗衣机共用有限重试。只对已核实的本人订单查询结算，只有匹配订单且金额明确才确认结束。结束只发一次 `closeOrder`，未确认时提示稍后刷新。
 5. **UI**：`HairdryerScreen`（`DetailRoute.HairDryer`）：设备切换 pills + 添加设备；Hero 卡显示设备名/在线/设备码；空闲态列套餐（名称、时长、价格）供选择，确认弹窗核对套餐/价格/时长后只提交一次；运行态显示模式、预计剩余（本地 `startedAtMs` 或刷新时刻起算）、套餐价格、订单号，按钮「结束吹风」「刷新吹风机状态」；底部说明 modeOrder/downRateResult/consumeResult 语义及蓝牙吹风机/独立烘干机不支持。Life/Home 服务卡片新增「吹风」（`LifeCategory.HAIR_DRYER`，`Icons.Rounded.Air`，Accent.ORANGE），首页四张服务卡改为 2×2 网格。
+
+他人使用时，先核对设备与归属。优先读取剩余秒数，其次使用开始时间和套餐时长。必要时仅使用相同订单号的设备最近订单补充计时。界面状态只持有预计结束时间，不能触发个人订单控制或提醒。显示逻辑和限制见[玻璃与设备说明](GLASS_AND_DEVICES.md)。
 
 ### 3.11 快递取件快捷跳转（参考 QuickJump）
 
-参考 [github.com/chuhe0719/QuickJump](https://github.com/chuhe0719/QuickJump)（本轮参考其 `QuickMax` 的 deeplink 配置与多级回退逻辑），在首页 `HomeHeader` 下方新增紧凑的 `ExpressPickupQuickRow`：**当前保留「淘宝待取快递」「拼多多待取快递」「京东身份码」三个入口；京东按真机确认改为跳转京东 App 内置「身份码」页面，不跳微信小程序；不实现抖音、菜鸟/淘宝/拼多多身份码、微信小程序或取件码 OCR 页面**。实现位于 `ui/ExpressPickup.kt`，不读取账号/通知/短信，不新增权限。
+参考 [github.com/chuhe0719/QuickJump](https://github.com/chuhe0719/QuickJump)（本轮参考其 `QuickMax` 的 deeplink 配置与多级回退逻辑），在首页 `HomeHeader` 下方新增紧凑的 `ExpressPickupQuickRow`：**当前保留「新食堂快递」「老食堂快递」「京东身份码（新食堂）」三个入口；京东按真机确认改为跳转京东 App 内置「身份码」页面，不跳微信小程序；不实现抖音、菜鸟/淘宝/拼多多身份码、微信小程序或取件码 OCR 页面**。实现位于 `ui/ExpressPickup.kt`，不读取账号/通知/短信，不新增权限。
 
 | 入口 | 包名与深链（依次尝试） | App 回退 | 网页兜底 |
 | --- | --- | --- | --- |
-| 淘宝待取快递 | `com.taobao.taobao`；`taobao://m.taobao.com/tbopen/index.html?h5Url=https%3A%2F%2Fpages-fast.m.taobao.com%2Fwow%2Fz%2Funiapp%2F1100333%2Flast-mile-fe%2Fm-end-school-tab%2Fhome`；`tbopen://...` 同 h5Url | 无（与参考一致） | `https://pages-fast.m.taobao.com/wow/z/uniapp/1100333/last-mile-fe/m-end-school-tab/home`：先 `setPackage(com.taobao.taobao)` 交 App Link，再不带包名交浏览器 |
-| 拼多多待取快递 | `com.xunmeng.pinduoduo`；`pinduoduo://com.xunmeng.pinduoduo/mdkd/package` | `getLaunchIntentForPackage(com.xunmeng.pinduoduo)` 打开拼多多主界面并提示在 App 内查看待取快递 | `https://m.pinduoduo.net/mdkd/package?entry_source=18&extra_params=from_wx_jump%3D1&p_channel=0`：先 `setPackage`，再浏览器 |
-| 京东身份码 | `com.jingdong.app.mall`；`openapp.jdmobile://virtual?params=<URLEncoder(JSON)>`，JSON 为 `{"category":"jump","des":"m","url":"https://convenient-h5.jd.com/identityCode?channel=xueshengjirukou"}`（params 必须 URL 编码，否则 JD 路由丢弃） | `getLaunchIntentForPackage(com.jingdong.app.mall)` 打开京东主界面并提示 | `https://convenient-h5.jd.com/identityCode?channel=xueshengjirukou`（浏览器，如未登录可能需登录） |
+| 新食堂快递 | `com.taobao.taobao`；`taobao://m.taobao.com/tbopen/index.html?h5Url=https%3A%2F%2Fpages-fast.m.taobao.com%2Fwow%2Fz%2Funiapp%2F1100333%2Flast-mile-fe%2Fm-end-school-tab%2Fhome`；`tbopen://...` 同 h5Url | 无（与参考一致） | `https://pages-fast.m.taobao.com/wow/z/uniapp/1100333/last-mile-fe/m-end-school-tab/home`：先 `setPackage(com.taobao.taobao)` 交 App Link，再不带包名交浏览器 |
+| 老食堂快递 | `com.xunmeng.pinduoduo`；`pinduoduo://com.xunmeng.pinduoduo/mdkd/package` | `getLaunchIntentForPackage(com.xunmeng.pinduoduo)` 打开拼多多主界面并提示在 App 内查看待取快递 | `https://m.pinduoduo.net/mdkd/package?entry_source=18&extra_params=from_wx_jump%3D1&p_channel=0`：先 `setPackage`，再浏览器 |
+| 京东身份码（新食堂） | `com.jingdong.app.mall`；`openapp.jdmobile://virtual?params=<URLEncoder(JSON)>`，JSON 为 `{"category":"jump","des":"m","url":"https://convenient-h5.jd.com/identityCode?channel=xueshengjirukou"}`（params 必须 URL 编码，否则 JD 路由丢弃） | `getLaunchIntentForPackage(com.jingdong.app.mall)` 打开京东主界面并提示 | `https://convenient-h5.jd.com/identityCode?channel=xueshengjirukou`（浏览器，如未登录可能需登录） |
 
 `ExpressPickupJump.jump(context, target, clearTask)` 的回退顺序：链路深链（`ACTION_VIEW + setPackage`，flags `CLEAR_TOP|SINGLE_TOP`，`clearTask=true` 时 `NEW_TASK|CLEAR_TASK`）→ `openAppPackages`（拼多多、京东）→ `webUri`（目标 App 然后浏览器）→ `ExpressJumpResult.Failed`；`OpenedApp` 通过 Snackbar 提示用户手动进入。所有 `startActivity` 捕获 `ActivityNotFoundException/SecurityException/IllegalArgumentException` 后继续回退，不会崩溃。`AndroidManifest.xml` 的 `<queries>` 声明 `com.taobao.taobao`、`com.xunmeng.pinduoduo`、`com.jingdong.app.mall` 包与 `taobao/tbopen/pinduoduo/openapp.jdmobile/openjd/https` scheme（Android 11+ 包可见性）；无新增 `<uses-permission>`。deeplink 是第三方 App 内部页面，更新后可能失效，修改 `ExpressPickup.kt` 的 `entries` 即可调整。
 
@@ -545,7 +554,7 @@ Robolectric JVM 环境没有 AndroidKeyStore Provider，`CredentialVault` 在检
 | 项目列表与切换接口 | `QzxyApi.kt` 的 `projects / switchProject`，模型在 `QzxyModels.kt`（`QzxyProject / parseQzxyProjects / QzxyProjectSwitchResult`） |
 | 项目切换状态与持久化隔离 | `CampusViewModel.kt` 的 `loadQzxyProjects / switchQzxyProject / devicesByProject`，`OnlineStore.kt` 的 `qzxyProjects / projectDevices / projectSelectedDevices / projectBleSessions` |
 | 双项目余额并排显示与后台读取 | `CampusUiState.kt`（`ProjectWalletSummary / projectWallets`）、`CampusViewModel.kt`（`loadProjectWalletSummaries / projectSessions`）、`LifeScreen.kt`（`ProjectBalancesCard / ProjectBalanceColumn / orderProjectsForBalance`）、`HomeScreen.kt` 余额条 |
-| 快递取件快捷跳转（淘宝/拼多多待取快递、京东身份码；京东跳 JD App 身份码页） | `ui/ExpressPickup.kt`（`ExpressPickupJump.entries / jump / tryOpenUri / tryOpenApp / JD_IDENTITY_CODE_URL`）、`HomeScreen.kt` 的 `ExpressPickupQuickRow`、`AndroidManifest.xml` 的 `<queries>`、`ExpressPickupTest.kt` |
+| 快递取件快捷跳转（新食堂快递 / 老食堂快递 / 京东身份码（新食堂）；京东跳 JD App 身份码页） | `ui/ExpressPickup.kt`（`ExpressPickupJump.entries / jump / tryOpenUri / tryOpenApp / JD_IDENTITY_CODE_URL`）、`HomeScreen.kt` 的 `ExpressPickupQuickRow`、`AndroidManifest.xml` 的 `<queries>`、`ExpressPickupTest.kt` |
 | 设备跨项目静默采用上下文（无手动切换 UI） | `CampusViewModel.kt` 的 `submitDeviceCode`（设备所属 `projectId` 与当前不同且无活跃订单时调用 `switchProject` 后绑定）、`switchQzxyProject` 保留为底层能力 |
 | 项目快捷扫码与竖屏相机 | `QzxyScanner.kt`、`HomeScreen.kt`、`AddDeviceScreen.kt`、`ui/scan/PortraitCaptureActivity.kt`、`AndroidManifest.xml`（portrait） |
 | 联网吹风机接口与确认流程 | `QzxyApi.kt` 的 `hairdryerModes`（`/device/mode/list`）与 `startWasher`（`modeOrder`）、`QzxyController.kt` 的 `startHairdryerAndConfirm / refreshHairdryer / stopHairdryerAndConfirm` |

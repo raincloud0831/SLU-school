@@ -340,27 +340,20 @@ class QzxyApi(
             fields = listOf("xfModel" to "0", "snCode" to snCode),
             session = session,
         )
-        if (!envelope.success) {
-            if (envelope.code == 307) {
-                val data = envelope.dataObject()
-                return QzxyUsingOrder(
-                    orderNo = data?.stringOrNull("orderNo"),
-                    state = data?.intOrNull("state"),
-                    snCode = data?.stringOrNull("snCode"),
-                    isOwner = data?.boolOrNull("isOwner"),
-                    preDeductMoneyRaw = data?.doubleOrNull("preDeductMoney"),
-                )
-            }
-            throw envelope.toException()
-        }
-        val data = envelope.dataObject() ?: return null
-        val orderNo = data.stringOrNull("orderNo") ?: return null
+        val data = if (envelope.code == 307) envelope.dataObject()
+            else envelope.deviceData("设备使用状态格式异常") ?: return null
+        val orderNo = data?.stringOrNull("orderNo")
+        val owner = data?.boolOrNull("isOwner") ?: if (envelope.code == 307) false else null
+        if (orderNo == null && owner != false) throw OnlineException("使用中订单缺少订单号")
         return QzxyUsingOrder(
             orderNo = orderNo,
-            state = data.intOrNull("state"),
-            snCode = data.stringOrNull("snCode"),
-            isOwner = data.boolOrNull("isOwner"),
-            preDeductMoneyRaw = data.doubleOrNull("preDeductMoney"),
+            state = data?.intOrNull("state"),
+            snCode = data?.stringOrNull("snCode") ?: data?.stringOrNull("deviceSnCode"),
+            isOwner = owner,
+            preDeductMoneyRaw = data?.doubleOrNull("preDeductMoney"),
+            remainingSeconds = data?.remainingSeconds(),
+            durationSeconds = data?.durationSeconds(),
+            consumeDate = data?.stringOrNull("consumeDate"),
         )
     }
 
@@ -379,21 +372,28 @@ class QzxyApi(
             fields = listOf("snCode" to snCode, "xfModel" to "0"),
             session = session,
         )
-        if (!envelope.success) {
-            val text = envelope.message.orEmpty()
-            if (envelope.code == 1 || text.contains("稍后") || text.contains("通讯慢") || text.contains("开阀中")) {
-                return null
-            }
-            throw envelope.toException()
+        // The server can send success=true with code 1 while the device is still reporting.
+        // Keep that distinct from a successful empty lookup, including during startup polling.
+        if (envelope.code == 1) {
+            val failure = envelope.toException()
+            if (failure.sessionExpired) throw failure
+            if (envelope.root.has("data") && envelope.data == null) return QzxyDownRateResult(pending = true)
+            if (envelope.dataObject()?.boolOrNull("isOwner") != false) throw failure
         }
-        val data = envelope.dataObject() ?: return null
-        val orderNo = data.stringOrNull("orderNo") ?: return null
+        val data = if (envelope.code == 307 || envelope.code == 1) {
+            envelope.dataObject() ?: return QzxyDownRateResult(isOwner = false)
+        } else envelope.deviceData("设备下发状态格式异常") ?: return null
+        val orderNo = data.stringOrNull("orderNo")
+        val owner = data.boolOrNull("isOwner") ?: if (envelope.code == 307) false else null
+        if (orderNo == null && owner != false) throw OnlineException("设备下发结果缺少订单号")
         return QzxyDownRateResult(
             orderNo = orderNo,
             state = data.intOrNull("state"),
             result = data.intOrNull("result"),
             preDeductMoneyRaw = data.doubleOrNull("preDeductMoney"),
-            autoDisConSeconds = data.intOrNull("autoDisConTime"),
+            autoDisConSeconds = if (owner == false) data.durationSeconds() else data.intOrNull("autoDisConTime"),
+            isOwner = owner,
+            remainingSeconds = data.remainingSeconds(),
             consumeDate = data.stringOrNull("consumeDate"),
             deviceSnCode = data.stringOrNull("deviceSnCode") ?: data.stringOrNull("snCode"),
             modeName = data.stringOrNull("xfModelName") ?: data.stringOrNull("modeName"),
@@ -498,6 +498,19 @@ class QzxyApi(
         throw envelope.toException()
     }
 
+    // Some washer replies omit "success" but provide an explicit zero code and data.
+    // Never interpret an explicit failure or an unrecognised payload as a free machine.
+    private fun Envelope.deviceData(message: String, legacyWasher: Boolean = false): JSONObject? {
+        val legacy = legacyWasher && !root.has("success") && root.intOrNull("errorCode") == 0 &&
+            root.has("data") && this.message.isNullOrBlank()
+        if (code != 0 || (!success && !legacy)) throw toException()
+        if (!root.has("data") || (root.has("errorCode") && root.stringOrNull("errorCode")?.toIntOrNull() == null)) {
+            throw OnlineException(message)
+        }
+        if (data == null || (legacyWasher && data is org.json.JSONArray && data.length() == 0)) return null
+        return dataObject() ?: throw OnlineException(message)
+    }
+
     override suspend fun washerStatus(session: QzxySession, device: QzxyDeviceInfo): WasherStatus {
         val envelope = postEnvelope(
             path = "/order/tcpDevice/washer/status",
@@ -507,18 +520,31 @@ class QzxyApi(
             ),
             session = session,
         )
-        val data = envelope.dataObject()
-        if (envelope.success && envelope.code == 0) {
-            return data?.let(::parseWasherStatus) ?: WasherStatus(isOwner = true)
-        }
         if (envelope.code == 307) {
-            // Legacy successful 307 replies can describe our own active order without isOwner.
-            // A bare busy response is not evidence of ownership.
-            val status = data?.let(::parseWasherStatus) ?: return WasherStatus(isOwner = false)
-            if (data.boolOrNull("isOwner") != null) return status
-            return if (envelope.success && status.looksActive) status else status.copy(isOwner = false)
+            // A busy reply is authoritative even if data is redacted or carries a stale owner flag.
+            // Preserve the legacy successful 307 with evidence of our own running order.
+            val data = envelope.dataObject() ?: return WasherStatus(isOwner = false)
+            val status = try {
+                parseWasherStatus(data)
+            } catch (_: OnlineException) {
+                null // A contradictory payload cannot turn a 307 into an idle or owned order.
+            }
+            if (status != null && status.looksActive && (status.isRunning || status.isOtherRunning)) {
+                val explicitOwner = data.boolOrNull("isOwner")
+                val legacyOrder = envelope.success && status.orderKey.isNotBlank()
+                return if (explicitOwner != null || legacyOrder) status else status.copy(isOwner = false)
+            }
+            return WasherStatus(isOwner = false)
         }
-        throw envelope.toException()
+        val payload = envelope.deviceData("洗衣机状态格式异常", legacyWasher = true) ?: return WasherStatus()
+        val state = payload.washerOrderState()
+        if (state == null && payload.boolOrNull("isOwner") != false) {
+            throw OnlineException("洗衣机状态缺少有效标记")
+        }
+        val status = parseWasherStatus(payload, state)
+        // An explicit running state without an order or timer cannot start a personal timer.
+        if (!status.looksActive && state == 0) return status.copy(isOwner = false)
+        return status
     }
 
     override suspend fun lastOrderByMac(session: QzxySession, device: QzxyDeviceInfo): WasherLastOrder? {
@@ -530,25 +556,22 @@ class QzxyApi(
             ),
             session = session,
         )
-        if (!envelope.success && envelope.code != 0) {
-            val exception = envelope.toException()
-            if (exception.sessionExpired) throw exception
-            return null
-        }
-        val data = envelope.dataObject() ?: return null
+        val data = envelope.deviceData("设备订单格式异常", legacyWasher = device.category == LifeCategory.WASHER) ?: return null
+        if (data.length() == 0) throw OnlineException("设备订单缺少有效标记")
+        val sn = data.stringOrNull("deviceSnCode") ?: data.stringOrNull("snCode")
+        if (sn != null && sn != device.snCode) throw OnlineException("最近订单与当前设备不匹配")
         return WasherLastOrder(
-            orderKey = data.stringOrNull("liquidOrderNo") ?: data.stringOrNull("orderNo").orEmpty(),
+            orderKey = data.stringOrNull("liquidOrderNo") ?: data.stringOrNull("orderNo")
+                ?: data.stringOrNull("timeIds").orEmpty(),
             typeId = data.intOrNull("typeId") ?: data.intOrNull("xfModel") ?: 0,
             typeName = data.stringOrNull("typeName") ?: data.stringOrNull("modeName"),
             priceYuan = (data.doubleOrNull("money") ?: data.doubleOrNull("modeMoney") ?: 0.0) / 1000.0,
             modeTimeSeconds = data.intOrNull("modeTime") ?: 0,
-            // A missing status on a historical "last order" must not be treated as "running"
-            // (0 = running, 1 = finished, 2 = error); otherwise an idle washer falsely shows
-            // "正在被他人使用".
-            liquidOrderStatus = data.intOrNull("liquidOrderStatus") ?: 1,
-            liquidOrderStatusDisplay = data.stringOrNull("liquidOrderStatusDisplay"),
+            liquidOrderStatus = data.washerOrderState(),
+            remainingSeconds = data.remainingSeconds(),
+            liquidOrderStatusDisplay = data.stringOrNull("liquidOrderStatusDisplay") ?: data.stringOrNull("orderStatusDisplay"),
             consumeDate = data.stringOrNull("consumeDate"),
-            accountId = data.stringOrNull("accountId"),
+            accountId = data.stringOrNull("accountId") ?: data.stringOrNull("userId"),
             deviceName = data.stringOrNull("deviceName"),
         )
     }
@@ -718,7 +741,36 @@ internal fun parseWasherMode(json: JSONObject, preferTypeId: Boolean = true): Wa
     )
 }
 
-internal fun parseWasherStatus(json: JSONObject): WasherStatus {
+private fun JSONObject.remainingSeconds(): Int? =
+    intOrNull("remainingSeconds") ?: intOrNull("expireTimes") ?: intOrNull("time")
+
+private fun JSONObject.durationSeconds(): Int? =
+    intOrNull("autoDisConTime") ?: intOrNull("modeTime") ?: intOrNull("modeTimeQuantity")
+
+/** A missing numeric status is common for both historical and privacy-filtered orders. */
+private fun JSONObject.washerOrderState(): Int? {
+    val numeric = stringOrNull("liquidOrderStatus")?.let {
+        it.toIntOrNull()?.takeIf { value -> value in 0..2 }
+            ?: throw OnlineException("洗衣机订单状态码无法识别")
+    }
+    // Check each alias: a zero in one countdown field must not mask another positive one.
+    var running = numeric == 0 || listOf("remainingSeconds", "expireTimes", "time").any { (intOrNull(it) ?: 0) > 0 }
+    var ended = numeric == 1 || numeric == 2
+    val labels = listOfNotNull(stringOrNull("liquidOrderStatusDisplay"), stringOrNull("orderStatusDisplay"))
+    for (label in labels) {
+        when (label) {
+            "运行中", "使用中", "进行中", "洗衣中", "洗涤中", "漂洗中", "脱水中" -> running = true
+            "已完成", "已结束", "已结算", "已取消", "空闲" -> ended = true
+        }
+    }
+    if (running && ended) throw OnlineException("洗衣机订单状态与运行信息不一致")
+    if (running) return 0
+    if (ended) return numeric ?: 1
+    if (labels.isNotEmpty()) throw OnlineException("洗衣机订单状态无法识别")
+    return null
+}
+
+internal fun parseWasherStatus(json: JSONObject, state: Int? = json.washerOrderState()): WasherStatus {
     val orderKey = json.stringOrNull("timeIds")
         ?: json.stringOrNull("orderNo")
         ?: json.stringOrNull("liquidOrderNo").orEmpty()
@@ -729,11 +781,11 @@ internal fun parseWasherStatus(json: JSONObject): WasherStatus {
             ?: json.stringOrNull("modeName")
             ?: json.stringOrNull("xfModelName"),
         modeTimeSeconds = json.intOrNull("modeTime") ?: 0,
-        remainingSeconds = json.intOrNull("time") ?: json.intOrNull("expireTimes") ?: 0,
+        remainingSeconds = json.remainingSeconds() ?: 0,
         orderKey = orderKey,
         liquidOrderNo = json.stringOrNull("liquidOrderNo"),
-        liquidOrderStatus = json.intOrNull("liquidOrderStatus") ?: 0,
-        statusDisplay = json.stringOrNull("liquidOrderStatusDisplay"),
+        liquidOrderStatus = state ?: 0,
+        statusDisplay = json.stringOrNull("liquidOrderStatusDisplay") ?: json.stringOrNull("orderStatusDisplay"),
         preDeductMoneyRaw = json.doubleOrNull("perMoney") ?: json.doubleOrNull("preDeductMoney"),
     )
 }

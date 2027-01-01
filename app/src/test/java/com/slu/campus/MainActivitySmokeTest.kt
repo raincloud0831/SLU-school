@@ -41,7 +41,7 @@ class MainActivitySmokeTest {
     @Test
     fun unboundHomeOpensBindScreenAndBottomTabsWork() {
         composeRule.waitForIdle()
-        composeRule.onNodeWithText("一个 App，搞定校园日常").assertIsDisplayed()
+        composeRule.onNodeWithText("绑定校园服务").assertIsDisplayed()
 
         composeRule.onNodeWithText("绑定趣智校园").performClick()
         composeRule.waitForIdle()
@@ -52,7 +52,7 @@ class MainActivitySmokeTest {
             composeRule.activity.onBackPressedDispatcher.onBackPressed()
         }
         composeRule.waitForIdle()
-        composeRule.onNodeWithText("一个 App，搞定校园日常").assertIsDisplayed()
+        composeRule.onNodeWithText("搜索校园功能").assertIsDisplayed()
 
         composeRule.onNodeWithText("课表").performClick()
         composeRule.waitForIdle()

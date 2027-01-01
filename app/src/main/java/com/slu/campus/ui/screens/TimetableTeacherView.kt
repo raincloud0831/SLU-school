@@ -29,31 +29,25 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
-import androidx.compose.material.icons.automirrored.rounded.Assignment
-import androidx.compose.material.icons.automirrored.rounded.MenuBook
 import androidx.compose.material.icons.rounded.CalendarMonth
 import androidx.compose.material.icons.rounded.ChevronLeft
 import androidx.compose.material.icons.rounded.ChevronRight
 import androidx.compose.material.icons.rounded.Clear
 import androidx.compose.material.icons.rounded.Groups
-import androidx.compose.material.icons.rounded.Info
 import androidx.compose.material.icons.rounded.LocationOn
 import androidx.compose.material.icons.rounded.Person
 import androidx.compose.material.icons.rounded.PersonSearch
 import androidx.compose.material.icons.rounded.Schedule
 import androidx.compose.material.icons.rounded.Search
-import androidx.compose.material3.BottomSheetDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -66,7 +60,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.text.font.FontWeight
@@ -86,27 +80,18 @@ import com.slu.campus.online.formatCacheTimestamp
 import com.slu.campus.online.weekdayLabel
 import com.slu.campus.ui.CampusUiState
 import com.slu.campus.ui.CampusViewModel
+import com.slu.campus.ui.components.LocalFloatingBarInset
 import com.slu.campus.ui.components.AccentIconBox
+import com.slu.campus.ui.components.LocalGlassScene
+import com.slu.campus.ui.components.liquidGlassSurface
 import com.slu.campus.ui.components.CampusCard
-import com.slu.campus.ui.components.DetailLabeledRow
 import com.slu.campus.ui.components.EmptyState
 import com.slu.campus.ui.components.InfoNote
 import com.slu.campus.ui.components.LoadingRow
 import com.slu.campus.ui.components.PagePadding
-import com.slu.campus.ui.components.PrimaryActionButton
 import com.slu.campus.ui.components.SectionHeader
 import com.slu.campus.ui.components.StatusBadge
 import com.slu.campus.ui.theme.accentColors
-import com.slu.campus.ui.theme.isDarkSurface
-
-private fun teacherBlockOpacityFactor(alpha: Float): Float {
-    val value = alpha.coerceIn(0.45f, 1f)
-    return if (value >= 0.92f) {
-        1f + (value - 0.92f) / 0.08f * 0.5f
-    } else {
-        value / 0.92f
-    }
-}
 
 private data class TeacherCourseSlot(
     val startSection: Int,
@@ -244,7 +229,7 @@ private fun TeacherSearchPane(
 
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
-        contentPadding = PaddingValues(start = PagePadding, end = PagePadding, top = 6.dp, bottom = 28.dp),
+        contentPadding = PaddingValues(start = PagePadding, end = PagePadding, top = 6.dp, bottom = 28.dp + LocalFloatingBarInset.current),
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
         item(key = "tea-search-bar") {
@@ -619,7 +604,8 @@ private fun TeacherWeeklyTimetablePane(
     val activeTermCode = academic.teacherTermCode ?: currentTerm?.code.orEmpty()
     val activeTerm = xqe.terms.firstOrNull { it.code == activeTermCode }
     val isCurrentTerm = activeTermCode == currentTerm?.code
-    val controlSurface = if (hasBackground) colors.surface.copy(alpha = 0.78f) else colors.surface
+    val useGlass = LocalGlassScene.current != null
+    val controlSurface = if (useGlass) Color.Transparent else if (hasBackground) colors.surface.copy(alpha = 0.78f) else colors.surface
     val controlBorder = colors.outlineVariant.copy(alpha = if (hasBackground) 0.58f else 0.78f)
 
     var viewMode by rememberSaveable { mutableIntStateOf(0) } // 0 = 网格, 1 = 列表
@@ -632,10 +618,11 @@ private fun TeacherWeeklyTimetablePane(
         Surface(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 16.dp, vertical = 4.dp),
+                .padding(horizontal = 16.dp, vertical = 4.dp)
+                .then(if (useGlass) Modifier.liquidGlassSurface(RoundedCornerShape(16.dp)) else Modifier),
             shape = RoundedCornerShape(16.dp),
             color = controlSurface,
-            border = BorderStroke(1.dp, controlBorder),
+            border = if (useGlass) null else BorderStroke(1.dp, controlBorder),
         ) {
             Row(
                 modifier = Modifier
@@ -722,9 +709,10 @@ private fun TeacherWeeklyTimetablePane(
             if (xqe.terms.isNotEmpty()) {
                 Surface(
                     onClick = { showTermSheet = true },
+                    modifier = if (useGlass) Modifier.liquidGlassSurface(RoundedCornerShape(12.dp)) else Modifier,
                     shape = RoundedCornerShape(12.dp),
                     color = controlSurface,
-                    border = BorderStroke(1.dp, controlBorder),
+                    border = if (useGlass) null else BorderStroke(1.dp, controlBorder),
                 ) {
                     Text(
                         text = activeTerm?.shortLabel ?: "切换学期",
@@ -755,9 +743,10 @@ private fun TeacherWeeklyTimetablePane(
                 }
             }
             Surface(
+                modifier = if (useGlass) Modifier.liquidGlassSurface(RoundedCornerShape(12.dp)) else Modifier,
                 shape = RoundedCornerShape(12.dp),
                 color = controlSurface,
-                border = BorderStroke(1.dp, controlBorder),
+                border = if (useGlass) null else BorderStroke(1.dp, controlBorder),
             ) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     IconButton(
@@ -842,7 +831,7 @@ private fun TeacherWeeklyTimetablePane(
     }
 
     inspectedCourse?.let { course ->
-        TeacherCourseDetailSheet(
+        XqeCourseSheet(
             course = course,
             teacherCode = teacher.code,
             onDismiss = { inspectedCourse = null },
@@ -850,13 +839,8 @@ private fun TeacherWeeklyTimetablePane(
     }
 
     if (showWeekSheet) {
-        ModalBottomSheet(
-            onDismissRequest = { showWeekSheet = false },
-            sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
-            containerColor = colors.surface,
-            shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp),
-            dragHandle = { BottomSheetDefaults.DragHandle() },
-        ) {
+        TimetableSheet(onDismiss = { showWeekSheet = false }) {
+            Spacer(Modifier.height(12.dp))
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -901,13 +885,8 @@ private fun TeacherWeeklyTimetablePane(
     }
 
     if (showTermSheet && xqe.terms.isNotEmpty()) {
-        ModalBottomSheet(
-            onDismissRequest = { showTermSheet = false },
-            sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
-            containerColor = colors.surface,
-            shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp),
-            dragHandle = { BottomSheetDefaults.DragHandle() },
-        ) {
+        TimetableSheet(onDismiss = { showTermSheet = false }) {
+            Spacer(Modifier.height(12.dp))
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -959,7 +938,6 @@ private fun TeacherWeekGrid(
     onInspect: (XqeCourse) -> Unit,
 ) {
     val colors = MaterialTheme.colorScheme
-    val isDark = isDarkSurface()
     val weekendHasCourses = week.coursesFor(6).isNotEmpty() || week.coursesFor(7).isNotEmpty()
     val visibleDays = if (weekendHasCourses) 1..7 else 1..5
     val maxCourseSec = week.allCourses.maxOfOrNull { it.endSection } ?: 0
@@ -970,12 +948,12 @@ private fun TeacherWeekGrid(
     val verticalLineColor = colors.outlineVariant.copy(alpha = 0.34f)
     val cornerRadius = timetableStyle.courseCornerRadiusDp.dp
     val blockShape = RoundedCornerShape(cornerRadius)
+    val calendarShadow = calendarTextShadow(hasBackground)
 
     Column(modifier = Modifier.fillMaxSize()) {
-        // Frosted day header matching TimetableScreen
         Surface(
             modifier = Modifier.fillMaxWidth(),
-            color = if (hasBackground) colors.surface.copy(alpha = 0.64f) else colors.surface,
+            color = if (hasBackground) Color.Transparent else colors.surface,
         ) {
             Column {
                 Row(
@@ -988,7 +966,7 @@ private fun TeacherWeekGrid(
                         Text(
                             text = "节",
                             style = MaterialTheme.typography.labelSmall,
-                            color = colors.onSurfaceVariant,
+                            color = colors.onSurface,
                         )
                     }
                     for (day in visibleDays) {
@@ -999,14 +977,14 @@ private fun TeacherWeekGrid(
                         ) {
                             Text(
                                 text = weekdayLabel(day),
-                                style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                                style = MaterialTheme.typography.labelMedium.copy(shadow = calendarShadow, fontWeight = FontWeight.SemiBold),
                                 color = colors.onSurface,
                             )
                             if (date != null) {
                                 Text(
                                     text = "${date.monthValue}/${date.dayOfMonth}",
-                                    style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp, fontFeatureSettings = "tnum"),
-                                    color = colors.onSurfaceVariant,
+                                    style = MaterialTheme.typography.labelSmall.copy(shadow = calendarShadow, fontSize = 10.sp, fontFeatureSettings = "tnum"),
+                                    color = colors.onSurface,
                                 )
                             }
                         }
@@ -1021,7 +999,7 @@ private fun TeacherWeekGrid(
             modifier = Modifier
                 .weight(1f)
                 .fillMaxWidth()
-                .background(if (hasBackground) colors.surface.copy(alpha = 0.56f) else colors.surface)
+                .background(if (hasBackground) Color.Transparent else colors.surface)
                 .verticalScroll(rememberScrollState())
                 .padding(horizontal = 8.dp, vertical = 4.dp),
         ) {
@@ -1064,29 +1042,9 @@ private fun TeacherWeekGrid(
                     slots.forEach { slot ->
                         val course = slot.courses.first()
                         val accent = accentColors(courseAccent(course))
-                        val effectiveAlpha = (accent.container.alpha * teacherBlockOpacityFactor(timetableStyle.courseCardAlpha))
-                            .coerceIn(0f, 0.34f)
-                        // Layer subtle frosted base beneath pastel tint so text contrast stays high over any wallpaper
-                        val surfaceBase = colors.surface.copy(alpha = if (hasBackground) (if (isDark) 0.56f else 0.72f) else 0f)
-                        val tintColor = accent.container.copy(alpha = effectiveAlpha)
-                        val glass = timetableStyle.useGlassCourseBlock
+                        val ink = lerp(accent.content, colors.onSurface, 0.55f)
                         val top = cellHeight * (slot.startSection - 1) + 2.dp
                         val cardH = cellHeight * slot.span - 4.dp
-                        val cardBgModifier = Modifier
-                            .background(surfaceBase, blockShape)
-                            .background(tintColor, blockShape)
-                            .then(
-                                if (glass) {
-                                    Modifier.background(
-                                        Brush.verticalGradient(
-                                            listOf(Color.White.copy(alpha = if (isDark) 0.12f else 0.28f), Color.Transparent),
-                                        ),
-                                        blockShape,
-                                    )
-                                } else {
-                                    Modifier
-                                },
-                            )
                         Surface(
                             onClick = { onInspect(course) },
                             modifier = Modifier
@@ -1094,23 +1052,9 @@ private fun TeacherWeekGrid(
                                 .padding(horizontal = 1.5.dp)
                                 .height(cardH)
                                 .fillMaxWidth()
-                                .then(cardBgModifier),
+                                .courseBlockSurface(timetableStyle, blockShape, accent.container, accent.content),
                             shape = blockShape,
                             color = Color.Transparent,
-                            border = if (glass) {
-                                BorderStroke(
-                                    1.dp,
-                                    Brush.linearGradient(
-                                        listOf(
-                                            Color.White.copy(alpha = if (isDark) 0.30f else 0.72f),
-                                            accent.content.copy(alpha = 0.34f),
-                                            accent.content.copy(alpha = 0.18f),
-                                        ),
-                                    ),
-                                )
-                            } else {
-                                BorderStroke(0.8.dp, accent.content.copy(alpha = 0.24f))
-                            },
                         ) {
                             Box(modifier = Modifier.fillMaxSize()) {
                                 Box(
@@ -1138,7 +1082,7 @@ private fun TeacherWeekGrid(
                                             lineHeight = 12.sp,
                                             fontWeight = FontWeight.SemiBold,
                                         ),
-                                        color = accent.content,
+                                        color = ink,
                                         maxLines = if (slot.span <= 1) 1 else 3,
                                         overflow = TextOverflow.Ellipsis,
                                     )
@@ -1157,7 +1101,7 @@ private fun TeacherWeekGrid(
                                                 fontFeatureSettings = "tnum",
                                                 fontWeight = FontWeight.Medium,
                                             ),
-                                            color = accent.content.copy(alpha = 0.88f),
+                                            color = ink.copy(alpha = 0.88f),
                                             maxLines = 1,
                                             overflow = TextOverflow.Clip,
                                         )
@@ -1170,7 +1114,7 @@ private fun TeacherWeekGrid(
                                                 fontSize = 8.2.sp,
                                                 lineHeight = 10.sp,
                                             ),
-                                            color = accent.content.copy(alpha = 0.82f),
+                                            color = ink.copy(alpha = 0.82f),
                                             maxLines = if (slot.span <= 1) 1 else 2,
                                             overflow = TextOverflow.Ellipsis,
                                         )
@@ -1180,7 +1124,7 @@ private fun TeacherWeekGrid(
                                     Surface(
                                         modifier = Modifier.align(Alignment.BottomEnd).padding(3.dp),
                                         shape = CircleShape,
-                                        color = accent.content,
+                                        color = ink,
                                     ) {
                                         Text(
                                             text = "+${slot.courses.size - 1}",
@@ -1272,53 +1216,6 @@ private fun TeacherWeekAgendaList(
                     }
                 }
             }
-        }
-    }
-}
-
-@OptIn(ExperimentalMaterial3Api::class)
-@Composable
-private fun TeacherCourseDetailSheet(
-    course: XqeCourse,
-    teacherCode: String,
-    onDismiss: () -> Unit,
-) {
-    val colors = MaterialTheme.colorScheme
-    ModalBottomSheet(
-        onDismissRequest = onDismiss,
-        sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
-        containerColor = colors.surface,
-        shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp),
-        dragHandle = { BottomSheetDefaults.DragHandle() },
-    ) {
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 24.dp)
-                .padding(bottom = 26.dp),
-        ) {
-            Text(text = course.name, style = MaterialTheme.typography.headlineSmall)
-            Spacer(modifier = Modifier.height(12.dp))
-            CampusCard(contentPadding = PaddingValues(horizontal = 16.dp, vertical = 10.dp)) {
-                DetailLabeledRow(
-                    Icons.Rounded.Person,
-                    "教师",
-                    listOfNotNull(
-                        course.teacher.takeIf { it.isNotBlank() },
-                        teacherCode.takeIf { it.isNotBlank() }?.let { "工号 $it" },
-                    ).joinToString(" · ").ifBlank { "—" },
-                )
-                DetailLabeledRow(Icons.Rounded.Schedule, "时间", "${weekdayLabel(course.weekday)} ${course.sectionLabel} · ${course.timeRange}")
-                DetailLabeledRow(Icons.Rounded.LocationOn, "地点", course.room.ifBlank { "未标注地点" })
-                DetailLabeledRow(Icons.AutoMirrored.Rounded.Assignment, "周次", course.weeksText.ifBlank { "以教务为准" })
-                DetailLabeledRow(Icons.AutoMirrored.Rounded.MenuBook, "教学班", course.teachingClass.ifBlank { "—" })
-                if (course.studentCount.isNotBlank()) {
-                    DetailLabeledRow(Icons.Rounded.Groups, "选课人数", "${course.studentCount} 人")
-                }
-                DetailLabeledRow(Icons.Rounded.Info, "课程代码", course.courseCode.ifBlank { "—" })
-            }
-            Spacer(modifier = Modifier.height(16.dp))
-            PrimaryActionButton(text = "知道了", onClick = onDismiss)
         }
     }
 }

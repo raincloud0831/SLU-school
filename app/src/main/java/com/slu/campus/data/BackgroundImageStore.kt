@@ -1,72 +1,134 @@
 package com.slu.campus.data
 
+import android.app.ActivityManager
 import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import android.graphics.ColorSpace
 import android.graphics.ImageDecoder
 import android.graphics.Matrix
+import android.graphics.Rect
 import android.media.ExifInterface
 import android.net.Uri
 import android.os.Build
 import android.util.LruCache
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.produceState
+import androidx.compose.runtime.remember
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.platform.LocalContext
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.withContext
+import androidx.compose.ui.platform.LocalWindowInfo
+import androidx.compose.ui.unit.IntSize
+import androidx.core.graphics.scale
 import java.io.ByteArrayOutputStream
 import java.io.File
-import java.io.FileOutputStream
+import java.io.InputStream
 import java.util.Base64
 import kotlin.math.max
 import kotlin.math.roundToInt
+import kotlin.math.sqrt
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 
 /**
- * Stores picked background photos as downsampled JPEG files inside the app's private
- * `files/backgrounds` directory. Only paths inside that directory are ever decoded, so a
- * stale or tampered preference can never make the app read arbitrary files.
+ * Retain the selected file verbatim in private storage. Only the visible, screen-sized
+ * pixels are kept in memory. Legacy JPEG backgrounds use the same reader.
  */
 object BackgroundImageStore {
     const val SLOT_GLOBAL = "global"
     const val SLOT_TIMETABLE = "timetable"
-    const val MAX_EDGE = 1800
+    private const val MAX_FILE_BYTES = 64L * 1024 * 1024
     private const val BLUR_MAX_EDGE = 360
+    private const val MAX_PIXELS = 4 * 1024 * 1024
+    private const val MAX_EDGE = 4096
 
-    private val imageCache = LruCache<String, ImageBitmap>(3)
+    private data class Request(val path: String, val viewport: IntSize, val pixels: Int)
+    private val cacheBudget = (Runtime.getRuntime().maxMemory() / 8)
+        .coerceIn(4L * 1024 * 1024, 28L * 1024 * 1024).toInt()
+    private val imageCache = object : LruCache<Request, Bitmap>(cacheBudget) {
+        override fun sizeOf(key: Request, value: Bitmap) = value.allocationByteCount
+    }
     private val blurCache = LruCache<String, ImageBitmap>(2)
+    private val decodeLock = Any()
 
-    fun cached(path: String): ImageBitmap? = runCatching { imageCache.get(path) }.getOrNull()
+    internal fun pixelBudget(context: Context): Int {
+        val lowRam = context.getSystemService(ActivityManager::class.java)?.isLowRamDevice == true
+        return minOf(cacheBudget / 4, if (lowRam) MAX_PIXELS / 2 else MAX_PIXELS)
+    }
 
-    /**
-     * Decodes a picked image with EXIF/rotation handled, limits its long edge to 1800px, writes a
-     * quality-88 JPEG and removes the previous file for the same slot. Returns the new absolute path.
-     */
+    internal fun displaySize(context: Context): IntSize {
+        val metrics = context.resources.displayMetrics
+        return IntSize(metrics.widthPixels.coerceAtLeast(1), metrics.heightPixels.coerceAtLeast(1))
+    }
+
+    internal fun cached(path: String, size: IntSize, pixels: Int): ImageBitmap? =
+        imageCache.get(Request(path, size, pixels))?.asImageBitmap()
+
+    internal fun loadBitmap(path: String, size: IntSize, pixels: Int): ImageBitmap? {
+        val request = Request(path, size, pixels)
+        // Shared by the preview, page and glass. Never hold the LRU lock during I/O.
+        return synchronized(decodeLock) {
+            imageCache.get(request) ?: runCatching {
+                decode(File(path), size, pixels)?.also { imageCache.put(request, it) }
+            }.getOrNull()
+        }?.asImageBitmap()
+    }
+
     suspend fun importImage(context: Context, uri: Uri, slot: String): String? = withContext(Dispatchers.IO) {
-        runCatching {
-            val safeSlot = slot.filter { it.isLetterOrDigit() || it == '_' }.ifBlank { SLOT_GLOBAL }
-            val bitmap = decodePickedBitmap(context, uri) ?: return@runCatching null
-            val dir = File(context.filesDir, "backgrounds").apply { mkdirs() }
-            val target = File(dir, "${safeSlot}_${System.currentTimeMillis()}.jpg")
-            val saved = FileOutputStream(target).use { out ->
-                bitmap.compress(Bitmap.CompressFormat.JPEG, 88, out)
-            }
-            if (!bitmap.isRecycled) runCatching { bitmap.recycle() }
-            if (!saved) {
-                target.delete()
-                return@runCatching null
-            }
-            dir.listFiles()?.forEach { old ->
-                if (old.name != target.name && old.name.startsWith("${safeSlot}_") &&
-                    old.extension.equals("jpg", ignoreCase = true)
-                ) {
-                    old.delete()
+        store(context, slot) { context.contentResolver.openInputStream(uri) }
+    }
+
+    suspend fun importImageBytes(context: Context, rawBytes: ByteArray, slot: String): String? =
+        withContext(Dispatchers.IO) {
+            if (rawBytes.isEmpty() || rawBytes.size > 3_000_000) return@withContext null
+            store(context, slot) { rawBytes.inputStream() }
+        }
+
+    @Synchronized
+    private fun store(context: Context, slot: String, open: () -> InputStream?): String? {
+        if (slot != SLOT_GLOBAL && slot != SLOT_TIMETABLE) return null
+        val dir = File(context.filesDir, "backgrounds")
+        val target = runCatching {
+            dir.mkdirs()
+            File.createTempFile(slot + "_", ".img", dir)
+        }.getOrNull() ?: return null
+        var committed = false
+        try {
+            val input = open() ?: return null
+            input.use {
+                target.outputStream().buffered().use { output ->
+                    val buffer = ByteArray(64 * 1024)
+                    var total = 0L
+                    while (true) {
+                        val count = input.read(buffer)
+                        if (count < 0) break
+                        total += count
+                        if (total > MAX_FILE_BYTES) return null
+                        output.write(buffer, 0, count)
+                    }
+                    if (total == 0L) return null
                 }
             }
-            target.absolutePath
-        }.getOrNull()
+            val path = target.absolutePath
+            loadBitmap(path, displaySize(context), pixelBudget(context)) ?: return null
+            committed = true
+            dir.listFiles()?.forEach { old ->
+                if (old != target && old.name.startsWith(slot + "_") &&
+                    (old.extension == "jpg" || old.extension == "img") && old.delete()
+                ) {
+                    imageCache.snapshot().keys.filter { it.path == old.absolutePath }.forEach { imageCache.remove(it) }
+                    blurCache.remove("blur:" + old.absolutePath)
+                }
+            }
+            return path
+        } catch (_: Exception) {
+            return null
+        } finally {
+            if (!committed) target.delete()
+        }
     }
 
     fun isUsablePath(context: Context, path: String?): Boolean {
@@ -91,29 +153,10 @@ object BackgroundImageStore {
         if (!isUsablePath(context, path)) return@withContext null
         runCatching {
             val cleanPath = path ?: return@runCatching null
-            val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-            BitmapFactory.decodeFile(cleanPath, bounds)
-            if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return@runCatching null
-            var sample = 1
-            while (max(bounds.outWidth, bounds.outHeight) / sample > maxEdge) sample *= 2
-            val decoded = BitmapFactory.decodeFile(
-                cleanPath,
-                BitmapFactory.Options().apply {
-                    inSampleSize = sample
-                    inPreferredConfig = Bitmap.Config.ARGB_8888
-                },
-            ) ?: return@runCatching null
-            val scaled = if (max(decoded.width, decoded.height) > maxEdge) {
-                val factor = maxEdge.toFloat() / max(decoded.width, decoded.height)
-                Bitmap.createScaledBitmap(
-                    decoded,
-                    (decoded.width * factor).roundToInt().coerceAtLeast(1),
-                    (decoded.height * factor).roundToInt().coerceAtLeast(1),
-                    true,
-                ).also { if (it !== decoded && !decoded.isRecycled) decoded.recycle() }
-            } else {
-                decoded
-            }
+            // Backups remain size-limited and re-encoded without source metadata.
+            val edge = maxEdge.coerceIn(1, 2048)
+            val scaled = decode(File(cleanPath), IntSize(edge, edge), edge * edge, edge)
+                ?: return@runCatching null
             val bytes = ByteArrayOutputStream().use { out ->
                 scaled.compress(Bitmap.CompressFormat.JPEG, quality.coerceIn(50, 92), out)
                 out.toByteArray()
@@ -124,106 +167,13 @@ object BackgroundImageStore {
         }.getOrNull()
     }
 
-    /**
-     * Safely decodes raw image bytes from a config backup into the private `files/backgrounds`
-     * sandbox, rejecting non-image payloads and removing older files for the same slot.
-     */
-    suspend fun importImageBytes(
-        context: Context,
-        rawBytes: ByteArray,
-        slot: String,
-    ): String? = withContext(Dispatchers.IO) {
-        if (rawBytes.isEmpty() || rawBytes.size > 3_000_000) return@withContext null
-        runCatching {
-            val safeSlot = slot.filter { it.isLetterOrDigit() || it == '_' }.ifBlank { SLOT_GLOBAL }
-            val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-            BitmapFactory.decodeByteArray(rawBytes, 0, rawBytes.size, bounds)
-            if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return@runCatching null
-            var sample = 1
-            while (max(bounds.outWidth, bounds.outHeight) / sample > MAX_EDGE) sample *= 2
-            val decoded = BitmapFactory.decodeByteArray(
-                rawBytes,
-                0,
-                rawBytes.size,
-                BitmapFactory.Options().apply {
-                    inSampleSize = sample
-                    inPreferredConfig = Bitmap.Config.ARGB_8888
-                },
-            ) ?: return@runCatching null
-            val scaled = if (max(decoded.width, decoded.height) > MAX_EDGE) {
-                val factor = MAX_EDGE.toFloat() / max(decoded.width, decoded.height)
-                Bitmap.createScaledBitmap(
-                    decoded,
-                    (decoded.width * factor).roundToInt().coerceAtLeast(1),
-                    (decoded.height * factor).roundToInt().coerceAtLeast(1),
-                    true,
-                ).also { if (it !== decoded && !decoded.isRecycled) decoded.recycle() }
-            } else {
-                decoded
-            }
-            val dir = File(context.filesDir, "backgrounds").apply { mkdirs() }
-            val target = File(dir, "${safeSlot}_${System.currentTimeMillis()}.jpg")
-            val saved = FileOutputStream(target).use { out ->
-                scaled.compress(Bitmap.CompressFormat.JPEG, 88, out)
-            }
-            if (!scaled.isRecycled) runCatching { scaled.recycle() }
-            if (!saved) {
-                target.delete()
-                return@runCatching null
-            }
-            dir.listFiles()?.forEach { old ->
-                if (old.name != target.name && old.name.startsWith("${safeSlot}_") &&
-                    old.extension.equals("jpg", ignoreCase = true)
-                ) {
-                    old.delete()
-                }
-            }
-            target.absolutePath
-        }.getOrNull()
-    }
-
-    /** Decodes (and caches) a stored background; call from a background coroutine or rememberBackgroundBitmap. */
-    fun loadBitmap(path: String): ImageBitmap? {
-        cached(path)?.let { return it }
-        return runCatching {
-            val options = BitmapFactory.Options().apply {
-                inPreferredConfig = Bitmap.Config.ARGB_8888
-            }
-            val bitmap = BitmapFactory.decodeFile(path, options) ?: return null
-            val image = bitmap.asImageBitmap()
-            imageCache.put(path, image)
-            image
-        }.getOrNull()
-    }
-
-    /** Low-resolution blurred copy used only on API 26–30 where Modifier.blur is not available. */
+    /** Reuse the orientation-aware decoder on Android 8–11 for the small blurred layer. */
     fun blurredVariant(path: String): ImageBitmap? {
         val key = "blur:$path"
         blurCache.get(key)?.let { return it }
         return runCatching {
-            val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-            BitmapFactory.decodeFile(path, bounds)
-            if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return null
-            var sample = 1
-            while (max(bounds.outWidth, bounds.outHeight) / sample > BLUR_MAX_EDGE) sample *= 2
-            val decoded = BitmapFactory.decodeFile(
-                path,
-                BitmapFactory.Options().apply {
-                    inSampleSize = sample
-                    inPreferredConfig = Bitmap.Config.ARGB_8888
-                },
-            ) ?: return null
-            val scaled = if (max(decoded.width, decoded.height) > BLUR_MAX_EDGE) {
-                val factor = BLUR_MAX_EDGE.toFloat() / max(decoded.width, decoded.height)
-                Bitmap.createScaledBitmap(
-                    decoded,
-                    (decoded.width * factor).roundToInt().coerceAtLeast(1),
-                    (decoded.height * factor).roundToInt().coerceAtLeast(1),
-                    true,
-                ).also { if (it !== decoded) decoded.recycle() }
-            } else {
-                decoded
-            }
+            val edge = BLUR_MAX_EDGE
+            val scaled = decode(File(path), IntSize(edge, edge), edge * edge, edge) ?: return null
             val width = scaled.width
             val height = scaled.height
             val pixels = IntArray(width * height)
@@ -237,70 +187,83 @@ object BackgroundImageStore {
         }.getOrNull()
     }
 
-    private fun decodePickedBitmap(context: Context, uri: Uri): Bitmap? {
-        val resolver = context.contentResolver
-        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
-            runCatching {
-                val source = ImageDecoder.createSource(resolver, uri)
-                ImageDecoder.decodeBitmap(source) { decoder, info, _ ->
-                    val maxDim = max(info.size.width, info.size.height).coerceAtLeast(1)
-                    if (maxDim > MAX_EDGE) {
-                        val factor = MAX_EDGE.toFloat() / maxDim
-                        decoder.setTargetSize(
-                            (info.size.width * factor).roundToInt().coerceAtLeast(1),
-                            (info.size.height * factor).roundToInt().coerceAtLeast(1),
-                        )
-                    }
-                    decoder.allocator = ImageDecoder.ALLOCATOR_SOFTWARE
-                }
-            }.getOrNull()
-        } else {
-            decodeLegacy(context, uri)
-        }
+    internal data class DecodePlan(val scaled: IntSize, val crop: Rect)
+
+    /** Center-crop in the decoder, without upscaling or retaining off-screen pixels. */
+    internal fun plan(width: Int, height: Int, viewport: IntSize, pixels: Int): DecodePlan {
+        require(width > 0 && height > 0 && viewport.width > 0 && viewport.height > 0 && pixels > 0)
+        val w = viewport.width.toDouble()
+        val h = viewport.height.toDouble()
+        val budget = minOf(1.0, sqrt(pixels / (w * h)), MAX_EDGE / max(w, h))
+        val scale = minOf(
+            1.0, max(w / width, h / height) * budget,
+            // Bound the intermediate size for extreme aspect ratios and older codecs.
+            8192.0 / max(width, height), sqrt(3.0 * pixels / width / height),
+        )
+        val sw = (width * scale).roundToInt().coerceAtLeast(1)
+        val sh = (height * scale).roundToInt().coerceAtLeast(1)
+        val cropWidth = minOf(sw, (sh * w / h).roundToInt(), (w * budget + 1e-6).toInt()).coerceAtLeast(1)
+        val cropHeight = minOf(sh, (sw * h / w).roundToInt(), (h * budget + 1e-6).toInt()).coerceAtLeast(1)
+        val left = (sw - cropWidth) / 2
+        val top = (sh - cropHeight) / 2
+        return DecodePlan(IntSize(sw, sh), Rect(left, top, left + cropWidth, top + cropHeight))
     }
 
-    /** API 26–27 fallback: BitmapFactory + ExifInterface rotation + long-edge scaling. */
-    private fun decodeLegacy(context: Context, uri: Uri): Bitmap? = runCatching {
-        val resolver = context.contentResolver
+    private fun decode(file: File, viewport: IntSize, pixels: Int, fitEdge: Int? = null): Bitmap? {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            return ImageDecoder.decodeBitmap(ImageDecoder.createSource(file)) { decoder, info, _ ->
+                val width = info.size.width
+                val height = info.size.height
+                decoder.allocator = ImageDecoder.ALLOCATOR_SOFTWARE
+                decoder.setTargetColorSpace(ColorSpace.get(ColorSpace.Named.SRGB))
+                if (fitEdge == null) {
+                    val target = plan(width, height, viewport, pixels)
+                    decoder.setTargetSize(target.scaled.width, target.scaled.height)
+                    decoder.setCrop(target.crop)
+                } else {
+                    val scale = minOf(1.0, fitEdge.toDouble() / max(width, height))
+                    decoder.setTargetSize((width * scale).roundToInt().coerceAtLeast(1),
+                        (height * scale).roundToInt().coerceAtLeast(1))
+                }
+            }
+        }
+
+        return decodeLegacy(file, viewport, pixels, fitEdge)
+    }
+
+    /**
+     * Android 8–9 path: downsample before allocating, then apply EXIF orientation and scale.
+     * Kept internal so regression tests can exercise it on a modern Robolectric runtime.
+     */
+    internal fun decodeLegacy(file: File, viewport: IntSize, pixels: Int, fitEdge: Int? = null): Bitmap? {
         val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-        val opened = resolver.openInputStream(uri)?.use { stream ->
-            BitmapFactory.decodeStream(stream, null, bounds)
-            true
-        } ?: false
-        if (!opened || bounds.outWidth <= 0 || bounds.outHeight <= 0) return null
+        BitmapFactory.decodeFile(file.path, bounds)
+        val w = bounds.outWidth
+        val h = bounds.outHeight
+        if (w <= 0 || h <= 0) return null
         var sample = 1
-        while (max(bounds.outWidth, bounds.outHeight) / sample > MAX_EDGE) sample *= 2
-        val decoded = resolver.openInputStream(uri)?.use { stream ->
-            BitmapFactory.decodeStream(
-                stream,
-                null,
-                BitmapFactory.Options().apply {
-                    inSampleSize = sample
-                    inPreferredConfig = Bitmap.Config.ARGB_8888
-                },
-            )
-        } ?: return null
+        val edge = fitEdge ?: max(viewport.width, viewport.height)
+        while (w.toLong() / sample * (h / sample) > pixels ||
+            max(w, h) / sample > MAX_EDGE || max(w, h) / sample / 2 >= edge
+        ) sample *= 2
+        val decoded = BitmapFactory.decodeFile(file.path, BitmapFactory.Options().apply {
+            inSampleSize = sample
+            inPreferredConfig = Bitmap.Config.ARGB_8888
+        }) ?: return null
         val orientation = runCatching {
-            resolver.openInputStream(uri)?.use { stream ->
-                ExifInterface(stream).getAttributeInt(
-                    ExifInterface.TAG_ORIENTATION,
-                    ExifInterface.ORIENTATION_NORMAL,
-                )
-            } ?: ExifInterface.ORIENTATION_NORMAL
+            ExifInterface(file.path).getAttributeInt(ExifInterface.TAG_ORIENTATION, ExifInterface.ORIENTATION_NORMAL)
         }.getOrDefault(ExifInterface.ORIENTATION_NORMAL)
         val oriented = applyExifOrientation(decoded, orientation)
-        val maxDim = max(oriented.width, oriented.height)
-        if (maxDim <= MAX_EDGE) return oriented
-        val factor = MAX_EDGE.toFloat() / maxDim
-        val scaled = Bitmap.createScaledBitmap(
-            oriented,
-            (oriented.width * factor).roundToInt().coerceAtLeast(1),
-            (oriented.height * factor).roundToInt().coerceAtLeast(1),
-            true,
-        )
-        if (scaled !== oriented) oriented.recycle()
-        scaled
-    }.getOrNull()
+        val width = oriented.width
+        val height = oriented.height
+        val scale = if (fitEdge != null) fitEdge.toFloat() / max(width, height)
+            else max(viewport.width.toFloat() / width, viewport.height.toFloat() / height)
+        if (scale >= 1f) return oriented
+        return oriented.scale((width * scale).roundToInt().coerceAtLeast(1),
+            (height * scale).roundToInt().coerceAtLeast(1), filter = true).also {
+            if (it !== oriented) oriented.recycle()
+        }
+    }
 
     private fun applyExifOrientation(bitmap: Bitmap, orientation: Int): Bitmap {
         val matrix = Matrix()
@@ -324,6 +287,20 @@ object BackgroundImageStore {
             Bitmap.createBitmap(bitmap, 0, 0, bitmap.width, bitmap.height, matrix, true)
                 .also { if (it !== bitmap && !bitmap.isRecycled) bitmap.recycle() }
         }.getOrDefault(bitmap)
+    }
+
+    // One reusable, bounded background for both the image and its lenses. Never modify the
+    // decoded image in imageCache. This runs on a worker only when the backdrop or blur changes.
+    internal fun glassBlur(source: Bitmap, blurDp: Int): Bitmap {
+        if (blurDp <= 0) return source
+        val scale = minOf(1f, 560f / max(source.width, source.height))
+        val w = (source.width * scale).roundToInt().coerceAtLeast(1)
+        val h = (source.height * scale).roundToInt().coerceAtLeast(1)
+        val small = source.scale(w, h, filter = true)
+        val pixels = IntArray(w * h)
+        small.getPixels(pixels, 0, w, 0, 0, w, h)
+        val radius = (blurDp * max(w, h) / 800f).roundToInt().coerceIn(1, 18)
+        return Bitmap.createBitmap(boxBlur(pixels, w, h, radius), w, h, Bitmap.Config.ARGB_8888)
     }
 
     private fun boxBlur(source: IntArray, width: Int, height: Int, radius: Int): IntArray {
@@ -413,14 +390,18 @@ object BackgroundImageStore {
 @Composable
 fun rememberBackgroundBitmap(path: String?): ImageBitmap? {
     val context = LocalContext.current.applicationContext
-    val usable = if (BackgroundImageStore.isUsablePath(context, path)) path else null
-    val state by produceState<ImageBitmap?>(
-        initialValue = usable?.let { BackgroundImageStore.cached(it) },
-        key1 = usable,
-    ) {
-        value = if (usable == null) null else withContext(Dispatchers.IO) {
-            BackgroundImageStore.loadBitmap(usable)
+    val usable = remember(context, path) { path?.takeIf { BackgroundImageStore.isUsablePath(context, it) } }
+    val window = LocalWindowInfo.current.containerSize
+    val viewport = if (window.width > 0 && window.height > 0) window else BackgroundImageStore.displaySize(context)
+    val pixels = remember(context) { BackgroundImageStore.pixelBudget(context) }
+    return key(usable, viewport, pixels) {
+        val state by produceState<ImageBitmap?>(
+            initialValue = usable?.let { BackgroundImageStore.cached(it, viewport, pixels) },
+        ) {
+            if (usable != null && value == null) {
+                value = withContext(Dispatchers.IO) { BackgroundImageStore.loadBitmap(usable, viewport, pixels) }
+            }
         }
+        state
     }
-    return state
 }

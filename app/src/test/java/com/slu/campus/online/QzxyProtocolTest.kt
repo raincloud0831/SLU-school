@@ -197,6 +197,54 @@ class QzxyProtocolTest {
     }
 
     @Test
+    fun waterAndDryerRequireExplicitEmptyStatusData() = runBlocking {
+        for (body in listOf(
+            """{"success":true,"errorCode":0}""",
+            """{"success":true,"errorCode":0,"data":{}}""",
+            """{"success":true,"errorCode":0,"data":"unknown"}""",
+            """{"success":true,"errorCode":503,"data":null}""",
+            """{"success":true,"errorCode":0,"data":{"isOwner":true,"remainingSeconds":45}}""",
+        )) {
+            enqueueJson(body)
+            assertTrue(body, runCatching { api.queryUsing(session, "SN") }.isFailure)
+            enqueueJson(body)
+            assertTrue(body, runCatching { api.queryDownRateResult(session, "SN") }.isFailure)
+        }
+        enqueueJson("""{"success":true,"errorCode":0,"data":null}""")
+        assertEquals(null, api.queryUsing(session, "SN"))
+        enqueueJson("""{"success":true,"errorCode":307,"data":null}""")
+        assertEquals(false, api.queryDownRateResult(session, "SN")?.isOwner)
+    }
+
+    @Test
+    fun slowReplyCannotHideAnExplicitOccupationOrAuthorizeAnUnrelatedOrder() = runBlocking {
+        enqueueJson("""{"success":true,"errorCode":1,"data":{"isOwner":false,"time":60}}""")
+        assertEquals(false, api.queryDownRateResult(session, "SN")?.isOwner)
+        enqueueJson("""{"success":true,"errorCode":1,"data":{"orderNo":"uncertain"}}""")
+        assertTrue(runCatching { api.queryDownRateResult(session, "SN") }.isFailure)
+        enqueueJson("""{"errorCode":0,"data":null}""")
+        assertTrue(runCatching { api.queryUsing(session, "SN") }.isFailure)
+    }
+
+    @Test
+    fun slowDryerCannotUseAStatusFromAnotherDevice() = runBlocking {
+        enqueueJson("""{"success":true,"errorCode":0,"data":{"snCode":"mismatch","liquidOrderStatus":1}}""")
+        val order = runCatching { api.lastOrderByMac(session, com.slu.campus.sampleHairdryerDevice()) }
+        assertTrue(order.exceptionOrNull() is OnlineException)
+    }
+
+    @Test
+    fun slowDryerReplyWithEmptyUsingChecksTheDeviceOrder() = runBlocking {
+        val dryer = com.slu.campus.sampleHairdryerDevice()
+        enqueueJson("""{"success":true,"errorCode":1,"errorMessage":"请稍后查询","data":null}""")
+        enqueueJson("""{"success":true,"errorCode":0,"data":null}""")
+        enqueueJson("""{"success":true,"errorCode":0,"data":{"liquidOrderStatus":0,"accountId":"another","time":100}}""")
+        val result = QzxyController.refreshHairdryer(api, session, dryer)
+        assertTrue(result.occupiedByOthers)
+        assertEquals(3, server.requestCount)
+    }
+
+    @Test
     fun `consume result converts milli-yuan to yuan`() = runBlocking {
         enqueueJson(
             """{"success":true,"errorCode":0,"data":{"consumeTime":"2026-09-18 15:06:27","consumeMoney":40,"orderNo":"ORDER-1"}}""",
@@ -211,6 +259,194 @@ class QzxyProtocolTest {
         assertNotNull(missingMoney)
         assertEquals(0.0, missingMoney!!.amountYuan, 0.0)
         assertFalse(missingMoney.amountConfirmed)
+    }
+
+    @Test
+    fun dryerDoesNotTurnPackageLengthIntoAPersonalCountdownOrReuseOldTimestamps() = runBlocking {
+        val dryer = com.slu.campus.sampleHairdryerDevice()
+        val now = parseServerTimeMs("2026-12-30 12:00:00")!!
+        for ((start, deadline) in listOf(
+            "2026-12-30 11:58:00" to now + 180_000L,
+            "" to null,
+            "2026-12-30 13:00:00" to null,
+            "2026-12-30 10:00:00" to null,
+        )) {
+            enqueueJson("""{"success":true,"errorCode":0,"data":null}""")
+            enqueueJson("""{"success":false,"errorCode":307,"data":{"isOwner":false,"autoDisConTime":300,"consumeDate":"$start"}}""")
+            val result = QzxyController.refreshHairdryer(api, session, dryer, nowMs = now)
+            assertTrue(result.occupiedByOthers)
+            assertEquals(null, result.order)
+            assertEquals(deadline, result.occupiedUntilMs)
+        }
+    }
+
+    @Test
+    fun washerSuccessBusyWithOnlyATimerMustNotCreateAnOwnedOrder() = runBlocking {
+        val result = readWasher(
+            """{"success":true,"errorCode":0,"data":null}""",
+            """{"success":true,"errorCode":307,"data":{"expireTimes":130}}""",
+        )
+        assertTrue(result.othersRunning)
+        assertFalse(result.ownRunning)
+    }
+
+    @Test
+    fun dryerForeignDownRateResultNeverBecomesControllableOrGoesThroughSettlement() = runBlocking {
+        val dryer = com.slu.campus.sampleHairdryerDevice()
+        enqueueJson("""{"success":true,"errorCode":0,"data":{"isOwner":false,"orderNo":"other","expireTimes":181}}""")
+        enqueueJson("""{"success":true,"errorCode":0,"data":null}""")
+        val result = QzxyController.refreshHairdryer(api, session, dryer, nowMs = 120_000L)
+        assertTrue(result.occupiedByOthers)
+        assertEquals(null, result.order)
+        assertEquals(301_000L, result.occupiedUntilMs)
+        assertEquals(1, server.requestCount)
+    }
+
+    @Test
+    fun dryerNoOrderNumberWithRemainingTimeIsNotIdle() = runBlocking {
+        val dryer = com.slu.campus.sampleHairdryerDevice()
+        enqueueJson("""{"success":true,"errorCode":0,"data":null}""")
+        enqueueJson("""{"success":true,"errorCode":0,"data":{"isOwner":false,"time":135}}""")
+        val result = QzxyController.refreshHairdryer(api, session, dryer, nowMs = 120_000L)
+        assertTrue(result.occupiedByOthers)
+        assertEquals(null, result.order)
+        assertEquals(255_000L, result.occupiedUntilMs)
+    }
+
+    private suspend fun readWasher(deviceReply: String, accountReply: String = """{"success":true,"errorCode":0,"data":null}"""): WasherSnapshot {
+        enqueueJson(accountReply)
+        enqueueJson(deviceReply)
+        val machine = QzxyDeviceInfo(macAddress = "AABBCCDDEEFF", snCode = "washer", deviceName = "洗衣机")
+        // Protocol fixtures below supply exactly one pair of HTTP responses.
+        return QzxyController.readWasherOnce(api, session, machine)
+    }
+
+    @Test
+    fun washerRechecksBothEndpointsWhenRecentOrderIsRedactedThenBusy() = runBlocking {
+        val order = """{"success":true,"errorCode":0,"data":{"modeTime":2100,"consumeDate":"2027-01-01 15:00:00"}}"""
+        enqueueJson("""{"success":true,"errorCode":0,"data":null}""")
+        enqueueJson(order)
+        enqueueJson("""{"success":false,"errorCode":307,"data":null}""")
+        enqueueJson(order)
+        val result = QzxyController.refreshWasher(
+            api, session, com.slu.campus.sampleWasherDevice(), parseServerTimeMs("2027-01-01 15:05:00")!!,
+        )
+        assertTrue(result.othersRunning)
+        assertFalse(result.ownRunning)
+        assertEquals(4, server.requestCount)
+        repeat(2) {
+            assertTrue(server.takeRequest().path!!.contains("/washer/status"))
+            assertTrue(server.takeRequest().path!!.contains("/lastOrder/byMac"))
+        }
+    }
+
+    @Test
+    fun washerMissingOrUnknownAccountStateCannotProveIdle() = runBlocking {
+        val device = com.slu.campus.sampleWasherDevice()
+        for (body in listOf(
+            """{"success":true,"errorCode":0}""",
+            """{"success":true,"errorCode":"unknown","data":null}""",
+            """{"success":true,"errorCode":0,"data":{"unrelated":1}}""",
+            """{"success":true,"errorCode":0,"data":{"liquidOrderStatus":99}}""",
+            """{"success":true,"errorCode":0,"data":{"liquidOrderStatusDisplay":"状态未知"}}""",
+        )) {
+            enqueueJson(body)
+            val result = runCatching { api.washerStatus(session, device) }
+            assertTrue(body, result.exceptionOrNull() is OnlineException)
+        }
+    }
+
+    @Test
+    fun washerContradictoryFinishedAndRunningFieldsDoNotProveIdle() = runBlocking {
+        val device = com.slu.campus.sampleWasherDevice()
+        for (data in listOf(
+            """{"liquidOrderStatus":1,"remainingSeconds":250}""",
+            """{"liquidOrderStatus":1,"orderStatusDisplay":"洗衣中"}""",
+            """{"liquidOrderStatusDisplay":"已完成","expireTimes":65}""",
+            """{"liquidOrderStatus":1,"remainingSeconds":0,"expireTimes":65}""",
+            """{"liquidOrderStatusDisplay":"已结束","orderStatusDisplay":"脱水中"}""",
+        )) {
+            val body = """{"success":true,"errorCode":0,"data":$data}"""
+            enqueueJson(body)
+            val account = runCatching { api.washerStatus(session, device) }
+            assertTrue(data, account.exceptionOrNull() is OnlineException)
+            enqueueJson(body)
+            val order = runCatching { api.lastOrderByMac(session, device) }
+            assertTrue(data, order.exceptionOrNull() is OnlineException)
+        }
+    }
+
+    @Test
+    fun washerRunningWithoutAnOrderNumberIsOccupied() = runBlocking {
+        val result = readWasher("""{"success":true,"errorCode":0,"data":{"liquidOrderStatus":0,"accountId":"other"}}""")
+        assertTrue(result.othersRunning)
+        assertFalse(result.ownRunning)
+    }
+
+    @Test
+    fun washerRunningDisplayAndAlternateOrderFieldsSurviveMissingNumericStatus() = runBlocking {
+        val result = readWasher("""{"success":true,"errorCode":0,"data":{"timeIds":"OTHER","liquidOrderStatus":null,"liquidOrderStatusDisplay":"运行中","userId":"foreign"}}""")
+        assertTrue(result.othersRunning)
+        assertFalse(result.ownRunning)
+        assertEquals("OTHER", result.lastOrder?.orderKey)
+    }
+
+    @Test
+    fun washerMissingDeviceReadCannotConfirmAnIdleMachine() = runBlocking {
+        for (body in listOf(
+            """{"success":false,"errorCode":503,"errorMessage":"设备查询失败"}""",
+            """{"success":false,"errorCode":0,"data":null}""",
+            """{"success":true,"errorCode":0,"data":"unexpected"}""",
+            """{"success":true,"errorCode":0,"data":{"orderNo":"old","liquidOrderStatus":null}}""",
+        )) {
+            val read = runCatching { readWasher(body) }
+            assertTrue(body, read.exceptionOrNull() is OnlineException)
+        }
+    }
+
+    @Test
+    fun washerRecognizesExplicitResultsAcrossResponseShapes() = runBlocking {
+        val busy = readWasher("""{"errorCode":0,"data":{"orderStatusDisplay":"洗涤中","orderNo":"busy"}}""")
+        assertTrue(busy.othersRunning)
+        val finished = readWasher("""{"success":true,"errorCode":0,"data":{"orderStatusDisplay":"已完成","orderNo":"old"}}""")
+        assertTrue(finished.lastOrder?.isFinished == true)
+        val empty = readWasher("""{"success":true,"errorCode":0,"data":[]}""")
+        assertTrue(empty.lastOrder == null)
+        val failure = readWasher("""{"success":true,"errorCode":0,"data":{"liquidOrderStatus":0,"accountId":"other"}}""",
+            """{"success":false,"errorCode":503,"msg":"暂不可用"}""")
+        assertTrue(failure.othersRunning)
+        assertFalse(failure.ownRunning)
+    }
+
+    @Test
+    fun washerTerminalOrEmptyDeviceOrderIsIdle() = runBlocking {
+        for (body in listOf("null", """{"liquidOrderStatus":1,"orderNo":"old","modeTime":2400}""",
+            """{"liquidOrderStatus":2,"orderNo":"old"}""", """{"liquidOrderStatusDisplay":"已完成","orderNo":"old"}""")) {
+            val result = readWasher("""{"success":true,"errorCode":0,"data":$body}""")
+            assertFalse(result.ownRunning)
+            assertFalse(result.othersRunning)
+        }
+    }
+
+    @Test
+    fun washerBusySignalOutranksIncompleteOwnerAndFinishedHistoricalOrder() = runBlocking {
+        val result = readWasher(
+            """{"success":true,"errorCode":0,"data":{"orderNo":"previous","liquidOrderStatus":1}}""",
+            """{"success":false,"errorCode":307,"data":{"isOwner":true}}""",
+        )
+        assertTrue(result.othersRunning)
+        assertFalse(result.ownRunning)
+        assertFalse(result.lastOrder?.orderKey == "previous")
+    }
+
+    @Test
+    fun washerStartBusyWithNoOrderBodyDoesNotFallBackToAnIdleSnapshot() = runBlocking {
+        enqueueJson("""{"success":false,"errorCode":307,"errorMessage":"设备使用中","data":null}""")
+        val device = QzxyDeviceInfo(macAddress = "AABBCCDDEEFF", snCode = "washer", deviceName = "洗衣机")
+        val mode = WasherMode(17, "标准洗", 4.0)
+        val result = runCatching { QzxyController.startWasherAndConfirm(api, session, device, mode, attempts = 0) }
+        assertTrue((result.getOrNull() as? WasherStartOutcome.OccupiedByOthers)?.snapshot?.othersRunning == true)
+        assertEquals(1, server.requestCount)
     }
 
     @Test

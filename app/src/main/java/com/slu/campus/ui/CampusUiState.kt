@@ -115,6 +115,7 @@ sealed interface LifeUsageState {
 }
 
 data class WasherUiState(
+    val refreshFailure: String? = null,
     val ownStatus: WasherStatus? = null,
     val lastOrder: WasherLastOrder? = null,
     val modes: List<WasherMode> = emptyList(),
@@ -122,7 +123,18 @@ data class WasherUiState(
     val refreshedAtMs: Long? = null,
     /** "refresh", "modes" or "start" while a washer operation is running. */
     val busy: String? = null,
-)
+) {
+    val activity: DeviceActivity
+        get() = when {
+            // The previous own order may still anchor an alarm after a failed read.
+            refreshFailure != null -> DeviceActivity.PENDING
+            ownStatus?.isRunning == true -> DeviceActivity.RUNNING
+            ownStatus?.isOtherRunning == true || lastOrder?.isRunning == true -> DeviceActivity.OCCUPIED
+            lastOrder != null && !lastOrder.isFinished -> DeviceActivity.PENDING
+            busy == "refresh" || busy == "start" || refreshedAtMs == null -> DeviceActivity.PENDING
+            else -> DeviceActivity.IDLE
+        }
+}
 
 sealed interface QzxyPaymentLaunch {
     val requestId: Long
@@ -260,11 +272,13 @@ data class HairdryerUiState(
     /** Non-null when the device is occupied by another user or ownership is not yet confirmed. */
     val occupiedMessage: String? = null,
     val ownershipUncertain: Boolean = false,
+    /** Display only. A foreign order never becomes a personal alarm or control target. */
+    val occupiedUntilMs: Long? = null,
 )
 
 /** A secondary binding has no controls or alarms until selected. */
 enum class DeviceActivity(val label: String) {
-    IDLE("空闲"), RUNNING("运行中"), MINE("使用中"), OCCUPIED("他人使用中"), PENDING("待刷新"),
+    IDLE("空闲"), RUNNING("运行中"), MINE("使用中"), OCCUPIED("他人使用中"), PENDING("状态待确认"),
 }
 
 internal val QzxyDeviceInfo.statusKey: String
@@ -553,10 +567,32 @@ data class CampusUiState(
     val secondClassroom: SecondClassroomUiState = SecondClassroomUiState(),
     val dorm: DormLeaveUiState = DormLeaveUiState(),
     val appUpdate: AppUpdateUiState = AppUpdateUiState(),
+    val timetablePanel: TimetablePanel = TimetablePanel.COURSES,
+    val profileDialog: ProfileDialog? = null,
 ) {
     val detail: DetailRoute? get() = detailStack.lastOrNull()
     val detailDepth: Int get() = detailStack.size
     val today: LocalDate get() = LocalDate.now()
+
+    internal val displayName: String
+        get() = qzxy.accountName?.takeIf { it.isNotBlank() }
+            ?: qzxy.session?.name?.takeIf { it.isNotBlank() }
+            ?: xqe.session?.name?.takeIf { it.isNotBlank() }
+            ?: secondClassroom.session?.userName?.takeIf { it.isNotBlank() }
+            ?: ykt.session?.userName?.takeIf { it.isNotBlank() }
+            ?: dorm.session?.personName?.takeIf { it.isNotBlank() }
+            ?: "同学"
+
+    // The life-service provider may include a project name (e.g. 洗浴) in its school field.
+    internal val schoolName: String?
+        get() = xqe.session?.schoolName?.takeIf { it.isNotBlank() }
+            ?: secondClassroom.session?.schoolName?.takeIf { it.isNotBlank() }
+            ?: ykt.session?.schoolName?.takeIf { it.isNotBlank() }
+            ?: qzxy.schoolName?.takeIf { it.isNotBlank() }
+
+    internal val className: String?
+        get() = secondClassroom.session?.className?.takeIf { it.isNotBlank() }
+            ?: xqe.session?.className?.takeIf { it.isNotBlank() }
 
     val isHomeRefreshing: Boolean
         get() = qzxy.refreshingStatuses || "sync" in qzxy.loading ||

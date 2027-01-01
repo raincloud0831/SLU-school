@@ -17,7 +17,7 @@ class ExpressPickupTest {
             ExpressPickupTarget.entries,
         )
         assertEquals(
-            listOf("淘宝待取快递", "拼多多待取快递", "京东身份码"),
+            listOf("新食堂快递", "老食堂快递", "京东身份码（新食堂）"),
             ExpressPickupJump.entries.map { it.title },
         )
         assertFalse(

@@ -224,6 +224,7 @@ class DeviceLiveStatusTest {
             val vm = model()
             vm.submitQzxyLogin("13800001111", "sample")
             vm.submitDeviceCode(device.macAddress)
+            vm.refreshLifeUsage(LifeCategory.DRINKING)
             remote.downResultQueue.add(QzxyDownRateResult("mine", deviceSnCode = device.snCode, autoDisConSeconds = 120))
             vm.startLifeWater(LifeCategory.DRINKING)
             val shadow = Shadows.shadowOf(app)

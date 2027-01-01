@@ -15,8 +15,11 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListScope
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.MenuBook
 import androidx.compose.material.icons.rounded.Apartment
@@ -31,6 +34,7 @@ import androidx.compose.material.icons.rounded.Info
 import androidx.compose.material.icons.rounded.Notifications
 import androidx.compose.material.icons.rounded.Palette
 import androidx.compose.material.icons.rounded.School
+import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.SystemUpdate
 import androidx.compose.material.icons.rounded.WaterDrop
 import androidx.compose.material3.AlertDialog
@@ -51,7 +55,9 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.LineBreak
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -64,11 +70,14 @@ import com.slu.campus.online.maskPhone
 import com.slu.campus.ui.CampusUiState
 import com.slu.campus.ui.CampusViewModel
 import com.slu.campus.ui.DetailRoute
+import com.slu.campus.ui.ProfileDialog
+import com.slu.campus.ui.components.LocalFloatingBarInset
 import com.slu.campus.ui.components.AccentIconBox
 import com.slu.campus.ui.components.CampusCard
 import com.slu.campus.ui.components.HeroCardContainer
 import com.slu.campus.ui.components.InfoNote
 import com.slu.campus.ui.components.PagePadding
+import com.slu.campus.ui.components.CampusRefreshBox
 import com.slu.campus.ui.components.SectionHeader
 import com.slu.campus.ui.theme.heroProfileGradient
 
@@ -85,22 +94,12 @@ fun ProfileScreen(
     val secondClassroom = state.secondClassroom
     val dorm = state.dorm
     val libraryBound = library.hasSavedSession || (library.sessionValid && library.account.isNotBlank())
-    var showAboutDialog by remember { mutableStateOf(false) }
     var showLogoutQzxyDialog by remember { mutableStateOf(false) }
     var showLogoutXqeDialog by remember { mutableStateOf(false) }
     var showLogoutYktDialog by remember { mutableStateOf(false) }
     var showLogoutLibraryDialog by remember { mutableStateOf(false) }
     var showLogoutSecondClassroomDialog by remember { mutableStateOf(false) }
     var showLogoutDormDialog by remember { mutableStateOf(false) }
-    var showLibraryGoalDialog by remember { mutableStateOf(false) }
-    var showConfigBackupDialog by remember { mutableStateOf(false) }
-    val displayName = qzxy.accountName?.takeIf { it.isNotBlank() }
-        ?: qzxy.session?.name?.takeIf { it.isNotBlank() }
-        ?: xqe.session?.name?.takeIf { it.isNotBlank() }
-        ?: secondClassroom.session?.userName?.takeIf { it.isNotBlank() }
-        ?: ykt.session?.userName?.takeIf { it.isNotBlank() }
-        ?: dorm.session?.personName?.takeIf { it.isNotBlank() }
-        ?: "同学"
     val boundServices = listOf(
         qzxy.isLoggedIn,
         xqe.isBound,
@@ -110,27 +109,27 @@ fun ProfileScreen(
         dorm.isBound,
     ).count { it }
 
-    LazyColumn(
-        modifier = Modifier.fillMaxSize(),
-        contentPadding = PaddingValues(start = PagePadding, end = PagePadding, top = 12.dp, bottom = 28.dp),
-        verticalArrangement = Arrangement.spacedBy(12.dp),
-    ) {
+    ProfileList(state.isHomeRefreshing, viewModel::refreshHome) {
         item {
-            Text(
-                text = "我的",
-                style = MaterialTheme.typography.headlineMedium,
-                color = colors.onBackground,
-            )
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                Text(
+                    text = "我的",
+                    style = MaterialTheme.typography.headlineMedium,
+                    color = colors.onBackground,
+                    modifier = Modifier.weight(1f),
+                )
+                TextButton(onClick = { viewModel.openDetail(DetailRoute.FeatureSearch) }) {
+                    Icon(Icons.Rounded.Search, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Spacer(Modifier.width(4.dp))
+                    Text("功能搜索")
+                }
+            }
         }
         item {
             ProfileHeroCard(
-                displayName = displayName,
-                subtitle = listOfNotNull(
-                    qzxy.schoolName?.takeIf { it.isNotBlank() },
-                    xqe.session?.schoolName?.takeIf { it.isNotBlank() },
-                    secondClassroom.session?.schoolName?.takeIf { it.isNotBlank() },
-                    ykt.session?.schoolName?.takeIf { it.isNotBlank() },
-                ).distinct().joinToString(" · ").ifBlank { "尚未绑定校园服务" },
+                displayName = state.displayName,
+                subtitle = listOfNotNull(state.schoolName, state.className).joinToString("\n")
+                    .ifBlank { if (boundServices == 0) "尚未绑定校园服务" else "已绑定 $boundServices 项校园服务" },
                 boundServices = boundServices,
                 deviceCount = qzxy.devices.size,
             )
@@ -150,7 +149,7 @@ fun ProfileScreen(
                             qzxy.session?.telephone?.let { maskPhone(it) },
                         ).joinToString(" · ").ifBlank { "已登录" }
                     } else {
-                        "未登录，绑定后可管理洗澡、喝水、洗衣与吹风"
+                        "洗澡、喝水、洗衣与吹风"
                     },
                     actionLabel = if (qzxy.isLoggedIn) "退出" else "去登录",
                     actionIsDestructive = qzxy.isLoggedIn,
@@ -173,7 +172,7 @@ fun ProfileScreen(
                             ykt.session?.workNo?.takeIf { it.isNotBlank() },
                         ).joinToString(" · ").ifBlank { "已登录" }
                     } else {
-                        "未登录，登录后可查余额、账单与充值"
+                        "查余额与充值"
                     },
                     actionLabel = if (ykt.isLoggedIn) "退出" else "去登录",
                     actionIsDestructive = ykt.isLoggedIn,
@@ -197,7 +196,7 @@ fun ProfileScreen(
                             xqe.session?.account,
                         ).joinToString(" · ")
                     } else {
-                        "未绑定，绑定后同步真实课表"
+                        "课表、考试、成绩与评教"
                     },
                     actionLabel = if (xqe.isBound) "解除" else "去绑定",
                     actionIsDestructive = xqe.isBound,
@@ -215,7 +214,7 @@ fun ProfileScreen(
                     accent = Accent.GREEN,
                     title = "图书馆",
                     subtitle = when {
-                        !libraryBound -> "未登录，连接 WebVPN 后查看借阅、续借与馆藏检索"
+                        !libraryBound -> "借阅、续借与馆藏检索"
                         library.sessionChecked && !library.sessionValid -> listOfNotNull(
                             library.account.takeIf { it.isNotBlank() },
                             "登录已失效，点击重新验证",
@@ -260,7 +259,7 @@ fun ProfileScreen(
                     } else if (secondClassroom.sessionExpired) {
                         "令牌已失效，请重新登录"
                     } else {
-                        "未登录，查看二课学时、活动与综合测评"
+                        "学时、活动与综合测评"
                     },
                     actionLabel = if (secondClassroom.isLoggedIn) "退出" else "去登录",
                     actionIsDestructive = secondClassroom.isLoggedIn,
@@ -280,7 +279,7 @@ fun ProfileScreen(
                 AccountRow(
                     icon = Icons.Rounded.Apartment,
                     accent = Accent.TEAL,
-                    title = "智慧校园(宿舍外出报备、换识别人脸)",
+                    title = "智慧校园",
                     subtitle = if (dorm.isBound) {
                         if (dorm.sessionExpired) {
                             "登录状态已失效，点击重新验证"
@@ -292,7 +291,7 @@ fun ProfileScreen(
                             ).joinToString(" · ").ifBlank { "已绑定" }
                         }
                     } else {
-                        "未绑定，绑定后可办理宿舍外出报备（换识别人脸待接入）"
+                        "宿舍外出报备与销假"
                     },
                     actionLabel = if (dorm.isBound) "退出" else "去绑定",
                     actionIsDestructive = dorm.isBound,
@@ -316,8 +315,7 @@ fun ProfileScreen(
                     icon = Icons.Rounded.BarChart,
                     accent = Accent.INDIGO,
                     title = "消费统计",
-                    subtitle = "汇总趣智生活与一卡通账单，查看趋势、分类与预算",
-                    trailingText = "看板",
+                    subtitle = "查看账单趋势、分类与预算",
                     onClick = { viewModel.openDetail(DetailRoute.SpendingStats) },
                 )
                 HorizontalDivider(
@@ -329,12 +327,12 @@ fun ProfileScreen(
                     accent = Accent.GREEN,
                     title = "每月借阅目标",
                     subtitle = if (state.library.goalIncludeUnreturned) {
-                        "统计口径：含当前已借未还（续借只计 1 次）"
+                        "含在借图书，续借不重复计数"
                     } else {
-                        "统计口径：仅本月已归还图书，不含当前未还（续借只计 1 次）"
+                        "仅计本月借出且已归还的书"
                     },
                     trailingText = "${state.library.monthlyBorrowGoal} 本",
-                    onClick = { showLibraryGoalDialog = true },
+                    onClick = { viewModel.openProfileDialog(ProfileDialog.LIBRARY_GOAL) },
                 )
                 HorizontalDivider(
                     modifier = Modifier.padding(horizontal = 14.dp),
@@ -345,11 +343,10 @@ fun ProfileScreen(
                     accent = Accent.TEAL,
                     title = "宿舍外出报备",
                     subtitle = if (dorm.isBound) {
-                        "外出报备提交、请假记录与销假（换识别人脸预留入口）"
+                        "提交报备、查看记录与销假"
                     } else {
-                        "低频校园服务，绑定智慧校园账号后使用"
+                        "绑定智慧校园后办理报备与销假"
                     },
-                    trailingText = if (dorm.isBound) "进入" else "去绑定",
                     onClick = {
                         if (dorm.isBound) viewModel.openDetail(DetailRoute.DormLeave)
                         else viewModel.openDetail(DetailRoute.DormLogin)
@@ -381,7 +378,6 @@ fun ProfileScreen(
                             add("一卡通低于 ¥${state.reminders.lowBalanceThresholdYuan}")
                         }
                     }.joinToString(" · ").ifBlank { "全部关闭" },
-                    trailingText = "设置",
                     onClick = { viewModel.openDetail(DetailRoute.Alerts) },
                 )
                 HorizontalDivider(
@@ -392,9 +388,9 @@ fun ProfileScreen(
                     icon = Icons.Rounded.Palette,
                     accent = Accent.PURPLE,
                     title = "外观与个性化",
-                    subtitle = "深浅模式、主题配色、背景照片、液态玻璃与课表外观",
+                    subtitle = "主题、背景、玻璃效果与课表外观",
                     trailingText = state.appearance.palette.label,
-                    onClick = { viewModel.openDetail(DetailRoute.Personalization) },
+                    onClick = { viewModel.openDetail(DetailRoute.Personalization()) },
                 )
             }
         }
@@ -407,9 +403,8 @@ fun ProfileScreen(
                     icon = Icons.Rounded.Backup,
                     accent = Accent.BLUE,
                     title = "配置备份与导入",
-                    subtitle = "导出或恢复主题外观、自定义作息、设备备注与提醒（不含密码）",
-                    trailingText = "备份",
-                    onClick = { showConfigBackupDialog = true },
+                    subtitle = "备份外观、作息、设备备注及提醒",
+                    onClick = { viewModel.openProfileDialog(ProfileDialog.BACKUP) },
                 )
                 HorizontalDivider(
                     modifier = Modifier.padding(horizontal = 14.dp),
@@ -420,19 +415,16 @@ fun ProfileScreen(
                     accent = Accent.GREEN,
                     title = "在线更新",
                     subtitle = when {
-                        state.appUpdate.checking -> "正在检查更新（优先蒲公英，失败自动切换 GitHub）…"
+                        state.appUpdate.checking -> "正在检查新版本…"
                         state.appUpdate.info?.hasUpdate == true ->
-                            "发现新版本 v${state.appUpdate.info.latestVersionName}（${state.appUpdate.info.source.label}）"
+                            "发现新版本（${state.appUpdate.info.source.label}）"
                         state.appUpdate.info != null ->
                             "已是最新 v${BuildConfig.VERSION_NAME}（来源：${state.appUpdate.info.source.label}）"
                         !state.appUpdate.error.isNullOrBlank() -> "上次检查失败，点击重试"
-                        else -> "优先蒲公英更新源，连接失败自动切换 GitHub 源"
+                        else -> "蒲公英与 GitHub 双更新源"
                     },
-                    trailingText = when {
-                        state.appUpdate.checking -> "检查中"
-                        state.appUpdate.info?.hasUpdate == true -> "v${state.appUpdate.info.latestVersionName}"
-                        else -> "检查更新"
-                    },
+                    trailingText = state.appUpdate.info?.takeIf { it.hasUpdate && !state.appUpdate.checking }
+                        ?.let { "v${it.latestVersionName}" },
                     onClick = { viewModel.checkForAppUpdate(manual = true) },
                 )
                 HorizontalDivider(
@@ -445,7 +437,7 @@ fun ProfileScreen(
                     title = "关于与数据说明",
                     subtitle = "版本信息、数据来源与安全说明",
                     trailingText = "v${BuildConfig.VERSION_NAME}",
-                    onClick = { showAboutDialog = true },
+                    onClick = { viewModel.openProfileDialog(ProfileDialog.ABOUT) },
                 )
             }
         }
@@ -458,23 +450,17 @@ fun ProfileScreen(
                 horizontalAlignment = Alignment.CenterHorizontally,
             ) {
                 Text(
-                    text = "SLU 校园通 · 生活与课表",
+                    text = "SLU 校园通 · 在线版 ${BuildConfig.VERSION_NAME}",
                     style = MaterialTheme.typography.labelSmall,
                     color = colors.onSurfaceVariant,
-                )
-                Spacer(modifier = Modifier.height(4.dp))
-                Text(
-                    text = "在线版 ${BuildConfig.VERSION_NAME} · 课表、生活、图书馆、教务只读与第二课堂",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = colors.onSurfaceVariant.copy(alpha = 0.8f),
                 )
             }
         }
     }
 
-    if (showAboutDialog) {
+    if (state.profileDialog == ProfileDialog.ABOUT) {
         AlertDialog(
-            onDismissRequest = { showAboutDialog = false },
+            onDismissRequest = { viewModel.dismissProfileDialog() },
             title = {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Surface(
@@ -496,27 +482,27 @@ fun ProfileScreen(
                 }
             },
             text = {
-                Column {
+                Column(Modifier.verticalScroll(rememberScrollState())) {
                     Text(
-                        text = "在线版 ${BuildConfig.VERSION_NAME} · 生活、一卡通与课表",
+                        text = "在线版 ${BuildConfig.VERSION_NAME}",
                         style = MaterialTheme.typography.labelMedium,
                         color = colors.primary,
                     )
                     Spacer(modifier = Modifier.height(8.dp))
                     Text(
-                        text = "已接入趣智校园（洗澡、喝水、洗衣、吹风、蓝牙热水器、项目钱包余额、账单与充值）、智慧校园一卡通（余额查询、充值、账单统计与低余额提醒）、喜鹊儿（课表同步、实时空教室、全校教师课表及成绩/考试/校历/培养方案查询，全面支持本地离线缓存兜底）、图书馆、第二课堂（成绩统计、活动/组织/公告、综合测评与奖项在线申报管理）以及智慧校园宿舍外出报备，并支持蒲公英优先、GitHub 备用自动在线更新。",
+                        text = "可使用课表与教务、生活设备、一卡通、图书馆、第二课堂和宿舍报备。功能搜索在本机完成，不保存搜索历史。检查更新时优先使用蒲公英，失败后尝试 GitHub。",
                         style = MaterialTheme.typography.bodyMedium,
                     )
                     Spacer(modifier = Modifier.height(8.dp))
                     Text(
-                        text = "趣智校园与喜鹊儿账号凭据使用 Android Keystore 加密存储；一卡通密码不保存，仅保存学校下发的登录令牌。本应用不是官方客户端，充值由学校官方支付页面完成，到账以学校系统为准。",
+                        text = "趣智校园与喜鹊儿账号凭据使用 Android Keystore 加密存储。一卡通仅保存学校下发的登录令牌，不保存密码。本应用为第三方工具，充值由学校官方支付页面完成，到账以学校系统为准。",
                         style = MaterialTheme.typography.bodyMedium,
                         color = colors.onSurfaceVariant,
                     )
                 }
             },
             confirmButton = {
-                TextButton(onClick = { showAboutDialog = false }) { Text("知道了") }
+                TextButton(onClick = { viewModel.dismissProfileDialog() }) { Text("知道了") }
             },
         )
     }
@@ -560,25 +546,25 @@ fun ProfileScreen(
             },
         )
     }
-    if (showLibraryGoalDialog) {
+    if (state.profileDialog == ProfileDialog.LIBRARY_GOAL) {
         LibraryMonthlyGoalDialog(
             currentGoal = state.library.monthlyBorrowGoal,
             includeUnreturned = state.library.goalIncludeUnreturned,
             onSave = { goal, includeUnreturned ->
-                showLibraryGoalDialog = false
+                viewModel.dismissProfileDialog()
                 if (goal != state.library.monthlyBorrowGoal) viewModel.setLibraryMonthlyGoal(goal)
                 if (includeUnreturned != state.library.goalIncludeUnreturned) {
                     viewModel.setLibraryGoalIncludeUnreturned(includeUnreturned)
                 }
             },
-            onDismiss = { showLibraryGoalDialog = false },
+            onDismiss = { viewModel.dismissProfileDialog() },
         )
     }
-    if (showConfigBackupDialog) {
+    if (state.profileDialog == ProfileDialog.BACKUP) {
         ConfigBackupDialog(
             state = state,
             viewModel = viewModel,
-            onDismiss = { showConfigBackupDialog = false },
+            onDismiss = { viewModel.dismissProfileDialog() },
         )
     }
     if (showLogoutXqeDialog) {
@@ -664,6 +650,20 @@ fun ProfileScreen(
 }
 
 @Composable
+private fun ProfileList(refreshing: Boolean, refresh: () -> Unit, content: LazyListScope.() -> Unit) {
+    CampusRefreshBox(refreshing, refresh, Modifier.fillMaxSize()) {
+        LazyColumn(
+            modifier = Modifier.fillMaxSize(),
+            contentPadding = PaddingValues(
+                start = PagePadding, end = PagePadding, top = 12.dp, bottom = 28.dp + LocalFloatingBarInset.current,
+            ),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+            content = content,
+        )
+    }
+}
+
+@Composable
 private fun ProfileHeroCard(
     displayName: String,
     subtitle: String,
@@ -716,7 +716,6 @@ private fun ProfileHeroCard(
             ) {
                 ProfileStat("已绑定服务", "$boundServices/6", Modifier.weight(1f))
                 ProfileStat("已绑定设备", deviceCount.toString(), Modifier.weight(1f))
-                ProfileStat("服务状态", if (boundServices > 0) "在线" else "待绑定", Modifier.weight(1f))
             }
         }
     }
@@ -755,10 +754,11 @@ private fun AccountRow(
     onRowClick: (() -> Unit)? = null,
 ) {
     val colors = MaterialTheme.colorScheme
+    val openAccount = onRowClick ?: onAction.takeUnless { actionIsDestructive }
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .then(if (onRowClick != null) Modifier.clickable(onClick = onRowClick) else Modifier)
+            .then(if (openAccount != null) Modifier.clickable(onClick = openAccount) else Modifier)
             .padding(start = 14.dp, end = 6.dp, top = 12.dp, bottom = 12.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
@@ -773,10 +773,8 @@ private fun AccountRow(
             Spacer(modifier = Modifier.height(2.dp))
             Text(
                 text = subtitle,
-                style = MaterialTheme.typography.bodySmall,
+                style = MaterialTheme.typography.bodySmall.copy(lineBreak = LineBreak.Heading),
                 color = colors.onSurfaceVariant,
-                maxLines = 2,
-                overflow = TextOverflow.Ellipsis,
             )
         }
         TextButton(onClick = onAction) {
@@ -799,6 +797,7 @@ private fun MenuRow(
     onClick: () -> Unit,
 ) {
     val colors = MaterialTheme.colorScheme
+    val inlineValue = trailingText != null && LocalDensity.current.fontScale > 1.15f
     Row(
         modifier = Modifier
             .fillMaxWidth()
@@ -816,15 +815,13 @@ private fun MenuRow(
             )
             Spacer(modifier = Modifier.height(2.dp))
             Text(
-                text = subtitle,
+                text = if (inlineValue) "$trailingText · $subtitle" else subtitle,
                 style = MaterialTheme.typography.bodySmall,
                 color = colors.onSurfaceVariant,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
             )
         }
         Spacer(modifier = Modifier.width(8.dp))
-        if (trailingText != null) {
+        if (trailingText != null && !inlineValue) {
             Text(
                 text = trailingText,
                 style = MaterialTheme.typography.labelMedium,

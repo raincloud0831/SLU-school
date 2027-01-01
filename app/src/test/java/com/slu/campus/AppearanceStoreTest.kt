@@ -4,6 +4,8 @@ import android.app.Application
 import androidx.test.core.app.ApplicationProvider
 import com.slu.campus.data.AppearanceConfig
 import com.slu.campus.data.GlassStyle
+import com.slu.campus.data.GlassOptics
+import com.slu.campus.data.GlassMode
 import com.slu.campus.data.ThemeMode
 import com.slu.campus.data.ThemePalette
 import com.slu.campus.data.TimetableAppearance
@@ -35,10 +37,12 @@ class AppearanceStoreTest {
     }
 
     @Test
-    fun `default appearance is complete and matches historical look`() {
+    fun `fresh installs and missing settings use automatic liquid glass`() {
         val config = AppearanceConfig()
         assertEquals(ThemePalette.COBALT, config.palette)
-        assertEquals(GlassStyle.SOLID, config.glassStyle)
+        assertEquals(GlassStyle.LIQUID_GLASS, config.glassStyle)
+        assertEquals(GlassOptics(), config.glass)
+        assertEquals(GlassMode.AUTO, config.glass.mode)
         assertEquals(null, config.globalBgImagePath)
         assertEquals(0.28f, config.globalScrimAlpha, 0.0001f)
         assertEquals(0f, config.globalBgBlurDp, 0.0001f)
@@ -55,10 +59,30 @@ class AppearanceStoreTest {
     }
 
     @Test
+    fun savedMaterialChoicesSurviveTheNewDefault() {
+        val prefs = app.getSharedPreferences("slu_online_prefs", 0)
+        for (style in GlassStyle.entries) {
+            val legacy = """{"glassStyle":"${style.name}","palette":"IRIS","bottomBarGlassEnabled":false,"cardOpacity":0.76}"""
+            prefs.edit().putString("appearance_config_json", legacy).commit()
+            val restored = OnlineStore(app).loadAppearance()
+            assertEquals(style, restored.glassStyle)
+            assertEquals(ThemePalette.IRIS, restored.palette)
+            assertFalse(restored.bottomBarGlassEnabled)
+            assertEquals(0.76f, restored.cardOpacity, 0.0001f)
+            assertEquals(legacy, prefs.getString("appearance_config_json", null))
+        }
+        val missing = AppearanceConfig.fromJson("""{"palette":"ROSE","glass":{"mode":"LITE"}}""")
+        assertEquals(GlassStyle.LIQUID_GLASS, missing.glassStyle)
+        assertEquals(ThemePalette.ROSE, missing.palette)
+        assertEquals(GlassMode.LITE, missing.glass.mode)
+    }
+
+    @Test
     fun `appearance and timetable round trip through plain prefs`() {
         val custom = AppearanceConfig(
             palette = ThemePalette.IRIS,
             glassStyle = GlassStyle.LIQUID_GLASS,
+            glass = GlassOptics(GlassMode.DETAIL, 0.6f, 22f, 0.8f, 120f, 0.2f, false),
             globalBgImagePath = "/data/user/0/com.slu.campus/files/backgrounds/global_1.jpg",
             globalScrimAlpha = 0.4f,
             globalBgBlurDp = 12f,
@@ -136,7 +160,7 @@ class AppearanceStoreTest {
             """{"palette":"UNKNOWN","glassStyle":"UNKNOWN","timetable":{"viewMode":"UNKNOWN","gridCellHeightDp":60}}""",
         )
         assertEquals(ThemePalette.COBALT, unknown.palette)
-        assertEquals(GlassStyle.SOLID, unknown.glassStyle)
+        assertEquals(GlassStyle.LIQUID_GLASS, unknown.glassStyle)
         assertEquals(TimetableViewMode.WEEK_GRID, unknown.timetable.viewMode)
         assertEquals(60, unknown.timetable.gridCellHeightDp)
 

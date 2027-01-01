@@ -8,15 +8,18 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -24,14 +27,22 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.Assignment
+import androidx.compose.material.icons.automirrored.rounded.FactCheck
 import androidx.compose.material.icons.automirrored.rounded.MenuBook
+import androidx.compose.material.icons.rounded.Apartment
+import androidx.compose.material.icons.rounded.Apps
+import androidx.compose.material.icons.rounded.MeetingRoom
 import androidx.compose.material.icons.rounded.AccountBalanceWallet
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.material.icons.rounded.CalendarMonth
 import androidx.compose.material.icons.rounded.ChevronRight
 import androidx.compose.material.icons.rounded.LocalShipping
 import androidx.compose.material.icons.rounded.LocationOn
 import androidx.compose.material.icons.rounded.QrCodeScanner
 import androidx.compose.material.icons.rounded.School
+import androidx.compose.material.icons.rounded.Grade
+import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.ShoppingCart
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
@@ -40,7 +51,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
-import androidx.compose.material3.pulltorefresh.PullToRefreshBox
+import com.slu.campus.ui.components.CampusRefreshBox
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.remember
@@ -52,13 +63,15 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.slu.campus.data.Accent
 import com.slu.campus.data.MainTab
 import com.slu.campus.domain.formatYuan
-import com.slu.campus.domain.greetingForHour
+import com.slu.campus.domain.campusGreeting
 import com.slu.campus.domain.TomorrowPreview
 import com.slu.campus.domain.buildTomorrowPreview
 import com.slu.campus.online.LifeCategory
@@ -66,17 +79,24 @@ import com.slu.campus.online.XqeCourse
 import com.slu.campus.online.XqeTerm
 import com.slu.campus.online.formatCacheTimestamp
 import com.slu.campus.online.weekdayLabel
+import com.slu.campus.ui.AcademicCenterTab
+import com.slu.campus.ui.TimetablePanel
 import com.slu.campus.ui.CampusUiState
 import com.slu.campus.ui.CampusViewModel
 import com.slu.campus.ui.DetailRoute
-import com.slu.campus.ui.ExpressJumpResult
+import com.slu.campus.ui.serviceRoute
 import com.slu.campus.ui.ExpressPickupJump
 import com.slu.campus.ui.ExpressPickupTarget
 import com.slu.campus.ui.QzxyUiState
 import com.slu.campus.ui.XqeUiState
+import com.slu.campus.ui.components.HeaderAction
+import com.slu.campus.ui.components.HeaderActions
+import com.slu.campus.ui.components.LocalFloatingBarInset
 import com.slu.campus.ui.components.AccentIconBox
 import com.slu.campus.ui.components.BillRow
 import com.slu.campus.ui.components.CampusCard
+import com.slu.campus.ui.components.liquidGlassSurface
+import com.slu.campus.data.GlassStyle
 import com.slu.campus.ui.components.HeroCardContainer
 import com.slu.campus.ui.components.LibraryHomeCard
 import com.slu.campus.ui.components.LoadingRow
@@ -108,16 +128,14 @@ fun HomeScreen(
     val todayWeekday = today.dayOfWeek.value
     val qzxy = state.qzxy
     val xqe = state.xqe
-    val now = remember { LocalTime.now() }
-    val displayName = qzxy.accountName
-        ?: qzxy.session?.name?.takeIf { it.isNotBlank() }
-        ?: xqe.session?.name?.takeIf { it.isNotBlank() }
-        ?: "同学"
+    val now = LocalTime.now()
     val neitherBound = !qzxy.isLoggedIn && !xqe.isBound
 
     val currentTerm: XqeTerm? = xqe.terms.firstOrNull { it.isCurrent } ?: xqe.selectedTerm
     val timetableLoading = "timetable" in xqe.loading
-    val currentWeekLoaded = xqe.isBound && !timetableLoading && xqe.week != null &&
+    // A refresh keeps the existing week until its replacement arrives. Changing
+    // term/week clears it, so never substitute a different hero during a sync.
+    val currentWeekLoaded = xqe.isBound && xqe.week != null &&
         xqe.week.week == xqe.currentWeek && xqe.selectedWeek == xqe.currentWeek &&
         xqe.selectedTerm?.code == currentTerm?.code
     val todayCourses: List<XqeCourse>? = if (currentWeekLoaded) {
@@ -136,7 +154,7 @@ fun HomeScreen(
         currentWeekData = xqe.week,
         nextWeekCache = xqe.nextWeekCache,
     )
-    val needsNextWeekPrefetch = currentWeekLoaded &&
+    val needsNextWeekPrefetch = currentWeekLoaded && !timetableLoading &&
         todayWeekday == 7 && xqe.currentWeek < xqe.maxWeek &&
         xqe.nextWeekCache?.week != xqe.currentWeek + 1
     LaunchedEffect(needsNextWeekPrefetch, xqe.session?.userId, xqe.selectedTerm?.code) {
@@ -165,32 +183,42 @@ fun HomeScreen(
         }
     }
 
-    PullToRefreshBox(
+    CampusRefreshBox(
         isRefreshing = state.isHomeRefreshing,
         onRefresh = viewModel::refreshHome,
         modifier = Modifier.fillMaxSize(),
     ) {
         LazyColumn(
             modifier = Modifier.fillMaxSize().testTag("homeScroll"),
-            contentPadding = PaddingValues(bottom = 28.dp),
+            contentPadding = PaddingValues(bottom = 28.dp + LocalFloatingBarInset.current),
         ) {
             item {
-                val schoolHint = xqe.session?.schoolName?.takeIf { it.isNotBlank() }
-                    ?: state.secondClassroom.session?.schoolName?.takeIf { it.isNotBlank() }
-                    ?: state.ykt.session?.schoolName?.takeIf { it.isNotBlank() }
-                    ?: qzxy.schoolName?.takeIf { it.isNotBlank() }
-                val classHint = state.secondClassroom.session?.className?.takeIf { it.isNotBlank() }
-                    ?: xqe.session?.className?.takeIf { it.isNotBlank() }
                 HomeHeader(
-                    displayName = displayName,
+                    displayName = state.displayName,
                     today = today,
-                    nowHour = now.hour,
-                    schoolHint = schoolHint,
-                    classHint = classHint,
+                    greeting = campusGreeting(today, now.hour, !todayCourses.isNullOrEmpty(), state.appearance),
+                    schoolHint = state.schoolName,
+                    classHint = state.className,
                     showScan = qzxy.isLoggedIn,
                     onScan = scanQr,
                     onOpenProfile = { viewModel.selectTab(MainTab.PROFILE) },
                 )
+            }
+            item {
+                CampusCard(
+                    onClick = { viewModel.openDetail(DetailRoute.FeatureSearch) },
+                    glassControl = true,
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = PagePadding).padding(top = 6.dp),
+                ) {
+                    Row(
+                        modifier = Modifier.heightIn(min = 48.dp).padding(horizontal = 16.dp, vertical = 10.dp),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Icon(Icons.Rounded.Search, contentDescription = null, tint = colors.primary, modifier = Modifier.size(21.dp))
+                        Text("搜索校园功能", style = MaterialTheme.typography.bodyMedium, color = colors.onSurfaceVariant)
+                    }
+                }
             }
             item {
                 if (neitherBound) {
@@ -200,8 +228,6 @@ fun HomeScreen(
                     )
                 } else {
                     TodayHero(
-                        today = today,
-                        todayWeekday = todayWeekday,
                         now = now,
                         xqe = xqe,
                         qzxy = qzxy,
@@ -217,13 +243,32 @@ fun HomeScreen(
                 }
             }
             item {
+                HomeShortcuts(
+                    onAcademic = { tab ->
+                        viewModel.openDetail(
+                            if (xqe.isBound) DetailRoute.XqeAcademic(tab.ordinal) else DetailRoute.BindXiqueer,
+                        )
+                    },
+                    onCampus = {
+                        viewModel.openDetail(if (state.dorm.isBound && !state.dorm.sessionExpired) {
+                            DetailRoute.DormLeave
+                        } else DetailRoute.DormLogin)
+                    },
+                    onTimetable = { panel ->
+                        viewModel.selectTab(MainTab.TIMETABLE)
+                        viewModel.selectTimetablePanel(panel)
+                    },
+                    onAll = { viewModel.openDetail(DetailRoute.FeatureSearch) },
+                )
+            }
+            item {
                 LibraryHomeCard(
                     library = state.library,
                     onOpen = { viewModel.openDetail(DetailRoute.Library) },
                     onSearch = { viewModel.openDetail(DetailRoute.LibrarySearch) },
                     onLogin = { viewModel.openDetail(DetailRoute.LibraryLogin) },
                     onRetry = { viewModel.loadLibraryLoans(force = true, announce = true) },
-                    modifier = Modifier.padding(horizontal = PagePadding).padding(top = 12.dp),
+                    modifier = Modifier.padding(horizontal = PagePadding).padding(top = 6.dp),
                 )
             }
             item {
@@ -237,11 +282,7 @@ fun HomeScreen(
                         if (state.secondClassroom.isLoggedIn) viewModel.openDetail(DetailRoute.SecondClassroomEvaluate)
                         else viewModel.openDetail(DetailRoute.SecondClassroomLogin)
                     },
-                    onOpenAcademic = {
-                        if (state.xqe.isBound) viewModel.openDetail(DetailRoute.XqeAcademic())
-                        else viewModel.openDetail(DetailRoute.BindXiqueer)
-                    },
-                    modifier = Modifier.padding(horizontal = PagePadding).padding(top = 12.dp),
+                    modifier = Modifier.padding(horizontal = PagePadding).padding(top = 6.dp),
                 )
             }
             item {
@@ -250,8 +291,8 @@ fun HomeScreen(
             item {
                 SectionHeader(
                     title = "校园生活",
-                    modifier = Modifier.padding(horizontal = PagePadding).padding(top = 22.dp, bottom = 10.dp),
-                    supporting = if (!qzxy.isLoggedIn) "登录趣智校园后同步余额、账单与设备" else null,
+                    modifier = Modifier.padding(horizontal = PagePadding).padding(top = 8.dp, bottom = 6.dp),
+                    supporting = if (!qzxy.isLoggedIn) "登录趣智校园后管理设备和余额" else null,
                     actionLabel = if (qzxy.isLoggedIn) "全部服务" else null,
                     onAction = if (qzxy.isLoggedIn) ({ viewModel.selectTab(MainTab.LIFE) }) else null,
                 )
@@ -281,18 +322,11 @@ fun HomeScreen(
                                         category = category,
                                         subtitle = subtitle,
                                         badge = badge,
+                                        dryerDeadline = qzxy.dryerDeadline(category),
                                         otherDevices = qzxy.devicesFor(category).filter { it != device }.map { other ->
                                             qzxy.deviceLabel(other) to lifeDeviceActivityLabel(qzxy, other).orEmpty()
                                         },
-                                        onClick = {
-                                            when {
-                                                !qzxy.isLoggedIn -> viewModel.openDetail(DetailRoute.BindQzxy)
-                                                device == null -> viewModel.openDetail(DetailRoute.AddDevice)
-                                                category == LifeCategory.WASHER -> viewModel.openDetail(DetailRoute.Washer)
-                                                category == LifeCategory.HAIR_DRYER -> viewModel.openDetail(DetailRoute.HairDryer)
-                                                else -> viewModel.openDetail(DetailRoute.LifeDevice(category))
-                                            }
-                                        },
+                                        onClick = { viewModel.openDetail(qzxy.serviceRoute(category)) },
                                         modifier = Modifier.weight(1f).fillMaxHeight(),
                                     )
                                 }
@@ -700,7 +734,7 @@ fun HomeScreen(
 private fun HomeHeader(
     displayName: String,
     today: LocalDate,
-    nowHour: Int,
+    greeting: String,
     schoolHint: String?,
     classHint: String?,
     showScan: Boolean,
@@ -710,23 +744,21 @@ private fun HomeHeader(
     val colors = MaterialTheme.colorScheme
     val appearance = LocalAppearanceConfig.current
     val hasPhoto = appearance.globalBgImagePath != null
-    val scanInteraction = remember { MutableInteractionSource() }
     val avatarInteraction = remember { MutableInteractionSource() }
     val subtitle = listOfNotNull(
         "${today.monthValue}月${today.dayOfMonth}日 ${weekdayLabel(today.dayOfWeek.value)}",
-        schoolHint?.takeIf { it.isNotBlank() },
-        classHint?.takeIf { it.isNotBlank() },
-    ).joinToString(" · ")
+        schoolHint,
+    ).joinToString(" · ") + classHint?.let { "\n$it" }.orEmpty()
     Row(
         modifier = Modifier
             .fillMaxWidth()
             .padding(horizontal = PagePadding)
-            .padding(top = 12.dp),
+            .padding(top = 6.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Column(modifier = Modifier.weight(1f)) {
             Text(
-                text = "${greetingForHour(nowHour)}，$displayName",
+                text = "$greeting，$displayName",
                 style = MaterialTheme.typography.headlineMedium,
                 color = colors.onBackground,
                 maxLines = 1,
@@ -742,21 +774,20 @@ private fun HomeHeader(
             )
         }
         if (showScan) {
-            Surface(
-                onClick = onScan,
-                modifier = Modifier.size(40.dp).pressScale(scanInteraction, pressedScale = 0.94f),
-                shape = CircleShape,
-                color = if (hasPhoto) colors.surface.copy(alpha = 0.78f) else colors.surface,
-                border = BorderStroke(1.dp, colors.outlineVariant.copy(alpha = if (hasPhoto) 0.58f else 0.78f)),
-                interactionSource = scanInteraction,
-            ) {
-                Box(contentAlignment = Alignment.Center) {
-                    Icon(
-                        imageVector = Icons.Rounded.QrCodeScanner,
-                        contentDescription = "扫码绑定设备",
-                        tint = colors.onSurface,
-                        modifier = Modifier.size(20.dp),
-                    )
+            HeaderActions {
+                HeaderAction(
+                    onClick = onScan,
+                    color = if (hasPhoto) colors.surface.copy(alpha = 0.78f) else colors.surface,
+                    borderColor = colors.outlineVariant.copy(alpha = if (hasPhoto) 0.58f else 0.78f),
+                ) {
+                    Box(contentAlignment = Alignment.Center) {
+                        Icon(
+                            imageVector = Icons.Rounded.QrCodeScanner,
+                            contentDescription = "扫码绑定设备",
+                            tint = colors.onSurface,
+                            modifier = Modifier.size(20.dp),
+                        )
+                    }
                 }
             }
             Spacer(modifier = Modifier.width(10.dp))
@@ -793,25 +824,20 @@ private fun OnboardingHero(
         modifier = Modifier.padding(horizontal = PagePadding).padding(top = 14.dp),
     ) {
         Text(
-            text = "SLU 校园通 · 在线版",
-            style = MaterialTheme.typography.labelMedium,
-            color = white.copy(alpha = 0.84f),
-        )
-        Spacer(modifier = Modifier.height(8.dp))
-        Text(
-            text = "一个 App，搞定校园日常",
-            style = MaterialTheme.typography.headlineSmall.copy(fontSize = 23.sp, lineHeight = 30.sp),
+            text = "绑定校园服务",
+            style = MaterialTheme.typography.headlineSmall,
             color = white,
         )
         Spacer(modifier = Modifier.height(6.dp))
         Text(
-            text = "趣智校园管理洗澡、喝水、洗衣与吹风；喜鹊儿同步真实课表。绑定后数据直接来自官方服务。",
+            text = "趣智校园管理生活设备\n喜鹊儿同步课表、考试与成绩",
             style = MaterialTheme.typography.bodySmall,
             color = white.copy(alpha = 0.86f),
             lineHeight = 18.sp,
         )
         Spacer(modifier = Modifier.height(16.dp))
-        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+        val label = MaterialTheme.typography.labelMedium
+        AdaptiveActionRow(2, with(LocalDensity.current) { label.fontSize.toDp() } * 6 + 22.dp, 10.dp) {
             HeroActionButton(
                 text = "绑定趣智校园",
                 onClick = onBindQzxy,
@@ -822,6 +848,26 @@ private fun OnboardingHero(
                 onClick = onBindXqe,
                 modifier = Modifier.weight(1f),
             )
+        }
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun AdaptiveActionRow(
+    count: Int,
+    itemWidth: Dp,
+    gap: Dp,
+    content: @Composable RowScope.() -> Unit,
+) {
+    BoxWithConstraints(Modifier.fillMaxWidth()) {
+        FlowRow(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(gap),
+            verticalArrangement = Arrangement.spacedBy(gap),
+            maxItemsInEachRow = if (itemWidth * count + gap * (count - 1) <= maxWidth) count else 1,
+        ) {
+            content()
         }
     }
 }
@@ -843,14 +889,13 @@ private fun HeroActionButton(
         interactionSource = interactionSource,
     ) {
         Box(
-            modifier = Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 10.dp),
+            modifier = Modifier.fillMaxWidth().heightIn(min = 44.dp).padding(horizontal = 10.dp, vertical = 10.dp),
             contentAlignment = Alignment.Center,
         ) {
             Text(
                 text = text,
                 style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
                 color = Color.White,
-                maxLines = 1,
             )
         }
     }
@@ -892,8 +937,6 @@ private fun pickFeaturedTodayCourse(courses: List<XqeCourse>, now: LocalTime): P
 
 @Composable
 private fun TodayHero(
-    today: LocalDate,
-    todayWeekday: Int,
     now: LocalTime,
     xqe: XqeUiState,
     qzxy: QzxyUiState,
@@ -905,25 +948,28 @@ private fun TodayHero(
     onOpenLife: () -> Unit,
 ) {
     val white = Color.White
-    val eyebrow = "${today.monthValue}月${today.dayOfMonth}日 · ${weekdayLabel(todayWeekday)}"
     val title: String
     val subtitle: String
+    var courseStatus: String? = null
     val actionLabel: String
     val action: () -> Unit
     when {
         xqe.isBound && currentWeekLoaded && todayCourses != null -> {
             if (todayCourses.isEmpty()) {
                 title = "今天没有课程安排"
-                subtitle = "第${xqe.currentWeek}周 · 可以切换到课表查看本周其他安排"
+                subtitle = "第${xqe.currentWeek}周 · 查看本周课表"
             } else {
                 val (tag, featured) = pickFeaturedTodayCourse(todayCourses, now)
                 if (featured == null) {
                     title = "今日 ${todayCourses.size} 节课已结束"
-                    subtitle = "第${xqe.currentWeek}周 · 可以在课表中提前查看明日安排"
+                    subtitle = "第${xqe.currentWeek}周 · 查看完整课表"
                 } else {
-                    title = if (tag == "正在上课") "正在上课 · ${featured.name}" else "今天有 ${todayCourses.size} 节课"
-                    val prefix = if (tag == "下一节") "下一节 " else ""
-                    subtitle = "$prefix${featured.startTime.ifBlank { "时间以学校作息为准" }} · ${featured.name} · ${featured.room.ifBlank { "地点待定" }}"
+                    courseStatus = listOfNotNull(tag.takeIf { it.isNotBlank() }, "今日 ${todayCourses.size} 节课")
+                        .joinToString(" · ")
+                    title = featured.name
+                    val time = featured.startTime.ifBlank { "时间待定" }
+                    val place = featured.room.ifBlank { "地点待定" }
+                    subtitle = "$time · $place"
                 }
             }
             actionLabel = "查看完整课表"
@@ -944,93 +990,39 @@ private fun TodayHero(
         }
     }
 
-    val actionInteraction = remember { MutableInteractionSource() }
     HeroCardContainer(
         gradient = heroBlueGradient(),
-        modifier = Modifier.padding(horizontal = PagePadding).padding(top = 14.dp),
+        modifier = Modifier.padding(horizontal = PagePadding).padding(top = 6.dp),
+        contentPadding = PaddingValues(horizontal = 18.dp, vertical = 10.dp),
     ) {
-        Row(verticalAlignment = Alignment.Top) {
+        Row(
+            modifier = Modifier.fillMaxWidth().clickable(onClickLabel = actionLabel, onClick = action)
+                .heightIn(min = 52.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
             Column(modifier = Modifier.weight(1f)) {
-                Text(
-                    text = eyebrow,
-                    style = MaterialTheme.typography.labelMedium,
-                    color = white.copy(alpha = 0.84f),
-                )
-                Spacer(modifier = Modifier.height(10.dp))
+                courseStatus?.let {
+                    Text(it, style = MaterialTheme.typography.labelMedium, color = white.copy(alpha = 0.88f))
+                    Spacer(Modifier.height(4.dp))
+                }
                 Text(
                     text = title,
-                    style = MaterialTheme.typography.headlineSmall.copy(fontSize = 22.sp, lineHeight = 28.sp),
+                    style = MaterialTheme.typography.headlineSmall,
                     color = white,
                     maxLines = 2,
                     overflow = TextOverflow.Ellipsis,
                 )
-                Spacer(modifier = Modifier.height(6.dp))
+                Spacer(modifier = Modifier.height(4.dp))
                 Text(
                     text = subtitle,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = white.copy(alpha = 0.86f),
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = white.copy(alpha = 0.92f),
                     maxLines = 2,
                     overflow = TextOverflow.Ellipsis,
                 )
             }
-            Spacer(modifier = Modifier.width(12.dp))
-            Surface(
-                shape = RoundedCornerShape(18.dp),
-                color = white.copy(alpha = 0.16f),
-                border = BorderStroke(1.dp, white.copy(alpha = 0.24f)),
-            ) {
-                Column(
-                    modifier = Modifier.width(62.dp).padding(vertical = 10.dp),
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                ) {
-                    Text(
-                        text = "${today.monthValue}月",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = white.copy(alpha = 0.84f),
-                    )
-                    Text(
-                        text = today.dayOfMonth.toString(),
-                        style = MaterialTheme.typography.headlineLarge.copy(
-                            fontSize = 28.sp,
-                            lineHeight = 34.sp,
-                            fontFeatureSettings = "tnum",
-                        ),
-                        color = white,
-                    )
-                    Text(
-                        text = weekdayLabel(todayWeekday),
-                        style = MaterialTheme.typography.labelSmall,
-                        color = white.copy(alpha = 0.88f),
-                    )
-                }
-            }
-        }
-        Spacer(modifier = Modifier.height(14.dp))
-        Surface(
-            onClick = action,
-            modifier = Modifier.pressScale(actionInteraction, pressedScale = 0.96f),
-            shape = RoundedCornerShape(50),
-            color = white.copy(alpha = 0.18f),
-            border = BorderStroke(1.dp, white.copy(alpha = 0.24f)),
-            interactionSource = actionInteraction,
-        ) {
-            Row(
-                modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Text(
-                    text = actionLabel,
-                    style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
-                    color = white,
-                )
-                Spacer(modifier = Modifier.width(4.dp))
-                Icon(
-                    imageVector = Icons.Rounded.ChevronRight,
-                    contentDescription = null,
-                    tint = white,
-                    modifier = Modifier.size(16.dp),
-                )
-            }
+            Icon(Icons.Rounded.ChevronRight, contentDescription = null, tint = white)
         }
         if (xqe.isBound && currentWeekLoaded && todayCourses != null && tomorrowPreview != null && onOpenTomorrow != null) {
             Spacer(modifier = Modifier.height(10.dp))
@@ -1046,7 +1038,7 @@ private fun TodayHero(
                 Surface(
                     onClick = onOpenTomorrow,
                     modifier = Modifier.fillMaxWidth().pressScale(previewInteraction, pressedScale = 0.97f),
-                    shape = RoundedCornerShape(50),
+                    shape = RoundedCornerShape(16.dp),
                     color = white.copy(alpha = 0.15f),
                     border = BorderStroke(1.dp, white.copy(alpha = 0.24f)),
                     interactionSource = previewInteraction,
@@ -1069,7 +1061,7 @@ private fun TodayHero(
                                 fontWeight = FontWeight.Medium,
                             ),
                             color = white,
-                            maxLines = 1,
+                            maxLines = 2,
                             overflow = TextOverflow.Ellipsis,
                             modifier = Modifier.weight(1f),
                         )
@@ -1171,6 +1163,7 @@ private fun QuickLifeCard(
     category: LifeCategory,
     subtitle: String,
     badge: Pair<String, Pair<Color, Color>>?,
+    dryerDeadline: Long?,
     otherDevices: List<Pair<String, String>>,
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
@@ -1213,6 +1206,7 @@ private fun QuickLifeCard(
                 maxLines = 2,
                 overflow = TextOverflow.Ellipsis,
             )
+            if (dryerDeadline != null) OccupiedHairdryerTime(dryerDeadline, compact = true)
             otherDevices.forEach { (name, status) ->
                 Spacer(modifier = Modifier.height(6.dp))
                 Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
@@ -1235,11 +1229,13 @@ private fun QuickLifeCard(
 private fun ExpressPickupQuickRow(viewModel: CampusViewModel) {
     val colors = MaterialTheme.colorScheme
     val context = LocalContext.current
+    val glass = LocalAppearanceConfig.current.glassStyle != GlassStyle.SOLID
+    val shape = RoundedCornerShape(22.dp)
     Column(
         modifier = Modifier
             .fillMaxWidth()
             .padding(horizontal = PagePadding)
-            .padding(top = 12.dp),
+            .padding(top = 6.dp),
     ) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Icon(
@@ -1258,10 +1254,11 @@ private fun ExpressPickupQuickRow(viewModel: CampusViewModel) {
             )
         }
         Spacer(modifier = Modifier.height(7.dp))
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(6.dp),
-        ) {
+        val label = MaterialTheme.typography.labelSmall
+        // The two canteen names are five glyphs; the longer JD label may wrap to a second line
+        // inside its chip, so three chips still sit side by side on a phone-width screen.
+        val width = with(LocalDensity.current) { label.fontSize.toDp() } * 5 + 24.dp
+        AdaptiveActionRow(ExpressPickupTarget.entries.size, width, 6.dp) {
             ExpressPickupTarget.entries.forEach { target ->
                 val interactionSource = remember { MutableInteractionSource() }
                 val icon = if (target == ExpressPickupTarget.TAOBAO) {
@@ -1275,22 +1272,16 @@ private fun ExpressPickupQuickRow(viewModel: CampusViewModel) {
                     ExpressPickupTarget.JD -> Accent.BLUE
                 }
                 Surface(
-                    onClick = {
-                        when (val result = ExpressPickupJump.jump(context, target)) {
-                            is ExpressJumpResult.OpenedApp -> viewModel.notify(result.message)
-                            is ExpressJumpResult.Failed ->
-                                viewModel.notify("无法打开「${result.title}」：请确认已安装${result.appName}，或稍后重试")
-                            else -> {}
-                        }
-                    },
-                    modifier = Modifier.weight(1f).pressScale(interactionSource, pressedScale = 0.96f),
-                    shape = RoundedCornerShape(50),
-                    color = colors.surface,
-                    border = BorderStroke(1.dp, colors.outlineVariant.copy(alpha = 0.78f)),
+                    onClick = { ExpressPickupJump.open(context, target, viewModel::notify) },
+                    modifier = Modifier.weight(1f).pressScale(interactionSource, pressedScale = 0.96f)
+                        .liquidGlassSurface(shape),
+                    shape = shape,
+                    color = if (glass) Color.Transparent else colors.surface,
+                    border = if (glass) null else BorderStroke(1.dp, colors.outlineVariant.copy(alpha = 0.78f)),
                     interactionSource = interactionSource,
                 ) {
                     Row(
-                        modifier = Modifier.padding(horizontal = 3.dp, vertical = 8.dp),
+                        modifier = Modifier.heightIn(min = 44.dp).padding(horizontal = 3.dp, vertical = 8.dp),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.Center,
                     ) {
@@ -1301,14 +1292,34 @@ private fun ExpressPickupQuickRow(viewModel: CampusViewModel) {
                             modifier = Modifier.size(13.dp),
                         )
                         Spacer(modifier = Modifier.width(3.dp))
-                        Text(
-                            text = target.title,
-                            style = MaterialTheme.typography.labelSmall.copy(fontSize = 9.5.sp),
-                            fontWeight = FontWeight.Medium,
-                            color = colors.onSurface,
-                            maxLines = 1,
-                            softWrap = false,
-                        )
+                        if (target == ExpressPickupTarget.JD) {
+                            Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                                Text(
+                                    text = "京东身份码",
+                                    style = label,
+                                    fontWeight = FontWeight.Medium,
+                                    color = colors.onSurface,
+                                    maxLines = 1,
+                                )
+                                Text(
+                                    text = "（新食堂）",
+                                    style = label,
+                                    fontWeight = FontWeight.Medium,
+                                    color = colors.onSurface,
+                                    maxLines = 1,
+                                )
+                            }
+                        } else {
+                            Text(
+                                text = target.title,
+                                style = label,
+                                fontWeight = FontWeight.Medium,
+                                color = colors.onSurface,
+                                textAlign = TextAlign.Center,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
                     }
                 }
             }
@@ -1412,12 +1423,10 @@ private fun SecondClassroomHomeCard(
     state: CampusUiState,
     onOpenSecondClassroom: () -> Unit,
     onOpenEvaluate: () -> Unit,
-    onOpenAcademic: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val colors = MaterialTheme.colorScheme
     val sc = state.secondClassroom
-    val xqe = state.xqe
     val achievement = sc.achievement
     val unit = sc.scoreUnit
     val totalVal = achievement?.totalValue
@@ -1451,18 +1460,16 @@ private fun SecondClassroomHomeCard(
                     Text(
                         text = when {
                             sc.isLoggedIn && totalVal != null -> buildString {
-                                append("总成绩 ${com.slu.campus.online.formatSecondClassroomTotalScore(totalVal)} $unit")
-                                sc.selfRank?.rank?.let { append(" · 第 $it 名") }
-                                if (tagsWithReq.isNotEmpty()) append(" · 达标 $metCount/${tagsWithReq.size}")
+                                append("${com.slu.campus.online.formatSecondClassroomTotalScore(totalVal)} $unit")
+                                sc.selfRank?.rank?.let { append(" · 第${it}名") }
+                                if (tagsWithReq.isNotEmpty()) append(" · 达标$metCount/${tagsWithReq.size}")
                             }
                             sc.isLoggedIn -> "查看二课总成绩、维度进度与活动"
                             sc.sessionExpired -> "登录已失效，点击重新登录"
-                            else -> "登录后查看二课总成绩、排名与综合测评"
+                            else -> "成绩、排名与综合测评"
                         },
                         style = MaterialTheme.typography.bodySmall.copy(fontFeatureSettings = "tnum"),
                         color = colors.onSurfaceVariant,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
                     )
                 }
                 if (sc.isLoggedIn) {
@@ -1481,38 +1488,53 @@ private fun SecondClassroomHomeCard(
                     )
                 }
             }
-            HorizontalDivider(
-                modifier = Modifier.padding(horizontal = 16.dp),
-                color = colors.outlineVariant.copy(alpha = 0.65f),
-            )
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clickable(onClick = onOpenAcademic)
-                    .padding(horizontal = 16.dp, vertical = 10.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Icon(
-                    imageVector = Icons.AutoMirrored.Rounded.MenuBook,
-                    contentDescription = null,
-                    tint = colors.primary,
-                    modifier = Modifier.size(18.dp),
-                )
-                Spacer(modifier = Modifier.width(8.dp))
-                Text(
-                    text = if (xqe.isBound) "学业与考务 · 成绩 / 考试 / 培养方案" else "绑定喜鹊儿后查看成绩、考试与培养方案",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = colors.onSurfaceVariant,
-                    modifier = Modifier.weight(1f),
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
-                Icon(
-                    imageVector = Icons.Rounded.ChevronRight,
-                    contentDescription = null,
-                    tint = colors.onSurfaceVariant.copy(alpha = 0.65f),
-                    modifier = Modifier.size(16.dp),
-                )
+        }
+    }
+}
+
+private data class HomeShortcut(val label: String, val icon: ImageVector, val accent: Accent, val open: () -> Unit)
+
+@Composable
+private fun HomeShortcuts(
+    onAcademic: (AcademicCenterTab) -> Unit,
+    onCampus: () -> Unit,
+    onTimetable: (TimetablePanel) -> Unit,
+    onAll: () -> Unit,
+) {
+    val shortcuts = AcademicCenterTab.entries.map { tab ->
+        val (icon, accent) = when (tab) {
+            AcademicCenterTab.GRADES -> Icons.Rounded.Grade to Accent.INDIGO
+            AcademicCenterTab.EXAMS -> Icons.AutoMirrored.Rounded.Assignment to Accent.BLUE
+            AcademicCenterTab.EVALUATION -> Icons.AutoMirrored.Rounded.FactCheck to Accent.TEAL
+            AcademicCenterTab.TRAINING_PLAN -> Icons.AutoMirrored.Rounded.MenuBook to Accent.ORANGE
+        }
+        HomeShortcut(tab.label, icon, accent) { onAcademic(tab) }
+    } + listOf(
+        HomeShortcut("智慧校园", Icons.Rounded.Apartment, Accent.TEAL, onCampus),
+        HomeShortcut("空教室", Icons.Rounded.MeetingRoom, Accent.BLUE) { onTimetable(TimetablePanel.ROOMS) },
+        HomeShortcut("教师课表", Icons.Rounded.School, Accent.PURPLE) { onTimetable(TimetablePanel.TEACHERS) },
+        HomeShortcut("全部功能", Icons.Rounded.Apps, Accent.INDIGO, onAll),
+    )
+    CampusCard(modifier = Modifier.padding(horizontal = PagePadding).padding(top = 8.dp)) {
+        BoxWithConstraints(Modifier.fillMaxWidth().padding(2.dp)) {
+            val style = MaterialTheme.typography.labelMedium
+            val columns = if (maxWidth >= (with(LocalDensity.current) { style.fontSize.toDp() } * 4 + 10.dp) * 4) 4 else 2
+            Column {
+                shortcuts.chunked(columns).forEach { row ->
+                    Row(Modifier.fillMaxWidth()) {
+                        row.forEach { (label, icon, accent, open) ->
+                            Column(
+                                modifier = Modifier.weight(1f).clip(RoundedCornerShape(12.dp))
+                                    .clickable(onClick = open).padding(vertical = 2.dp),
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                                verticalArrangement = Arrangement.spacedBy(2.dp),
+                            ) {
+                                AccentIconBox(icon, accent, size = 34.dp, iconSize = 19.dp)
+                                Text(label, style = style, color = MaterialTheme.colorScheme.onSurface)
+                            }
+                        }
+                    }
+                }
             }
         }
     }

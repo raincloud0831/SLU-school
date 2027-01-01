@@ -49,6 +49,7 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
@@ -82,6 +83,7 @@ import com.slu.campus.ui.components.LoadingRow
 import com.slu.campus.ui.components.PagePadding
 import com.slu.campus.ui.components.PrimaryActionButton
 import com.slu.campus.ui.components.SecondaryActionButton
+import com.slu.campus.ui.components.SectionTabs
 import com.slu.campus.ui.components.StatusBadge
 import com.slu.campus.ui.theme.accentColors
 import com.slu.campus.ui.theme.heroTealBlueGradient
@@ -475,26 +477,27 @@ fun LibraryMonthlyGoalDialog(
         onDismissRequest = onDismiss,
         title = { Text("自定义每月借阅目标") },
         text = {
-            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Column(
+                modifier = Modifier.verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
                 Text(
-                    text = "学校默认要求每月借阅不少于 12 本，可根据个人计划在 $MIN_LIBRARY_MONTHLY_GOAL–$MAX_LIBRARY_MONTHLY_GOAL 本之间调整。同一本图书续借只统计一次。",
+                    text = "每月默认 12 本，可设为 $MIN_LIBRARY_MONTHLY_GOAL–$MAX_LIBRARY_MONTHLY_GOAL 本。续借不重复计数。",
                     style = MaterialTheme.typography.bodySmall,
                     color = colors.onSurfaceVariant,
                 )
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    listOf(8, 12, 15, 20).forEach { preset ->
-                        ChoicePill(
-                            text = "${preset}本",
-                            selected = parsed == preset,
-                            onClick = { input = preset.toString() },
-                        )
-                    }
-                }
+                val presets = listOf(8, 12, 15, 20)
+                SectionTabs(
+                    labels = presets.map { "${it}本" },
+                    selectedTab = presets.indexOf(parsed),
+                    onSelect = { input = presets[it].toString() },
+                    optionRole = Role.RadioButton,
+                )
                 OutlinedTextField(
                     value = input,
                     onValueChange = { raw -> input = raw.filter { it.isDigit() }.take(2) },
                     singleLine = true,
-                    label = { Text("每月借阅目标（本）") },
+                    label = { Text("每月目标（本）") },
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
                     isError = input.isNotBlank() && !valid,
                     shape = RoundedCornerShape(14.dp),
@@ -507,16 +510,16 @@ fun LibraryMonthlyGoalDialog(
                 ) {
                     Column(modifier = Modifier.weight(1f)) {
                         Text(
-                            text = "统计含当前已借未还",
+                            text = "计入在借图书",
                             style = MaterialTheme.typography.bodyMedium,
                             fontWeight = FontWeight.Medium,
                             color = colors.onSurface,
                         )
                         Text(
                             text = if (includeDraft) {
-                                "本月已归还图书 + 当前全部未还图书"
+                                "本月借出且已还的书，加上全部在借图书"
                             } else {
-                                "仅统计本月已归还图书，不含当前未还"
+                                "仅统计本月借出且已归还的书"
                             },
                             style = MaterialTheme.typography.labelSmall,
                             color = colors.onSurfaceVariant,

@@ -23,8 +23,7 @@ import kotlin.math.roundToInt
 
 /**
  * Shared timetable appearance editor used both by the in-timetable bottom sheet and by the
- * "外观与个性化" detail page. Every control writes through [onUpdate] immediately so the live
- * timetable behind the sheet re-renders as the user drags.
+ * "外观与个性化" detail page. Sliders update the live view while dragging and persist on release.
  */
 @Composable
 fun TimetableAppearanceControls(
@@ -33,6 +32,8 @@ fun TimetableAppearanceControls(
     onPickBackground: () -> Unit,
     onClearBackground: () -> Unit,
     onUpdate: (TimetableAppearance) -> Unit,
+    onPreview: (TimetableAppearance) -> Unit,
+    onFinish: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val tt = appearance.timetable
@@ -92,6 +93,8 @@ fun TimetableAppearanceControls(
             }
         }
         val backgroundSource = when {
+            tt.customBgImagePath?.endsWith(".jpg", ignoreCase = true) == true ->
+                "当前使用旧版压缩课表背景，重新选择原图可提高清晰度。"
             tt.customBgImagePath != null -> "当前使用独立课表背景（优先于全局背景）"
             tt.inheritGlobalBg && appearance.globalBgImagePath != null -> "当前继承全局背景照片"
             else -> "当前未使用背景照片，保留课表纯色底色"
@@ -116,14 +119,16 @@ fun TimetableAppearanceControls(
             valueText = "${(tt.bgScrimAlpha * 100).roundToInt()}%",
             value = tt.bgScrimAlpha,
             valueRange = 0f..0.85f,
-            onValueChange = { onUpdate(tt.copy(bgScrimAlpha = it)) },
+            onValueChangeFinished = onFinish,
+            onValueChange = { onPreview(tt.copy(bgScrimAlpha = it)) },
         )
         AppearanceSliderRow(
             label = "背景模糊强度",
             valueText = "${tt.bgBlurDp.roundToInt()} dp",
             value = tt.bgBlurDp,
             valueRange = 0f..24f,
-            onValueChange = { onUpdate(tt.copy(bgBlurDp = it)) },
+            onValueChangeFinished = onFinish,
+            onValueChange = { onPreview(tt.copy(bgBlurDp = it)) },
         )
 
         Spacer(modifier = Modifier.height(2.dp))
@@ -133,25 +138,28 @@ fun TimetableAppearanceControls(
             color = colors.onSurface,
         )
         AppearanceSliderRow(
-            label = "课程方块透明度",
+            label = "课程方块不透明度",
             valueText = "${(tt.courseCardAlpha * 100).roundToInt()}%",
             value = tt.courseCardAlpha,
             valueRange = 0.45f..1f,
-            onValueChange = { onUpdate(tt.copy(courseCardAlpha = it)) },
+            onValueChangeFinished = onFinish,
+            onValueChange = { onPreview(tt.copy(courseCardAlpha = it)) },
         )
         AppearanceSliderRow(
             label = "课程方块圆角",
             valueText = "${tt.courseCornerRadiusDp} dp",
             value = tt.courseCornerRadiusDp.toFloat(),
             valueRange = 6f..16f,
-            onValueChange = { onUpdate(tt.copy(courseCornerRadiusDp = it.roundToInt())) },
+            onValueChangeFinished = onFinish,
+            onValueChange = { onPreview(tt.copy(courseCornerRadiusDp = it.roundToInt())) },
         )
         AppearanceSliderRow(
             label = "每节高度",
             valueText = "${tt.gridCellHeightDp} dp · ${gridDensityLabel(tt.gridCellHeightDp)}",
             value = tt.gridCellHeightDp.toFloat(),
             valueRange = 46f..72f,
-            onValueChange = { onUpdate(tt.copy(gridCellHeightDp = it.roundToInt())) },
+            onValueChangeFinished = onFinish,
+            onValueChange = { onPreview(tt.copy(gridCellHeightDp = it.roundToInt())) },
         )
         AppearanceSwitchRow(
             title = "显示网格线",

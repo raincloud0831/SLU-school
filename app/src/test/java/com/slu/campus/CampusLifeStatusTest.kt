@@ -28,12 +28,13 @@ import org.robolectric.annotation.Config
 @Config(sdk = [35])
 class CampusLifeStatusTest {
     private lateinit var app: Application
+    private val dispatcher = UnconfinedTestDispatcher()
     private val q = FakeQzxyRemoteForTests()
     private val category = LifeCategory.DRINKING
 
     @Before
     fun setup() {
-        Dispatchers.setMain(UnconfinedTestDispatcher())
+        Dispatchers.setMain(dispatcher)
         app = ApplicationProvider.getApplicationContext()
         listOf("slu_online_prefs", "slu_secure_store", "slu_campus_prefs", "slu_offline_cache", "slu_reminder_prefs")
             .forEach { app.getSharedPreferences(it, 0).edit().clear().commit() }
@@ -99,7 +100,89 @@ class CampusLifeStatusTest {
         val vm = login(failed)
         vm.bind(sampleDrinkingDevice())
         vm.refreshHome()
-        assertEquals("待刷新", lifeDeviceActivityLabel(vm.uiState.value.qzxy, category))
+        dispatcher.scheduler.advanceUntilIdle()
+        assertEquals("状态待确认", lifeDeviceActivityLabel(vm.uiState.value.qzxy, category))
+    }
+
+    @Test
+    fun showerAndDrinkingRetryUnclearOwnersAndShareOnlyTheirOwnResults() {
+        val calls = mutableMapOf<String, Int>()
+        val vm = login(object : QzxyRemote by q {
+            override suspend fun queryUsing(session: QzxySession, snCode: String): QzxyUsingOrder {
+                val n = calls.getOrDefault(snCode, 0) + 1
+                calls[snCode] = n
+                return QzxyUsingOrder("busy", snCode = snCode, isOwner = if (n == 2) false else null)
+            }
+        })
+        val devices = listOf(sampleShowerDevice(), sampleDrinkingDevice(), sampleDrinkingDevice("AABBCCDDEE44").copy(snCode = "second"))
+        devices.forEach { vm.bind(it) }
+        vm.refreshBoundDeviceStatuses()
+        dispatcher.scheduler.advanceUntilIdle()
+        devices.forEach {
+            assertEquals(2, calls[it.snCode])
+            assertEquals("他人使用中", lifeDeviceActivityLabel(vm.uiState.value.qzxy, it))
+        }
+    }
+
+    @Test
+    fun dryerRequiresAnIdleReadingAndARecheckBeforeSubmitting() {
+        val vm = login()
+        vm.bind(sampleHairdryerDevice())
+        val mode = q.hairdryerModesValue.first()
+        vm.startHairdryer(mode)
+        assertEquals(0, q.startWasherCalls)
+        vm.refreshHairdryer()
+        q.downResultQueue.add(QzxyDownRateResult(isOwner = false))
+        vm.startHairdryer(mode)
+        assertEquals(0, q.startWasherCalls)
+        assertEquals("他人使用中", lifeDeviceActivityLabel(vm.uiState.value.qzxy, LifeCategory.HAIR_DRYER))
+    }
+
+    @Test
+    fun missingWaterStatusCannotTriggerACommandEvenIfASubsequentReadWouldBeEmpty() {
+        val vm = login()
+        for (device in listOf(sampleDrinkingDevice(), sampleShowerDevice())) {
+            vm.bind(device)
+            vm.startLifeWater(device.category!!)
+            assertEquals(0, q.startWaterCalls)
+        }
+    }
+
+    @Test
+    fun aSecondDryerCannotFallBackToIdleAfterLosingItsPrimaryLookup() {
+        val secondary = sampleHairdryerDevice().copy(macAddress = "AABBCCDDEE65", snCode = "secondary")
+        var attempts = 0
+        val vm = login(object : QzxyRemote by q {
+            override suspend fun queryDownRateResult(session: QzxySession, snCode: String): QzxyDownRateResult? {
+                if (snCode != secondary.snCode) return null
+                attempts++
+                throw OnlineException("offline")
+            }
+        })
+        vm.bind(secondary)
+        vm.bind(sampleHairdryerDevice())
+        vm.refreshBoundDeviceStatuses()
+        dispatcher.scheduler.advanceUntilIdle()
+        assertEquals(3, attempts)
+        assertEquals("状态待确认", lifeDeviceActivityLabel(vm.uiState.value.qzxy, secondary))
+        assertEquals("空闲", lifeDeviceActivityLabel(vm.uiState.value.qzxy, LifeCategory.HAIR_DRYER))
+    }
+
+    @Test
+    fun failedWaterPreflightClearsOldIdleAndDoesNotOpenValve() {
+        var failed = false
+        val vm = login(object : QzxyRemote by q {
+            override suspend fun queryUsing(session: QzxySession, snCode: String): QzxyUsingOrder? {
+                if (failed) throw OnlineException("offline")
+                return null
+            }
+        })
+        vm.bind(sampleDrinkingDevice())
+        vm.refreshLifeUsage(category)
+        failed = true
+        vm.startLifeWater(category)
+        assertEquals("状态待确认", lifeDeviceActivityLabel(vm.uiState.value.qzxy, category))
+        assertEquals(0, q.startWaterCalls)
     }
 
     @Test
@@ -108,13 +191,14 @@ class CampusLifeStatusTest {
         val remote = object : QzxyRemote by q {
             var calls = 0
             override suspend fun queryUsing(session: QzxySession, snCode: String): QzxyUsingOrder? {
-                if (++calls == 1) gate.await()
+                if (++calls == 2) gate.await()
                 return null
             }
         }
         val vm = login(remote)
         val device = sampleDrinkingDevice()
         vm.bind(device)
+        vm.refreshLifeUsage(category) // Establish idle before the delayed background refresh.
         vm.refreshLifeUsage(category)
         q.downResultQueue.add(QzxyDownRateResult("water-order", deviceSnCode = device.snCode, autoDisConSeconds = 120))
         vm.startLifeWater(category)
@@ -145,6 +229,7 @@ class CampusLifeStatusTest {
         val vm = login()
         val device = sampleDrinkingDevice()
         vm.bind(device)
+        vm.refreshLifeUsage(category)
         q.downResultQueue.add(QzxyDownRateResult("mine", deviceSnCode = device.snCode, autoDisConSeconds = 180))
         vm.startLifeWater(category)
         val user = vm.uiState.value.qzxy.session!!.userId
@@ -178,6 +263,8 @@ class CampusLifeStatusTest {
     fun `a washer poll owned by someone else cannot schedule my countdown`() {
         val vm = login()
         vm.bind(sampleWasherDevice())
+        vm.refreshWasher()
+        assertEquals(DeviceActivity.IDLE, vm.uiState.value.qzxy.washer.activity)
         q.washerStatusQueue.add(
             WasherStatus(isOwner = false, accountId = "other", orderKey = "foreign", remainingSeconds = 180),
         )
@@ -233,6 +320,140 @@ class CampusLifeStatusTest {
         assertEquals(listOf("空闲", "空闲"), labels())
         unavailable = true
         vm.refreshHome()
-        assertEquals(listOf("待刷新", "待刷新"), labels())
+        dispatcher.scheduler.advanceUntilIdle()
+        assertEquals(listOf("状态待确认", "状态待确认"), labels())
+    }
+
+    @Test
+    fun washerUnavailableDeviceOrderClearsBothSelectedAndSecondaryIdleBadges() {
+        var unavailable = false
+        val vm = login(object : QzxyRemote by q {
+            override suspend fun lastOrderByMac(session: QzxySession, device: QzxyDeviceInfo): WasherLastOrder? {
+                if (unavailable) throw OnlineException("offline")
+                return null
+            }
+        })
+        val primary = sampleWasherDevice()
+        val secondary = sampleWasherDevice("AABBCCDDEE33").copy(snCode = "W-33")
+        vm.bind(secondary)
+        vm.bind(primary)
+        fun labels() = listOf(primary, secondary).map { lifeDeviceActivityLabel(vm.uiState.value.qzxy, it) }
+        vm.refreshBoundDeviceStatuses()
+        assertEquals(listOf("空闲", "空闲"), labels())
+        unavailable = true
+        vm.refreshBoundDeviceStatuses()
+        dispatcher.scheduler.advanceUntilIdle()
+        assertEquals(listOf("状态待确认", "状态待确认"), labels())
+        q.washerStatusQueue.add(WasherStatus(isOwner = false))
+        vm.refreshWasher()
+        assertEquals("他人使用中", lifeDeviceActivityLabel(vm.uiState.value.qzxy, primary))
+        assertNull(ReminderScheduler.loadScheduleSnapshot(app).activeDeviceSummary)
+        unavailable = false
+        vm.refreshBoundDeviceStatuses()
+        assertEquals(listOf("空闲", "空闲"), labels())
+    }
+
+    @Test
+    fun washerRetryIsSharedByRefreshesAndDoesNotLetAStaleIdleBadgeStartAnOrder() {
+        var calls = 0
+        val vm = login(object : QzxyRemote by q {
+            override suspend fun lastOrderByMac(session: QzxySession, device: QzxyDeviceInfo): WasherLastOrder? {
+                calls++
+                return if (calls == 1) null else WasherLastOrder(orderKey = "incomplete")
+            }
+        })
+        val device = sampleWasherDevice()
+        vm.bind(device)
+        fun label() = lifeDeviceActivityLabel(vm.uiState.value.qzxy, device)
+        vm.refreshWasher()
+        assertEquals("空闲", label())
+        vm.refreshHome()
+        vm.refreshWasher()
+        assertEquals("刷新中", label())
+        vm.startWasher(q.modes.first())
+        dispatcher.scheduler.advanceUntilIdle()
+        assertEquals(4, calls)
+        assertEquals("状态待确认", label())
+        assertEquals(DeviceActivity.PENDING, vm.uiState.value.qzxy.washer.activity)
+        assertNull(vm.uiState.value.qzxy.washer.refreshedAtMs)
+        assertEquals(0, q.startWasherCalls)
+    }
+
+    @Test
+    fun aPendingWasherCannotStartEvenIfTheNextReadWouldBeEmpty() {
+        val vm = login()
+        vm.bind(sampleWasherDevice())
+        q.lastOrderValue = WasherLastOrder(orderKey = "unclear")
+        vm.refreshWasher()
+        dispatcher.scheduler.advanceUntilIdle()
+        q.lastOrderValue = null
+        vm.startWasher(q.modes.first())
+        assertEquals(0, q.startWasherCalls)
+        vm.refreshWasher()
+        assertEquals(DeviceActivity.IDLE, vm.uiState.value.qzxy.washer.activity)
+        assertNull(vm.uiState.value.qzxy.washer.refreshFailure)
+    }
+
+    @Test
+    fun anUncertainRefreshPreservesMyExistingDeadlineButDoesNotAllowAnotherStart() {
+        val vm = login()
+        val device = sampleWasherDevice()
+        vm.bind(device)
+        val active = WasherStatus(orderKey = "mine", remainingSeconds = 900)
+        q.washerStatusQueue.add(active)
+        vm.refreshWasher()
+        val anchor = vm.uiState.value.qzxy.washer.refreshedAtMs
+        assertNotNull(anchor)
+        q.lastOrderValue = WasherLastOrder(orderKey = "redacted")
+        vm.refreshWasher()
+        dispatcher.scheduler.advanceUntilIdle()
+        val state = vm.uiState.value.qzxy
+        assertEquals("状态待确认", lifeDeviceActivityLabel(state, device))
+        assertEquals(active, state.washer.ownStatus)
+        assertEquals(anchor, state.washer.refreshedAtMs)
+        vm.startWasher(q.modes.first())
+        assertEquals(0, q.startWasherCalls)
+    }
+
+    @Test
+    fun logoutDuringBackoffStopsTheNextWasherQuery() {
+        var calls = 0
+        val vm = login(object : QzxyRemote by q {
+            override suspend fun washerStatus(session: QzxySession, device: QzxyDeviceInfo): WasherStatus {
+                calls++
+                throw OnlineException("unavailable")
+            }
+        })
+        vm.bind(sampleWasherDevice())
+        vm.refreshWasher()
+        assertEquals("refresh", vm.uiState.value.qzxy.washer.busy)
+        vm.logoutQzxy()
+        dispatcher.scheduler.advanceUntilIdle()
+        assertEquals(1, calls)
+        assertNull(vm.uiState.value.qzxy.washer.busy)
+        assertFalse(vm.uiState.value.qzxy.isLoggedIn)
+    }
+
+    @Test
+    fun washerOccupiedAfterChoosingModeCannotSendAnotherStart() {
+        val vm = login()
+        vm.bind(sampleWasherDevice())
+        q.washerStatusQueue.add(WasherStatus(isOwner = false))
+        vm.refreshWasher()
+        vm.startWasher(q.modes.first())
+        assertEquals(0, q.startWasherCalls)
+        assertEquals("他人使用中", lifeDeviceActivityLabel(vm.uiState.value.qzxy, LifeCategory.WASHER))
+    }
+
+    @Test
+    fun washerFinalConfirmationChecksCurrentAvailabilityBeforePlacingOrder() {
+        val vm = login()
+        vm.bind(sampleWasherDevice())
+        vm.refreshWasher()
+        assertEquals("空闲", lifeDeviceActivityLabel(vm.uiState.value.qzxy, LifeCategory.WASHER))
+        q.lastOrderValue = WasherLastOrder(orderKey = "started-elsewhere", liquidOrderStatus = 0)
+        vm.startWasher(q.modes.first())
+        assertEquals(0, q.startWasherCalls)
+        assertEquals("他人使用中", lifeDeviceActivityLabel(vm.uiState.value.qzxy, LifeCategory.WASHER))
     }
 }

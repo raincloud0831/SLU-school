@@ -19,6 +19,7 @@ class ConfigBackupCodecTest {
             appearance = AppearanceConfig(
                 palette = ThemePalette.EMERALD,
                 glassStyle = GlassStyle.LIQUID_GLASS,
+                glass = GlassOptics(GlassMode.DETAIL, 0.78f, 18f, 0.21f, 70f, 0.59f, false),
                 globalBgImagePath = "/data/user/0/com.slu.campus/files/backgrounds/global_123.jpg",
                 globalScrimAlpha = 0.42f,
                 globalBgBlurDp = 12f,
@@ -84,6 +85,7 @@ class ConfigBackupCodecTest {
         assertEquals(ThemeMode.DARK, decoded.themeMode)
         assertEquals(ThemePalette.EMERALD, decoded.appearance.palette)
         assertEquals(GlassStyle.LIQUID_GLASS, decoded.appearance.glassStyle)
+        assertEquals(original.appearance.glass, decoded.appearance.glass)
         assertNull(decoded.appearance.globalBgImagePath)
         assertNull(decoded.appearance.timetable.customBgImagePath)
         assertEquals(TimetableViewMode.DAY_AGENDA, decoded.appearance.timetable.viewMode)

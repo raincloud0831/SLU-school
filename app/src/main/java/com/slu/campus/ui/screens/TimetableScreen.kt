@@ -1,6 +1,5 @@
 package com.slu.campus.ui.screens
 
-import android.app.TimePickerDialog
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
@@ -9,9 +8,9 @@ import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.ScrollState
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
-import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -34,34 +33,24 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.rounded.Assignment
 import androidx.compose.material.icons.automirrored.rounded.MenuBook
 import androidx.compose.material.icons.rounded.CalendarMonth
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.ChevronLeft
 import androidx.compose.material.icons.rounded.ChevronRight
-import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.ExpandMore
 import androidx.compose.material.icons.rounded.Info
 import androidx.compose.material.icons.rounded.LocationOn
 import androidx.compose.material.icons.rounded.Palette
 import androidx.compose.material.icons.rounded.Person
 import androidx.compose.material.icons.rounded.Refresh
-import androidx.compose.material.icons.rounded.Schedule
-import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.BottomSheetDefaults
 import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.ModalBottomSheet
-import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
-import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -74,8 +63,10 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Shadow
+import androidx.compose.ui.graphics.compositeOver
+import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalContext
@@ -84,11 +75,9 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import com.slu.campus.data.AppearanceConfig
 import com.slu.campus.data.BackgroundImageStore
 import com.slu.campus.data.TimetableAppearance
 import com.slu.campus.data.TimetableViewMode
-import com.slu.campus.domain.CourseTimeOverride
 import com.slu.campus.domain.SluBellSchedule
 import com.slu.campus.online.DEFAULT_XQE_PERIODS
 import com.slu.campus.online.XqeCourse
@@ -101,20 +90,24 @@ import com.slu.campus.online.formatCacheTimestamp
 import com.slu.campus.online.weekdayLabel
 import com.slu.campus.ui.CampusUiState
 import com.slu.campus.ui.CampusViewModel
+import com.slu.campus.ui.components.CampusRefreshBox
 import com.slu.campus.ui.DetailRoute
-import com.slu.campus.ui.components.AccentIconBox
+import com.slu.campus.ui.TimetablePanel
+import com.slu.campus.ui.components.HeaderAction
+import com.slu.campus.ui.components.HeaderActions
+import com.slu.campus.ui.components.LocalFloatingBarInset
 import com.slu.campus.ui.components.CampusCard
 import com.slu.campus.ui.components.CampusMotion
-import com.slu.campus.ui.components.ChoicePill
-import com.slu.campus.ui.components.DetailLabeledRow
 import com.slu.campus.ui.components.EmptyState
 import com.slu.campus.ui.components.HeroCardContainer
 import com.slu.campus.ui.components.InfoNote
 import com.slu.campus.ui.components.LoadingRow
 import com.slu.campus.ui.components.PagePadding
 import com.slu.campus.ui.components.PhotoBackdropLayer
-import com.slu.campus.ui.components.PrimaryActionButton
+import com.slu.campus.ui.components.LocalGlassScene
+import com.slu.campus.ui.components.liquidGlassSurface
 import com.slu.campus.ui.components.SectionHeader
+import com.slu.campus.ui.components.SectionTabs
 import com.slu.campus.ui.components.pressScale
 import com.slu.campus.ui.theme.accentColors
 import com.slu.campus.ui.theme.heroBlueGradient
@@ -199,8 +192,11 @@ fun TimetableScreen(
     var showAppearanceSheet by remember { mutableStateOf(false) }
     val rawEffectiveBgPath = timetableStyle.customBgImagePath
         ?: if (timetableStyle.inheritGlobalBg) appearance.globalBgImagePath else null
-    val effectiveBgPath = rawEffectiveBgPath?.takeIf { BackgroundImageStore.isUsablePath(context, it) }
-    val hasBackground = effectiveBgPath != null
+    val effectiveBgPath = remember(context, rawEffectiveBgPath) {
+        rawEffectiveBgPath?.takeIf { BackgroundImageStore.isUsablePath(context, it) }
+    }
+    val useScene = LocalGlassScene.current != null
+    val hasBackground = effectiveBgPath != null || useScene
     val backgroundPicker = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri ->
         if (uri != null) {
             importingTimetableBg = true
@@ -240,7 +236,7 @@ fun TimetableScreen(
         visibleWeek?.coursesFor(7)?.isNotEmpty() == true
     val visibleDays = if (!timetableStyle.showWeekend && !weekendHasCourses) 1..5 else 1..7
     val agendaDay = if (selectedDay in visibleDays) selectedDay else visibleDays.last
-    val controlSurface = if (hasBackground) colors.surface.copy(alpha = 0.72f) else colors.surface
+    val controlSurface = if (useScene) Color.Transparent else if (hasBackground) colors.surface.copy(alpha = 0.72f) else colors.surface
     val controlBorder = colors.outlineVariant.copy(alpha = if (hasBackground) 0.58f else 0.8f)
     val canReturnCurrent = !loading && (!isCurrentTerm || selectedWeek != xqe.currentWeek)
     val isViewingCurrentWeek = isCurrentTerm && selectedWeek == xqe.currentWeek
@@ -270,22 +266,22 @@ fun TimetableScreen(
     var conflictCourses by remember { mutableStateOf<List<XqeCourse>>(emptyList()) }
     var showWeekPicker by remember { mutableStateOf(false) }
     var showTermPicker by remember { mutableStateOf(false) }
-    var timetablePanel by remember { mutableIntStateOf(0) } // 0 = 我的课表, 1 = 空教室, 2 = 教师课表, 3 = 校历
+    val timetablePanel = state.timetablePanel
     val selectedCourse = remember(visibleWeek, selectedCourseId) {
         visibleWeek?.allCourses?.firstOrNull { it.id == selectedCourseId }
     }
 
     Box(modifier = Modifier.fillMaxSize()) {
-        if (effectiveBgPath != null) {
+        if (!useScene && effectiveBgPath != null) {
             PhotoBackdropLayer(
                 path = effectiveBgPath,
                 scrimAlpha = timetableStyle.bgScrimAlpha,
                 blurDp = timetableStyle.bgBlurDp,
                 modifier = Modifier.matchParentSize(),
                 baseColor = colors.background,
-                topScrim = true,
+                topScrim = false,
             )
-        } else {
+        } else if (!useScene) {
             Box(modifier = Modifier.matchParentSize().background(colors.background))
         }
         Column(modifier = Modifier.fillMaxSize()) {
@@ -317,129 +313,86 @@ fun TimetableScreen(
                     overflow = TextOverflow.Ellipsis,
                 )
             }
-            val academicInteraction = remember { MutableInteractionSource() }
-            Surface(
-                onClick = { viewModel.openDetail(DetailRoute.XqeAcademic()) },
-                modifier = Modifier.size(40.dp).pressScale(academicInteraction, pressedScale = 0.94f),
-                shape = CircleShape,
-                color = controlSurface,
-                border = BorderStroke(1.dp, controlBorder),
-                interactionSource = academicInteraction,
-            ) {
-                Box(contentAlignment = Alignment.Center) {
-                    Icon(
-                        imageVector = Icons.AutoMirrored.Rounded.MenuBook,
-                        contentDescription = "学业与考务",
-                        tint = colors.primary,
-                        modifier = Modifier.size(20.dp),
-                    )
-                }
-            }
-            Spacer(modifier = Modifier.width(8.dp))
-            val paletteInteraction = remember { MutableInteractionSource() }
-            Surface(
-                onClick = { showAppearanceSheet = true },
-                modifier = Modifier.size(40.dp).pressScale(paletteInteraction, pressedScale = 0.94f),
-                shape = CircleShape,
-                color = controlSurface,
-                border = BorderStroke(1.dp, controlBorder),
-                interactionSource = paletteInteraction,
-            ) {
-                Box(contentAlignment = Alignment.Center) {
-                    Icon(
-                        imageVector = Icons.Rounded.Palette,
-                        contentDescription = "课表外观设置",
-                        tint = colors.primary,
-                        modifier = Modifier.size(20.dp),
-                    )
-                }
-            }
-            Spacer(modifier = Modifier.width(8.dp))
-            val panelLoading = when (timetablePanel) {
-                1 -> xqe.academic.freeClassroomsLoading
-                2 -> xqe.academic.teacherWeekLoading || xqe.academic.teacherSearchLoading
-                3 -> xqe.academic.calendarLoading
-                else -> loading
-            }
-            val refreshInteraction = remember { MutableInteractionSource() }
-            Surface(
-                onClick = {
-                    when (timetablePanel) {
-                        1 -> viewModel.loadXqeFreeClassrooms(force = true)
-                        2 -> {
-                            val t = xqe.academic.selectedTeacher
-                            if (t != null) {
-                                viewModel.openXqeTeacherTimetable(t, force = true)
-                            } else if (xqe.academic.teacherSearchQuery.isNotBlank()) {
-                                viewModel.searchXqeTeachersAndCourses(xqe.academic.teacherSearchQuery, page = 1)
-                            }
-                        }
-                        3 -> viewModel.loadXqeSchoolCalendar(force = true)
-                        else -> if (!loading) viewModel.refreshXqeTimetable(true)
-                    }
-                },
-                enabled = !panelLoading,
-                modifier = Modifier.size(40.dp).pressScale(refreshInteraction, enabled = !panelLoading, pressedScale = 0.94f),
-                shape = CircleShape,
-                color = controlSurface,
-                border = BorderStroke(1.dp, controlBorder),
-                interactionSource = refreshInteraction,
-            ) {
-                Box(contentAlignment = Alignment.Center) {
-                    if (panelLoading) {
-                        CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp)
-                    } else {
+            HeaderActions {
+                HeaderAction(
+                    onClick = { viewModel.openDetail(DetailRoute.XqeAcademic()) },
+                    color = controlSurface,
+                    borderColor = controlBorder,
+                ) {
+                    Box(contentAlignment = Alignment.Center) {
                         Icon(
-                            imageVector = Icons.Rounded.Refresh,
-                            contentDescription = "刷新",
-                            tint = colors.onSurface,
+                            imageVector = Icons.AutoMirrored.Rounded.MenuBook,
+                            contentDescription = "学业与考务",
+                            tint = colors.primary,
                             modifier = Modifier.size(20.dp),
                         )
                     }
                 }
-            }
-        }
-
-        // Integrated 4-panel segmented switcher: 我的课表 · 空教室 · 教师课表 · 校历
-        // (学业与考务入口位于顶栏右上角书本图标，避免 5 颗胶囊在窄屏右侧裁切)
-        Surface(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 16.dp)
-                .padding(top = 8.dp),
-            shape = RoundedCornerShape(16.dp),
-            color = controlSurface,
-            border = BorderStroke(1.dp, controlBorder),
-        ) {
-            Row(
-                modifier = Modifier.fillMaxWidth().padding(4.dp),
-                horizontalArrangement = Arrangement.spacedBy(4.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                listOf("我的课表", "空教室", "教师课表", "校历").forEachIndexed { idx, label ->
-                    val selected = timetablePanel == idx
-                    Surface(
-                        onClick = { timetablePanel = idx },
-                        modifier = Modifier.weight(1f),
-                        shape = RoundedCornerShape(12.dp),
-                        color = if (selected) colors.primary else Color.Transparent,
-                    ) {
-                        Text(
-                            text = label,
-                            style = MaterialTheme.typography.labelMedium.copy(
-                                fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
-                            ),
-                            color = if (selected) colors.onPrimary else colors.onSurfaceVariant,
-                            textAlign = androidx.compose.ui.text.style.TextAlign.Center,
-                            maxLines = 1,
-                            modifier = Modifier.padding(vertical = 7.dp, horizontal = 4.dp),
+                HeaderAction(
+                    onClick = { showAppearanceSheet = true },
+                    color = controlSurface,
+                    borderColor = controlBorder,
+                ) {
+                    Box(contentAlignment = Alignment.Center) {
+                        Icon(
+                            imageVector = Icons.Rounded.Palette,
+                            contentDescription = "课表外观设置",
+                            tint = colors.primary,
+                            modifier = Modifier.size(20.dp),
                         )
+                    }
+                }
+                val panelLoading = when (timetablePanel) {
+                    TimetablePanel.ROOMS -> xqe.academic.freeClassroomsLoading
+                    TimetablePanel.TEACHERS -> xqe.academic.teacherWeekLoading || xqe.academic.teacherSearchLoading
+                    else -> loading
+                }
+                HeaderAction(
+                    onClick = {
+                        when (timetablePanel) {
+                            TimetablePanel.ROOMS -> viewModel.loadXqeFreeClassrooms(force = true)
+                            TimetablePanel.TEACHERS -> {
+                                val t = xqe.academic.selectedTeacher
+                                if (t != null) {
+                                    viewModel.openXqeTeacherTimetable(t, force = true)
+                                } else if (xqe.academic.teacherSearchQuery.isNotBlank()) {
+                                    viewModel.searchXqeTeachersAndCourses(xqe.academic.teacherSearchQuery, page = 1)
+                                }
+                            }
+                            else -> if (!loading) viewModel.refreshXqeTimetable(true)
+                        }
+                    },
+                    enabled = !panelLoading,
+                    color = controlSurface,
+                    borderColor = controlBorder,
+                ) {
+                    Box(contentAlignment = Alignment.Center) {
+                        if (panelLoading) {
+                            CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp)
+                        } else {
+                            Icon(
+                                imageVector = Icons.Rounded.Refresh,
+                                contentDescription = "刷新",
+                                tint = colors.onSurface,
+                                modifier = Modifier.size(20.dp),
+                            )
+                        }
                     }
                 }
             }
         }
 
-        if (timetablePanel == 1) {
+        SectionTabs(
+            labels = TimetablePanel.entries.map { it.label },
+            selectedTab = timetablePanel.ordinal,
+            onSelect = { viewModel.selectTimetablePanel(TimetablePanel.entries[it]) },
+            modifier = Modifier.padding(horizontal = 16.dp).padding(top = 8.dp),
+            style = MaterialTheme.typography.labelMedium,
+            containerColor = controlSurface,
+            borderColor = controlBorder,
+        )
+
+        if (timetablePanel == TimetablePanel.ROOMS) {
             Spacer(modifier = Modifier.height(6.dp))
             TimetableFreeRoomsView(
                 state = state,
@@ -448,7 +401,7 @@ fun TimetableScreen(
             )
             return@Column
         }
-        if (timetablePanel == 2) {
+        if (timetablePanel == TimetablePanel.TEACHERS) {
             Spacer(modifier = Modifier.height(6.dp))
             TimetableTeacherView(
                 state = state,
@@ -458,19 +411,6 @@ fun TimetableScreen(
             )
             return@Column
         }
-        if (timetablePanel == 3) {
-            Spacer(modifier = Modifier.height(6.dp))
-            TimetableCalendarView(
-                state = state,
-                viewModel = viewModel,
-                onJumpToWeek = { weekNo ->
-                    viewModel.selectXqeWeek(weekNo)
-                    timetablePanel = 0
-                },
-            )
-            return@Column
-        }
-
         // Term picker + return-to-current-week + week stepper
         Row(
             modifier = Modifier
@@ -483,10 +423,11 @@ fun TimetableScreen(
             Surface(
                 onClick = { if (!loading && xqe.terms.isNotEmpty()) showTermPicker = true },
                 enabled = !loading && xqe.terms.isNotEmpty(),
-                modifier = Modifier.pressScale(termInteraction, enabled = !loading && xqe.terms.isNotEmpty(), pressedScale = 0.96f),
-                shape = RoundedCornerShape(12.dp),
+                modifier = Modifier.pressScale(termInteraction, enabled = !loading && xqe.terms.isNotEmpty(), pressedScale = 0.96f)
+                    .then(if (useScene) Modifier.liquidGlassSurface(CircleShape) else Modifier),
+                shape = if (useScene) CircleShape else RoundedCornerShape(12.dp),
                 color = controlSurface,
-                border = BorderStroke(1.dp, controlBorder),
+                border = if (useScene) null else BorderStroke(1.dp, controlBorder),
                 interactionSource = termInteraction,
             ) {
                 Row(
@@ -550,9 +491,10 @@ fun TimetableScreen(
                 }
             }
             Surface(
-                shape = RoundedCornerShape(12.dp),
+                modifier = if (useScene) Modifier.liquidGlassSurface(CircleShape) else Modifier,
+                shape = if (useScene) CircleShape else RoundedCornerShape(12.dp),
                 color = controlSurface,
-                border = BorderStroke(1.dp, controlBorder),
+                border = if (useScene) null else BorderStroke(1.dp, controlBorder),
             ) {
                 Row(
                     modifier = Modifier.height(36.dp),
@@ -647,10 +589,11 @@ fun TimetableScreen(
             }
         }
 
+        val calendarShadow = calendarTextShadow(hasBackground)
         // Fixed weekday/date header, aligned with the grid below
         Surface(
             modifier = Modifier.fillMaxWidth(),
-            color = if (hasBackground) colors.surface.copy(alpha = 0.64f) else colors.surface,
+            color = if (hasBackground) Color.Transparent else colors.surface,
         ) {
             Column {
                 Row(
@@ -677,7 +620,7 @@ fun TimetableScreen(
                         Spacer(modifier = Modifier.height(2.dp))
                         Text(
                             text = "第${selectedWeek}周",
-                            style = MaterialTheme.typography.labelSmall.copy(fontSize = 9.sp),
+                            style = MaterialTheme.typography.labelSmall.copy(shadow = calendarShadow, fontSize = 9.sp),
                             color = colors.onSurfaceVariant,
                             maxLines = 1,
                         )
@@ -702,9 +645,9 @@ fun TimetableScreen(
                         ) {
                             Text(
                                 text = weekdayLabel(day),
-                                style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.sp),
-                                color = if (isToday || selected) colors.primary else colors.onSurfaceVariant,
-                                fontWeight = if (isToday || selected) FontWeight.SemiBold else FontWeight.Normal,
+                                style = MaterialTheme.typography.labelSmall.copy(shadow = calendarShadow, fontSize = 11.sp),
+                                color = if (isToday || selected) colors.primary else colors.onSurface,
+                                fontWeight = if (isToday || selected) FontWeight.SemiBold else FontWeight.Medium,
                                 maxLines = 1,
                             )
                             Spacer(modifier = Modifier.height(3.dp))
@@ -724,6 +667,7 @@ fun TimetableScreen(
                                 Text(
                                     text = date?.dayOfMonth?.toString() ?: "·",
                                     style = MaterialTheme.typography.labelMedium.copy(
+                                        shadow = if (isToday || selected) null else calendarShadow,
                                         fontSize = 13.sp,
                                         fontFeatureSettings = "tnum",
                                     ),
@@ -732,7 +676,7 @@ fun TimetableScreen(
                                         selected -> colors.onPrimaryContainer
                                         else -> colors.onSurface
                                     },
-                                    fontWeight = if (isToday || selected) FontWeight.Bold else FontWeight.Normal,
+                                    fontWeight = if (isToday || selected) FontWeight.Bold else FontWeight.Medium,
                                 )
                             }
                         }
@@ -751,11 +695,13 @@ fun TimetableScreen(
         }
 
         // Timetable grid with horizontal week swipe + slide transition
-        Box(
+        CampusRefreshBox(
+            isRefreshing = loading,
+            onRefresh = { if (xqe.isBound) viewModel.refreshXqeTimetable(announce = true) },
             modifier = Modifier
                 .fillMaxWidth()
                 .weight(1f)
-                .background(if (hasBackground) colors.surface.copy(alpha = 0.56f) else colors.surface)
+                .background(if (hasBackground) Color.Transparent else colors.surface)
                 .pointerInput(selectedWeek, xqe.maxWeek, loading) {
                     var totalDrag = 0f
                     detectHorizontalDragGestures(
@@ -810,7 +756,8 @@ fun TimetableScreen(
                 Column(
                     modifier = Modifier
                         .fillMaxSize()
-                        .verticalScroll(gridScrollState),
+                        .verticalScroll(gridScrollState)
+                        .padding(bottom = LocalFloatingBarInset.current),
                 ) {
                     Row(
                         modifier = Modifier
@@ -897,7 +844,7 @@ fun TimetableScreen(
                                         if (snapshot.weekReady && day == selectedDay) {
                                             drawRect(color = selectedColumnColor, size = size)
                                         }
-                                        if (highlightNowRow && activeSection != null) {
+                                        if (highlightNowRow) {
                                             drawRect(
                                                 color = activeRowTint,
                                                 topLeft = Offset(0f, (activeSection - 1) * rowHeight),
@@ -1019,7 +966,7 @@ fun TimetableScreen(
                 {
                     val code = selectedCourse.teacherCode.trim()
                     selectedCourseId = null
-                    timetablePanel = 2
+                    viewModel.selectTimetablePanel(TimetablePanel.TEACHERS)
                     if (code.isNotBlank()) {
                         viewModel.openXqeTeacherTimetable(
                             XqeTeacherRef(code = code, name = teacherName, sampleCourses = listOf(selectedCourse.name)),
@@ -1082,6 +1029,8 @@ fun TimetableScreen(
             onUpdate = { updated ->
                 viewModel.updateAppearance(appearance.copy(timetable = updated))
             },
+            onPreview = { viewModel.previewAppearance(appearance.copy(timetable = it)) },
+            onFinish = viewModel::commitAppearance,
             onDismiss = { showAppearanceSheet = false },
         )
     }
@@ -1110,7 +1059,7 @@ private fun DayAgendaContent(
         modifier = modifier
             .verticalScroll(scrollState)
             .padding(horizontal = 12.dp)
-            .padding(top = 10.dp, bottom = 24.dp),
+            .padding(top = 10.dp, bottom = 24.dp + LocalFloatingBarInset.current),
         verticalArrangement = Arrangement.spacedBy(10.dp),
     ) {
         Row(verticalAlignment = Alignment.CenterVertically) {
@@ -1139,43 +1088,16 @@ private fun DayAgendaContent(
             courses.forEach { course ->
                 val accent = accentColors(courseAccent(course))
                 val shape = RoundedCornerShape((style.courseCornerRadiusDp + 4).dp)
-                val cardColor = accent.container.copy(
-                    alpha = (accent.container.alpha * courseOpacityFactor(style.courseCardAlpha)).coerceIn(0f, 1f),
-                )
-                val glass = style.useGlassCourseBlock
+                val ink = lerp(accent.content, colors.onSurface, 0.55f)
                 val interaction = remember(course.id) { MutableInteractionSource() }
-                val glassModifier = if (glass) {
-                    Modifier
-                        .background(cardColor, shape)
-                        .background(
-                            Brush.verticalGradient(listOf(Color.White.copy(alpha = 0.24f), Color.Transparent)),
-                            shape,
-                        )
-                } else {
-                    Modifier
-                }
                 Surface(
                     onClick = { onCourseClick(course) },
                     modifier = Modifier
                         .fillMaxWidth()
                         .pressScale(interaction, pressedScale = 0.975f)
-                        .then(glassModifier),
+                        .courseBlockSurface(style, shape, accent.container, accent.content),
                     shape = shape,
-                    color = if (glass) Color.Transparent else cardColor,
-                    border = if (glass) {
-                        BorderStroke(
-                            1.dp,
-                            Brush.linearGradient(
-                                listOf(
-                                    Color.White.copy(alpha = 0.72f),
-                                    accent.content.copy(alpha = 0.36f),
-                                    accent.content.copy(alpha = 0.20f),
-                                ),
-                            ),
-                        )
-                    } else {
-                        BorderStroke(1.dp, accent.content.copy(alpha = 0.22f))
-                    },
+                    color = Color.Transparent,
                     interactionSource = interaction,
                 ) {
                     Row(
@@ -1190,18 +1112,18 @@ private fun DayAgendaContent(
                                     fontWeight = FontWeight.Bold,
                                     fontFeatureSettings = "tnum",
                                 ),
-                                color = accent.content,
+                                color = ink,
                             )
                             Text(
                                 text = course.endTime,
                                 style = MaterialTheme.typography.labelMedium.copy(fontFeatureSettings = "tnum"),
-                                color = accent.content.copy(alpha = 0.78f),
+                                color = ink.copy(alpha = 0.78f),
                             )
                             Spacer(modifier = Modifier.height(4.dp))
                             Text(
                                 text = course.sectionLabel,
                                 style = MaterialTheme.typography.labelSmall,
-                                color = accent.content.copy(alpha = 0.7f),
+                                color = ink.copy(alpha = 0.7f),
                             )
                         }
                         Box(
@@ -1221,7 +1143,7 @@ private fun DayAgendaContent(
                                     lineHeight = 23.sp,
                                 ),
                                 fontWeight = FontWeight.Bold,
-                                color = accent.content,
+                                color = ink,
                                 maxLines = 2,
                                 overflow = TextOverflow.Ellipsis,
                             )
@@ -1230,14 +1152,14 @@ private fun DayAgendaContent(
                                 Icon(
                                     imageVector = Icons.Rounded.LocationOn,
                                     contentDescription = null,
-                                    tint = accent.content.copy(alpha = 0.8f),
+                                    tint = ink.copy(alpha = 0.8f),
                                     modifier = Modifier.size(14.dp),
                                 )
                                 Spacer(modifier = Modifier.width(3.dp))
                                 Text(
                                     text = course.room.ifBlank { "上课地点待定" },
                                     style = MaterialTheme.typography.bodySmall,
-                                    color = accent.content.copy(alpha = 0.86f),
+                                    color = ink.copy(alpha = 0.86f),
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis,
                                 )
@@ -1248,14 +1170,14 @@ private fun DayAgendaContent(
                                     Icon(
                                         imageVector = Icons.Rounded.Person,
                                         contentDescription = null,
-                                        tint = accent.content.copy(alpha = 0.72f),
+                                        tint = ink.copy(alpha = 0.72f),
                                         modifier = Modifier.size(14.dp),
                                     )
                                     Spacer(modifier = Modifier.width(3.dp))
                                     Text(
                                         text = course.teacher,
                                         style = MaterialTheme.typography.bodySmall,
-                                        color = accent.content.copy(alpha = 0.82f),
+                                        color = ink.copy(alpha = 0.82f),
                                         maxLines = 1,
                                         overflow = TextOverflow.Ellipsis,
                                     )
@@ -1266,7 +1188,7 @@ private fun DayAgendaContent(
                                 Text(
                                     text = course.weeksText,
                                     style = MaterialTheme.typography.labelSmall,
-                                    color = accent.content.copy(alpha = 0.68f),
+                                    color = ink.copy(alpha = 0.68f),
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis,
                                 )
@@ -1293,34 +1215,13 @@ private fun CourseBlock(
     val subtitle = course.room.ifBlank { course.teacher }
     val interactionSource = remember { MutableInteractionSource() }
     val shape = RoundedCornerShape(appearance.courseCornerRadiusDp.dp)
-    val effectiveAlpha = (accent.container.alpha * courseOpacityFactor(appearance.courseCardAlpha)).coerceIn(0f, 1f)
-    val cardColor = accent.container.copy(alpha = effectiveAlpha)
-    val glass = appearance.useGlassCourseBlock
-    val glassModifier = if (glass) {
-        Modifier
-            .background(cardColor, shape)
-            .background(
-                Brush.verticalGradient(
-                    listOf(Color.White.copy(alpha = 0.24f), Color.Transparent),
-                ),
-                shape,
-            )
-    } else {
-        Modifier
-    }
-    val glassBorder = Brush.linearGradient(
-        listOf(
-            Color.White.copy(alpha = 0.72f),
-            accent.content.copy(alpha = 0.36f),
-            accent.content.copy(alpha = 0.20f),
-        ),
-    )
+    val ink = lerp(accent.content, colors.onSurface, 0.55f)
     Surface(
         onClick = onClick,
-        modifier = modifier.pressScale(interactionSource, pressedScale = 0.96f).then(glassModifier),
+        modifier = modifier.pressScale(interactionSource, pressedScale = 0.96f)
+            .courseBlockSurface(appearance, shape, accent.container, accent.content),
         shape = shape,
-        color = if (glass) Color.Transparent else cardColor,
-        border = if (glass) BorderStroke(1.dp, glassBorder) else BorderStroke(1.dp, accent.content.copy(alpha = 0.22f)),
+        color = Color.Transparent,
         interactionSource = interactionSource,
     ) {
         Box(modifier = Modifier.fillMaxSize()) {
@@ -1349,7 +1250,7 @@ private fun CourseBlock(
                         lineHeight = if (cluster.span <= 1) 10.8.sp else 12.sp,
                     ),
                     fontWeight = FontWeight.SemiBold,
-                    color = accent.content,
+                    color = ink,
                     maxLines = if (cluster.span <= 1) 1 else 3,
                     overflow = TextOverflow.Ellipsis,
                 )
@@ -1372,7 +1273,7 @@ private fun CourseBlock(
                             fontFeatureSettings = "tnum",
                             fontWeight = FontWeight.Medium,
                         ),
-                        color = accent.content.copy(alpha = 0.88f),
+                        color = ink.copy(alpha = 0.88f),
                         maxLines = if (narrowColumn && cluster.span >= 2) 2 else 1,
                         overflow = TextOverflow.Clip,
                     )
@@ -1385,7 +1286,7 @@ private fun CourseBlock(
                             fontSize = 8.sp,
                             lineHeight = 9.5.sp,
                         ),
-                        color = accent.content.copy(alpha = 0.82f),
+                        color = ink.copy(alpha = 0.82f),
                         maxLines = if (cluster.span <= 1) 1 else 2,
                         overflow = TextOverflow.Ellipsis,
                     )
@@ -1396,7 +1297,7 @@ private fun CourseBlock(
                             fontSize = 7.8.sp,
                             lineHeight = 9.2.sp,
                         ),
-                        color = accent.content.copy(alpha = 0.72f),
+                        color = ink.copy(alpha = 0.72f),
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                     )
@@ -1408,7 +1309,7 @@ private fun CourseBlock(
                             fontSize = 7.8.sp,
                             lineHeight = 9.2.sp,
                         ),
-                        color = accent.content.copy(alpha = 0.74f),
+                        color = ink.copy(alpha = 0.74f),
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                     )
@@ -1418,7 +1319,7 @@ private fun CourseBlock(
                     Text(
                         text = course.weeksText,
                         style = MaterialTheme.typography.labelSmall.copy(fontSize = 8.sp, lineHeight = 10.sp),
-                        color = accent.content.copy(alpha = 0.64f),
+                        color = ink.copy(alpha = 0.64f),
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                     )
@@ -1428,7 +1329,7 @@ private fun CourseBlock(
                 Surface(
                     modifier = Modifier.align(Alignment.BottomEnd).padding(3.dp),
                     shape = CircleShape,
-                    color = accent.content,
+                    color = ink,
                 ) {
                     Text(
                         text = "+${cluster.courses.size - 1}",
@@ -1442,91 +1343,29 @@ private fun CourseBlock(
     }
 }
 
-/** Maps courseCardAlpha so the default 0.92 keeps the historical course block colour exactly. */
-private fun courseOpacityFactor(alpha: Float): Float {
-    val value = alpha.coerceIn(0.45f, 1f)
-    return if (value >= 0.92f) {
-        1f + (value - 0.92f) / 0.08f * 0.5f
-    } else {
-        value / 0.92f
-    }
-}
-
-@OptIn(ExperimentalMaterial3Api::class)
+// Keep date labels legible on photos without putting a tinted rectangle over the whole grid.
 @Composable
-private fun ConflictCoursesSheet(
-    courses: List<XqeCourse>,
-    onSelect: (XqeCourse) -> Unit,
-    onDismiss: () -> Unit,
-) {
-    val colors = MaterialTheme.colorScheme
-    ModalBottomSheet(
-        onDismissRequest = onDismiss,
-        sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
-        containerColor = colors.surface,
-        shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp),
-        dragHandle = { BottomSheetDefaults.DragHandle() },
-    ) {
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 20.dp)
-                .padding(bottom = 26.dp),
-        ) {
-            Text("该时段有多门课程", style = MaterialTheme.typography.titleLarge)
-            Spacer(modifier = Modifier.height(4.dp))
-            Text(
-                text = "当前周次下存在时间重叠的课程，选择要查看的课程：",
-                style = MaterialTheme.typography.bodySmall,
-                color = colors.onSurfaceVariant,
-            )
-            Spacer(modifier = Modifier.height(14.dp))
-            Column(
-                modifier = Modifier.fillMaxWidth().heightIn(max = 380.dp).verticalScroll(rememberScrollState()),
-                verticalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                courses.forEach { course ->
-                    Surface(
-                        onClick = { onSelect(course) },
-                        modifier = Modifier.fillMaxWidth(),
-                        shape = RoundedCornerShape(16.dp),
-                        color = colors.surfaceVariant.copy(alpha = 0.45f),
-                    ) {
-                        Row(
-                            modifier = Modifier.padding(14.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            AccentIconBox(
-                                icon = Icons.Rounded.CalendarMonth,
-                                accent = courseAccent(course),
-                                size = 40.dp,
-                                iconSize = 20.dp,
-                            )
-                            Spacer(modifier = Modifier.width(12.dp))
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text(course.name, style = MaterialTheme.typography.titleSmall, color = colors.onSurface)
-                                Spacer(modifier = Modifier.height(2.dp))
-                                Text(
-                                    text = listOf(
-                                        course.sectionLabel,
-                                        course.room.ifBlank { "地点待定" },
-                                        course.teacher.ifBlank { "教师待定" },
-                                    ).joinToString(" · "),
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = colors.onSurfaceVariant,
-                                    maxLines = 2,
-                                    overflow = TextOverflow.Ellipsis,
-                                )
-                            }
-                        }
-                    }
-                }
-            }
-        }
-    }
+internal fun calendarTextShadow(hasBackground: Boolean): Shadow? {
+    if (!hasBackground) return null
+    return Shadow(MaterialTheme.colorScheme.surface, blurRadius = with(LocalDensity.current) { 1.5.dp.toPx() })
 }
 
-@OptIn(ExperimentalMaterial3Api::class)
+/** Apply the block opacity once, to the finished pastel color, in all timetable views. */
+@Composable
+internal fun Modifier.courseBlockSurface(
+    style: TimetableAppearance,
+    shape: RoundedCornerShape,
+    accent: Color,
+    ink: Color,
+): Modifier {
+    val base = accent.compositeOver(MaterialTheme.colorScheme.surface)
+    if (style.useGlassCourseBlock && LocalGlassScene.current != null) {
+        return liquidGlassSurface(shape, base, control = false, tintOpacity = style.courseCardAlpha)
+    }
+    return background(base.copy(alpha = style.courseCardAlpha), shape)
+        .border(1.dp, ink.copy(alpha = if (style.useGlassCourseBlock) 0.42f else 0.22f), shape)
+}
+
 @Composable
 private fun TermPickerSheet(
     terms: List<XqeTerm>,
@@ -1536,13 +1375,8 @@ private fun TermPickerSheet(
     onDismiss: () -> Unit,
 ) {
     val colors = MaterialTheme.colorScheme
-    ModalBottomSheet(
-        onDismissRequest = onDismiss,
-        sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
-        containerColor = colors.surface,
-        shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp),
-        dragHandle = { BottomSheetDefaults.DragHandle() },
-    ) {
+    TimetableSheet(onDismiss = onDismiss) {
+        Spacer(Modifier.height(12.dp))
         Column(
             modifier = Modifier
                 .fillMaxWidth()
@@ -1618,7 +1452,6 @@ private fun TermPickerSheet(
     }
 }
 
-@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun WeekPickerSheet(
     selectedWeek: Int,
@@ -1630,13 +1463,8 @@ private fun WeekPickerSheet(
     onDismiss: () -> Unit,
 ) {
     val colors = MaterialTheme.colorScheme
-    ModalBottomSheet(
-        onDismissRequest = onDismiss,
-        sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
-        containerColor = colors.surface,
-        shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp),
-        dragHandle = { BottomSheetDefaults.DragHandle() },
-    ) {
+    TimetableSheet(onDismiss = onDismiss) {
+        Spacer(Modifier.height(12.dp))
         Column(
             modifier = Modifier
                 .fillMaxWidth()
@@ -1723,7 +1551,7 @@ private fun UnboundTimetable(
             .fillMaxSize()
             .verticalScroll(rememberScrollState())
             .padding(horizontal = PagePadding)
-            .padding(top = 12.dp, bottom = 28.dp),
+            .padding(top = 12.dp, bottom = 28.dp + LocalFloatingBarInset.current),
     ) {
         Text(
             text = "课程表",
@@ -1829,497 +1657,6 @@ private fun UnboundTimetable(
         }
         Spacer(modifier = Modifier.height(14.dp))
         InfoNote("本应用为第三方工具，与喜鹊儿官方无关；账号凭据使用系统 Keystore 加密保存在本机。")
-    }
-}
-
-@OptIn(ExperimentalMaterial3Api::class)
-@Composable
-private fun XqeCourseSheet(
-    course: XqeCourse,
-    periodTimes: Map<Int, XqePeriodTime>,
-    hasCustomRoom: Boolean,
-    customTime: CourseTimeOverride?,
-    onSaveCustomSchedule: (room: String, startTime: String, endTime: String) -> Boolean,
-    onViewTeacherTimetable: (() -> Unit)? = null,
-    onDismiss: () -> Unit,
-) {
-    val colors = MaterialTheme.colorScheme
-    val context = LocalContext.current
-    val accent = accentColors(courseAccent(course))
-    val buildingGroup = remember(course.room) { SluBellSchedule.detectBuildingGroup(course.room) }
-    val hasCustomTime = customTime != null
-    var showScheduleEditor by remember { mutableStateOf(false) }
-    var roomDraft by remember(course.id, course.room) { mutableStateOf(course.room) }
-    var startDraft by remember(course.id, customTime) { mutableStateOf(customTime?.startTime.orEmpty()) }
-    var endDraft by remember(course.id, customTime) { mutableStateOf(customTime?.endTime.orEmpty()) }
-
-    ModalBottomSheet(
-        onDismissRequest = onDismiss,
-        sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
-        containerColor = colors.surface,
-        shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp),
-        dragHandle = { BottomSheetDefaults.DragHandle() },
-    ) {
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .verticalScroll(rememberScrollState())
-                .padding(horizontal = 24.dp)
-                .padding(bottom = 26.dp),
-        ) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                AccentIconBox(
-                    icon = Icons.Rounded.CalendarMonth,
-                    accent = courseAccent(course),
-                    size = 52.dp,
-                    iconSize = 26.dp,
-                )
-                Spacer(modifier = Modifier.width(14.dp))
-                Column(modifier = Modifier.weight(1f)) {
-                    Text(text = course.name, style = MaterialTheme.typography.headlineSmall)
-                    Spacer(modifier = Modifier.height(3.dp))
-                    Text(
-                        text = listOf(course.teacher, course.room)
-                            .filter { it.isNotBlank() }
-                            .joinToString(" · ")
-                            .ifBlank { "暂无上课地点 · 点击下方补充地点或自定义时间" },
-                        style = MaterialTheme.typography.bodySmall,
-                        color = colors.onSurfaceVariant,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                }
-            }
-            Spacer(modifier = Modifier.height(16.dp))
-            Surface(
-                shape = RoundedCornerShape(16.dp),
-                color = accent.container,
-            ) {
-                Row(
-                    modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 12.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text(
-                            text = when {
-                                hasCustomTime -> "上课时间 · 自定义时间"
-                                buildingGroup != null -> "上课时间 · 已匹配 ${buildingGroup.label}"
-                                else -> "上课时间 · 默认作息"
-                            },
-                            style = MaterialTheme.typography.labelSmall,
-                            color = accent.content.copy(alpha = 0.78f),
-                        )
-                        Spacer(modifier = Modifier.height(2.dp))
-                        Text(
-                            text = "${weekdayLabel(course.weekday)} ${course.sectionLabel} · ${course.timeRange}",
-                            style = MaterialTheme.typography.titleSmall.copy(fontFeatureSettings = "tnum"),
-                            color = accent.content,
-                        )
-                    }
-                    Spacer(modifier = Modifier.width(10.dp))
-                    Column(horizontalAlignment = Alignment.End) {
-                        Text(
-                            text = "教学周",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = accent.content.copy(alpha = 0.75f),
-                        )
-                        Spacer(modifier = Modifier.height(2.dp))
-                        Text(
-                            text = course.weeksText.ifBlank { "以课表为准" },
-                            style = MaterialTheme.typography.labelMedium,
-                            color = accent.content,
-                            maxLines = 2,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                    }
-                }
-            }
-            Spacer(modifier = Modifier.height(12.dp))
-            CampusCard(contentPadding = PaddingValues(horizontal = 16.dp, vertical = 10.dp)) {
-                DetailLabeledRow(Icons.Rounded.Person, "教师", course.teacher.ifBlank { "—" })
-                DetailLabeledRow(
-                    Icons.Rounded.LocationOn,
-                    if (hasCustomRoom) "地点（手动）" else "地点",
-                    course.room.ifBlank { "未安排地点（点击下方填写）" },
-                )
-                DetailLabeledRow(
-                    Icons.Rounded.Schedule,
-                    "作息来源",
-                    when {
-                        hasCustomTime && buildingGroup != null ->
-                            "自定义时间 ${course.timeRange}（覆盖 ${buildingGroup.shortLabel}）"
-                        hasCustomTime ->
-                            "自定义时间 ${course.timeRange}"
-                        buildingGroup != null ->
-                            buildingGroup.label
-                        else ->
-                            "默认作息（未识别特定楼栋）"
-                    },
-                )
-                DetailLabeledRow(Icons.Rounded.CalendarMonth, "节次", "${course.sectionLabel} · ${course.timeRange}")
-                DetailLabeledRow(Icons.AutoMirrored.Rounded.Assignment, "周次", course.weeksText.ifBlank { "以课表为准" })
-                DetailLabeledRow(Icons.AutoMirrored.Rounded.MenuBook, "教学班", course.teachingClass.ifBlank { "—" })
-                DetailLabeledRow(Icons.Rounded.Info, "课程代码", course.courseCode.ifBlank { "—" })
-            }
-            Spacer(modifier = Modifier.height(12.dp))
-            Surface(
-                onClick = {
-                    roomDraft = course.room
-                    startDraft = customTime?.startTime.orEmpty()
-                    endDraft = customTime?.endTime.orEmpty()
-                    showScheduleEditor = true
-                },
-                shape = RoundedCornerShape(14.dp),
-                color = colors.primaryContainer.copy(alpha = 0.55f),
-                border = BorderStroke(1.dp, colors.primary.copy(alpha = 0.35f)),
-                modifier = Modifier.fillMaxWidth(),
-            ) {
-                Row(
-                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 11.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Icon(
-                        imageVector = Icons.Rounded.Edit,
-                        contentDescription = null,
-                        tint = colors.primary,
-                        modifier = Modifier.size(18.dp),
-                    )
-                    Spacer(modifier = Modifier.width(8.dp))
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text(
-                            text = "自定义上课地点与时间",
-                            style = MaterialTheme.typography.titleSmall,
-                            color = colors.primary,
-                            fontWeight = FontWeight.SemiBold,
-                        )
-                        Text(
-                            text = "可输入教室自动匹配楼栋作息，或直接设置上课/下课时间",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = colors.onSurfaceVariant,
-                        )
-                    }
-                    Icon(
-                        imageVector = Icons.Rounded.ChevronRight,
-                        contentDescription = null,
-                        tint = colors.primary,
-                        modifier = Modifier.size(18.dp),
-                    )
-                }
-            }
-            if (onViewTeacherTimetable != null && course.teacher.isNotBlank()) {
-                Spacer(modifier = Modifier.height(10.dp))
-                Surface(
-                    onClick = onViewTeacherTimetable,
-                    shape = RoundedCornerShape(14.dp),
-                    color = colors.secondaryContainer.copy(alpha = 0.65f),
-                    border = BorderStroke(1.dp, colors.secondary.copy(alpha = 0.30f)),
-                    modifier = Modifier.fillMaxWidth(),
-                ) {
-                    Row(
-                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 11.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Icon(
-                            imageVector = Icons.Rounded.Person,
-                            contentDescription = null,
-                            tint = colors.secondary,
-                            modifier = Modifier.size(18.dp),
-                        )
-                        Spacer(modifier = Modifier.width(8.dp))
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(
-                                text = "查看 ${course.teacher} 老师的课表",
-                                style = MaterialTheme.typography.titleSmall,
-                                color = colors.onSecondaryContainer,
-                                fontWeight = FontWeight.SemiBold,
-                            )
-                            Text(
-                                text = if (course.teacherCode.isNotBlank()) "直达该教师完整周课表（工号 ${course.teacherCode}）" else "在全校排课中检索该教师课表",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = colors.onSurfaceVariant,
-                            )
-                        }
-                        Icon(
-                            imageVector = Icons.Rounded.ChevronRight,
-                            contentDescription = null,
-                            tint = colors.secondary,
-                            modifier = Modifier.size(18.dp),
-                        )
-                    }
-                }
-            }
-            Spacer(modifier = Modifier.height(12.dp))
-            InfoNote("支持按学校分楼栋作息表自动解析（A楼、DEHK楼、BCFGQ楼、康养/实验实训楼，晚间 9–12 节统一），也支持为单门课程直接自定义上课与下课时间。调停课请以教务系统为准。")
-            Spacer(modifier = Modifier.height(16.dp))
-            PrimaryActionButton(text = "知道了", onClick = onDismiss)
-        }
-    }
-
-    if (showScheduleEditor) {
-        val detectedPreview = remember(roomDraft) { SluBellSchedule.detectBuildingGroup(roomDraft) }
-        val formattedRoomPreview = remember(roomDraft) { SluBellSchedule.formatRoomDisplay(roomDraft) }
-        val autoRangePreview = remember(course, roomDraft, periodTimes) {
-            SluBellSchedule.previewBuildingTimeRange(course, roomDraft, periodTimes)
-        }
-        val startTrim = startDraft.trim()
-        val endTrim = endDraft.trim()
-        val anyTimeEntered = startTrim.isNotEmpty() || endTrim.isNotEmpty()
-        val parsedStart = SluBellSchedule.normalizeClockTime(startTrim)
-        val parsedEnd = SluBellSchedule.normalizeClockTime(endTrim)
-        val parsedOverride = if (anyTimeEntered) SluBellSchedule.parseTimeOverride(startTrim, endTrim) else null
-        val timeError: String? = when {
-            !anyTimeEntered -> null
-            startTrim.isEmpty() || endTrim.isEmpty() -> "请同时填写上课与下课时间，或全部留空"
-            parsedStart == null || parsedEnd == null -> "格式示例：08:30 或 14:20（24 小时制）"
-            parsedOverride == null -> "下课时间需要晚于上课时间"
-            else -> null
-        }
-        val canSave = timeError == null
-
-        fun openClockPicker(currentText: String, fallbackClock: String, onPicked: (String) -> Unit) {
-            val base = SluBellSchedule.normalizeClockTime(currentText)
-                ?: SluBellSchedule.normalizeClockTime(fallbackClock)
-                ?: "08:15"
-            val parts = base.split(':')
-            val initHour = parts.getOrNull(0)?.toIntOrNull() ?: 8
-            val initMin = parts.getOrNull(1)?.toIntOrNull() ?: 15
-            TimePickerDialog(
-                context,
-                { _, hour, minute -> onPicked("%02d:%02d".format(hour, minute)) },
-                initHour,
-                initMin,
-                true,
-            ).show()
-        }
-
-        AlertDialog(
-            onDismissRequest = { showScheduleEditor = false },
-            title = { Text("自定义上课地点与时间") },
-            text = {
-                Column(
-                    modifier = Modifier.verticalScroll(rememberScrollState()),
-                    verticalArrangement = Arrangement.spacedBy(10.dp),
-                ) {
-                    Text(
-                        text = "可填写教室自动按楼栋匹配作息，也可直接自定义上下课时间（留空则按楼栋/默认作息自动计算）。",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = colors.onSurfaceVariant,
-                    )
-                    OutlinedTextField(
-                        value = roomDraft,
-                        onValueChange = { roomDraft = it.take(36) },
-                        singleLine = true,
-                        label = { Text("上课教室 / 楼栋") },
-                        placeholder = { Text("例如 A000、D02、B203、康养1号楼201") },
-                        shape = RoundedCornerShape(14.dp),
-                        modifier = Modifier.fillMaxWidth(),
-                    )
-                    val displaySuffix = if (
-                        formattedRoomPreview.isNotBlank() &&
-                        formattedRoomPreview != roomDraft.trim()
-                    ) {
-                        "（显示为 $formattedRoomPreview）"
-                    } else {
-                        ""
-                    }
-                    Text(
-                        text = when {
-                            detectedPreview != null ->
-                                "已识别：${detectedPreview.label}$displaySuffix" +
-                                    if (autoRangePreview.isNotBlank()) " · $autoRangePreview" else ""
-                            roomDraft.isBlank() ->
-                                "留空将使用教务默认地点与作息" + if (autoRangePreview.isNotBlank()) "（$autoRangePreview）" else ""
-                            else ->
-                                "未识别特定楼栋$displaySuffix，自动沿用默认作息" +
-                                    if (autoRangePreview.isNotBlank()) "（$autoRangePreview）" else ""
-                        },
-                        style = MaterialTheme.typography.labelSmall,
-                        color = if (detectedPreview != null) colors.primary else colors.onSurfaceVariant,
-                    )
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    ) {
-                        SluBellSchedule.QUICK_BUILDING_PRESETS.take(2).forEach { (label, value) ->
-                            ChoicePill(
-                                text = label,
-                                selected = detectedPreview == SluBellSchedule.detectBuildingGroup(value),
-                                onClick = { roomDraft = value },
-                            )
-                        }
-                    }
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    ) {
-                        SluBellSchedule.QUICK_BUILDING_PRESETS.drop(2).forEach { (label, value) ->
-                            ChoicePill(
-                                text = label,
-                                selected = detectedPreview == SluBellSchedule.detectBuildingGroup(value),
-                                onClick = { roomDraft = value },
-                            )
-                        }
-                    }
-
-                    HorizontalDivider(color = colors.outlineVariant.copy(alpha = 0.55f))
-
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Text(
-                            text = "自定义上下课时间（选填）",
-                            style = MaterialTheme.typography.labelMedium,
-                            fontWeight = FontWeight.SemiBold,
-                            color = colors.onSurface,
-                            modifier = Modifier.weight(1f),
-                        )
-                        if (anyTimeEntered) {
-                            TextButton(
-                                onClick = {
-                                    startDraft = ""
-                                    endDraft = ""
-                                },
-                                contentPadding = PaddingValues(horizontal = 6.dp, vertical = 0.dp),
-                            ) {
-                                Text("清空时间", style = MaterialTheme.typography.labelSmall)
-                            }
-                        }
-                    }
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    ) {
-                        OutlinedTextField(
-                            value = startDraft,
-                            onValueChange = { startDraft = it.take(5) },
-                            singleLine = true,
-                            label = { Text("上课时间") },
-                            placeholder = { Text(course.startTime.ifBlank { "08:15" }) },
-                            isError = timeError != null && anyTimeEntered,
-                            shape = RoundedCornerShape(14.dp),
-                            modifier = Modifier.weight(1f),
-                        )
-                        OutlinedTextField(
-                            value = endDraft,
-                            onValueChange = { endDraft = it.take(5) },
-                            singleLine = true,
-                            label = { Text("下课时间") },
-                            placeholder = { Text(course.endTime.ifBlank { "09:50" }) },
-                            isError = timeError != null && anyTimeEntered,
-                            shape = RoundedCornerShape(14.dp),
-                            modifier = Modifier.weight(1f),
-                        )
-                    }
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    ) {
-                        Surface(
-                            onClick = {
-                                openClockPicker(startDraft, course.startTime) { picked ->
-                                    startDraft = picked
-                                }
-                            },
-                            modifier = Modifier.weight(1f),
-                            shape = RoundedCornerShape(10.dp),
-                            color = colors.surfaceContainerHigh,
-                            border = BorderStroke(1.dp, colors.outlineVariant.copy(alpha = 0.6f)),
-                        ) {
-                            Row(
-                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 7.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.Center,
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Rounded.Schedule,
-                                    contentDescription = null,
-                                    tint = colors.primary,
-                                    modifier = Modifier.size(14.dp),
-                                )
-                                Spacer(modifier = Modifier.width(4.dp))
-                                Text(
-                                    text = "点选上课",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = colors.onSurface,
-                                    maxLines = 1,
-                                )
-                            }
-                        }
-                        Surface(
-                            onClick = {
-                                openClockPicker(endDraft, course.endTime) { picked ->
-                                    endDraft = picked
-                                }
-                            },
-                            modifier = Modifier.weight(1f),
-                            shape = RoundedCornerShape(10.dp),
-                            color = colors.surfaceContainerHigh,
-                            border = BorderStroke(1.dp, colors.outlineVariant.copy(alpha = 0.6f)),
-                        ) {
-                            Row(
-                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 7.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.Center,
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Rounded.Schedule,
-                                    contentDescription = null,
-                                    tint = colors.primary,
-                                    modifier = Modifier.size(14.dp),
-                                )
-                                Spacer(modifier = Modifier.width(4.dp))
-                                Text(
-                                    text = "点选下课",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = colors.onSurface,
-                                    maxLines = 1,
-                                )
-                            }
-                        }
-                    }
-                    Text(
-                        text = when {
-                            timeError != null -> timeError
-                            parsedOverride != null ->
-                                "将优先使用自定义时间：${parsedOverride.startTime}-${parsedOverride.endTime}"
-                            else ->
-                                "可直接输入或点选时间；留空则按上方楼栋自动计算"
-                        },
-                        style = MaterialTheme.typography.labelSmall,
-                        color = when {
-                            timeError != null -> colors.error
-                            parsedOverride != null -> colors.primary
-                            else -> colors.onSurfaceVariant
-                        },
-                    )
-                }
-            },
-            confirmButton = {
-                TextButton(
-                    enabled = canSave,
-                    onClick = {
-                        if (onSaveCustomSchedule(roomDraft, startDraft, endDraft)) {
-                            showScheduleEditor = false
-                        }
-                    },
-                ) { Text("保存") }
-            },
-            dismissButton = {
-                Row {
-                    if (hasCustomRoom || hasCustomTime) {
-                        TextButton(
-                            onClick = {
-                                if (onSaveCustomSchedule("", "", "")) {
-                                    showScheduleEditor = false
-                                }
-                            },
-                        ) { Text("恢复默认") }
-                    }
-                    TextButton(onClick = { showScheduleEditor = false }) { Text("取消") }
-                }
-            },
-        )
     }
 }
 

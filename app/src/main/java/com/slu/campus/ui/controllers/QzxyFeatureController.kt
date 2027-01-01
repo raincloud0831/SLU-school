@@ -1541,7 +1541,9 @@ internal class QzxyFeatureController(
         host.scope.launch {
             try {
                 val session = sessionForProject(deviceProjectId(device), gen)
-                val using = qzxyRemote.queryUsing(session, device.snCode)
+                val using = QzxyController.refreshWater(qzxyRemote, session, device.snCode) {
+                    isCurrentSession(session, gen) && stillSelected()
+                }
                 if (!isCurrentSession(session, gen)) return@launch
                 if (!stillSelected()) return@launch
                 val previous = host.state.qzxy.usage[category]
@@ -1567,12 +1569,13 @@ internal class QzxyFeatureController(
     }
 
     /** Only the selected device can change the order and reminders for its category. */
-    fun refreshBoundDeviceStatuses() {
+    fun refreshBoundDeviceStatuses(washersOnly: Boolean = false) {
         val state = host.state.qzxy
         val account = state.session ?: return
         val gen = authGeneration
         for (device in state.devices) {
             val category = device.category ?: continue
+            if (washersOnly && category != LifeCategory.WASHER) continue
             if (device.shouldUseBluetooth || category == LifeCategory.HAIR_DRYER && device.isBle == true) continue
             val key = device.statusKey
             if (key in host.state.qzxy.refreshingDevices) continue
@@ -1580,7 +1583,7 @@ internal class QzxyFeatureController(
             host.scope.launch {
                 try {
                     val session = sessionForProject(deviceProjectId(device), gen)
-                    val info = try {
+                    val info = if (washersOnly && device.isOnline) null else try {
                         qzxyRemote.deviceInfo(session, device.macAddress)
                     } catch (e: Exception) {
                         if (e is CancellationException || host.isSessionExpired(e)) throw e
@@ -1604,13 +1607,13 @@ internal class QzxyFeatureController(
                     if (host.state.qzxy.selectedDevice(category)?.statusKey == key) {
                         refreshLifeUsage(category)
                     } else {
-                        val activity = readSecondaryActivity(session, device, category)
+                        val activity = readSecondaryActivity(session, device, category, gen)
                         if (isCurrentSession(session, gen)) updateSecondary(device, activity)
                     }
                 } catch (e: Exception) {
                     if (e is CancellationException) throw e
                     if (!isCurrentSession(account, gen)) return@launch
-                    if (host.isSessionExpired(e)) expireSession() else markStatusUnavailable(device)
+                    if (host.isSessionExpired(e)) expireSession() else markStatusUnavailable(device, e)
                 } finally {
                     if (gen == authGeneration) host.updateQzxy { it.copy(refreshingDevices = it.refreshingDevices - key) }
                 }
@@ -1618,7 +1621,7 @@ internal class QzxyFeatureController(
         }
     }
 
-    private fun markStatusUnavailable(device: QzxyDeviceInfo) {
+    private fun markStatusUnavailable(device: QzxyDeviceInfo, failure: Throwable? = null) {
         val category = device.category ?: return
         if (host.state.qzxy.selectedDevice(category)?.statusKey != device.statusKey) {
             updateSecondary(device, DeviceActivity.PENDING)
@@ -1627,14 +1630,26 @@ internal class QzxyFeatureController(
         // A failed read cannot finish an existing order or move its deadline.
         host.updateQzxy { old ->
             when (category) {
-                LifeCategory.WASHER -> if (old.washer.ownStatus?.isRunning == true) old else {
-                    old.copy(washer = old.washer.copy(
-                        ownStatus = null, lastOrder = null, refreshedAtMs = null,
+                LifeCategory.WASHER -> {
+                    val message = when {
+                        failure is OnlineException && failure.message == "设备订单状态不明确，请稍后刷新" ->
+                            "最近的订单没有标明是否已结束，暂时无法启动。稍后会自动刷新。"
+                        failure is OnlineException && failure.code != null ->
+                            "洗衣机查询未成功（错误码 ${failure.code}），请稍后重试。"
+                        else -> "确认洗衣机空闲后才能启动。稍后会自动刷新，也可以手动刷新。"
+                    }
+                    val washer = old.washer
+                    val keepTimer = washer.ownStatus?.isRunning == true
+                    old.copy(washer = washer.copy(
+                        ownStatus = washer.ownStatus.takeIf { keepTimer },
+                        lastOrder = null,
+                        refreshedAtMs = washer.refreshedAtMs.takeIf { keepTimer },
+                        refreshFailure = message,
                     ))
                 }
                 LifeCategory.HAIR_DRYER -> if (old.hairdryer.order?.isActive == true) old else {
                     old.copy(hairdryer = old.hairdryer.copy(
-                        occupiedMessage = null, refreshedAtMs = null, ownershipUncertain = false,
+                        occupiedMessage = null, occupiedUntilMs = null, refreshedAtMs = null, ownershipUncertain = false,
                     ))
                 }
                 else -> if (old.usage[category] is LifeUsageState.Mine) old else {
@@ -1657,27 +1672,35 @@ internal class QzxyFeatureController(
         session: QzxySession,
         device: QzxyDeviceInfo,
         category: LifeCategory,
-    ): DeviceActivity = when (category) {
-        LifeCategory.WASHER -> with(QzxyController.refreshWasher(qzxyRemote, session, device)) {
-            when {
-                ownRunning -> DeviceActivity.RUNNING
-                othersRunning -> DeviceActivity.OCCUPIED
-                else -> DeviceActivity.IDLE
+        generation: Long,
+    ): DeviceActivity {
+        fun stillBound() = isCurrentSession(session, generation) &&
+            host.state.qzxy.selectedDevice(category)?.statusKey != device.statusKey &&
+            host.state.qzxy.devices.any { it.statusKey == device.statusKey }
+        return when (category) {
+            LifeCategory.WASHER -> with(readWasher(session, device, generation, selected = false)) {
+                when {
+                    ownRunning -> DeviceActivity.RUNNING
+                    othersRunning -> DeviceActivity.OCCUPIED
+                    else -> DeviceActivity.IDLE
+                }
             }
-        }
-        LifeCategory.HAIR_DRYER -> with(QzxyController.refreshHairdryer(qzxyRemote, session, device)) {
-            when {
-                order?.isActive == true -> DeviceActivity.MINE
-                occupiedByOthers -> DeviceActivity.OCCUPIED
-                ownershipUncertain -> DeviceActivity.PENDING
-                else -> DeviceActivity.IDLE
+            LifeCategory.HAIR_DRYER -> with(QzxyController.refreshHairdryer(
+                qzxyRemote, session, device, includeTiming = false, stillCurrent = ::stillBound,
+            )) {
+                when {
+                    order?.isActive == true -> DeviceActivity.MINE
+                    occupiedByOthers -> DeviceActivity.OCCUPIED
+                    ownershipUncertain -> DeviceActivity.PENDING
+                    else -> DeviceActivity.IDLE
+                }
             }
-        }
-        else -> when (usageFromOrder(qzxyRemote.queryUsing(session, device.snCode), null, device.snCode)) {
-            LifeUsageState.Idle -> DeviceActivity.IDLE
-            is LifeUsageState.Occupied -> DeviceActivity.OCCUPIED
-            is LifeUsageState.Mine -> DeviceActivity.MINE
-            LifeUsageState.Unknown -> DeviceActivity.PENDING
+            else -> when (usageFromOrder(QzxyController.refreshWater(qzxyRemote, session, device.snCode, ::stillBound), null, device.snCode)) {
+                LifeUsageState.Idle -> DeviceActivity.IDLE
+                is LifeUsageState.Occupied -> DeviceActivity.OCCUPIED
+                is LifeUsageState.Mine -> DeviceActivity.MINE
+                LifeUsageState.Unknown -> DeviceActivity.PENDING
+            }
         }
     }
 
@@ -2050,6 +2073,11 @@ internal class QzxyFeatureController(
             startBleShower(device, accountSession)
             return
         }
+        if (category != LifeCategory.SHOWER && category != LifeCategory.DRINKING) return
+        if (!device.isOnline || device.needsBluetoothControl || state.qzxy.usage[category] != LifeUsageState.Idle) {
+            host.emitMessage("请先刷新并确认设备空闲")
+            return
+        }
         usageVersion[category] = (usageVersion[category] ?: 0L) + 1
         val key = "start_${category.name}"
         val gen = authGeneration
@@ -2057,8 +2085,10 @@ internal class QzxyFeatureController(
         host.scope.launch {
             try {
                 val session = sessionForProject(projectId, gen)
-                val existing = qzxyRemote.queryUsing(session, device.snCode)
-                if (!isCurrentSession(session, gen)) return@launch
+                val existing = QzxyController.readWaterOnce(qzxyRemote, session, device.snCode)
+                if (!isCurrentSession(session, gen) ||
+                    host.state.qzxy.selectedDevice(category)?.statusKey != device.statusKey
+                ) return@launch
                 if (existing != null) {
                     updateUsage(category, device.macAddress, usageFromOrder(existing, host.state.qzxy.usage[category], device.snCode))
                     host.emitMessage(
@@ -2090,6 +2120,7 @@ internal class QzxyFeatureController(
                     expireSession()
                     host.emitMessage("趣智校园登录已失效，请重新登录")
                 } else {
+                    markStatusUnavailable(device)
                     host.emitMessage(e.userMessage("开启失败"))
                 }
             } finally {
@@ -2171,6 +2202,18 @@ internal class QzxyFeatureController(
     // Washers
     // ---------------------------------------------------------------------
 
+    private suspend fun readWasher(
+        session: QzxySession,
+        device: QzxyDeviceInfo,
+        generation: Long,
+        selected: Boolean,
+    ) = QzxyController.refreshWasher(qzxyRemote, session, device) {
+        val state = host.state.qzxy
+        val isSelected = state.selectedDevice(LifeCategory.WASHER)?.statusKey == device.statusKey
+        isCurrentSession(session, generation) && isSelected == selected &&
+            state.devices.any { it.statusKey == device.statusKey }
+    }
+
     private fun finishWasherBusy(tag: String, generation: Long) {
         if (authGeneration != generation) return
         val loadModesAfter = tag == "refresh" && loadWasherModesAfterRefresh
@@ -2192,12 +2235,13 @@ internal class QzxyFeatureController(
         host.scope.launch {
             try {
                 val session = sessionForProject(deviceProjectId(device), gen)
-                val snapshot = QzxyController.refreshWasher(qzxyRemote, session, device)
+                val snapshot = readWasher(session, device, gen, selected = true)
                 if (!isCurrentSession(session, gen)) return@launch
                 host.updateQzxy { old ->
-                    if (old.selectedDevice(LifeCategory.WASHER)?.macAddress != device.macAddress) old
+                    if (old.selectedDevice(LifeCategory.WASHER)?.statusKey != device.statusKey) old
                     else old.copy(
                         washer = old.washer.copy(
+                            refreshFailure = null,
                             ownStatus = snapshot.ownStatus,
                             lastOrder = snapshot.lastOrder,
                             refreshedAtMs = System.currentTimeMillis(),
@@ -2212,8 +2256,8 @@ internal class QzxyFeatureController(
                     expireSession()
                     host.emitMessage("趣智校园登录已失效，请重新登录")
                 } else {
-                    markStatusUnavailable(device)
-                    if (announce) host.emitMessage(e.userMessage("洗衣机状态查询失败"))
+                    markStatusUnavailable(device, e)
+                    if (announce) host.emitMessage("洗衣机状态待确认，请稍后再试")
                 }
             } finally {
                 finishWasherBusy("refresh", gen)
@@ -2242,7 +2286,7 @@ internal class QzxyFeatureController(
                 val modes = qzxyRemote.washerModes(session, smallTypeId)
                 if (!isCurrentSession(session, gen)) return@launch
                 host.updateQzxy { old ->
-                    if (old.selectedDevice(LifeCategory.WASHER)?.macAddress != device.macAddress) old
+                    if (old.selectedDevice(LifeCategory.WASHER)?.statusKey != device.statusKey) old
                     else old.copy(washer = old.washer.copy(modes = modes, modesDeviceKey = device.macAddress))
                 }
                 if (modes.isEmpty()) host.emitMessage("未获取到可用洗衣模式，该机型可能需要使用官方 App")
@@ -2266,11 +2310,32 @@ internal class QzxyFeatureController(
         val accountSession = state.qzxy.session ?: return
         val device = state.qzxy.selectedDevice(LifeCategory.WASHER) ?: return
         if (state.qzxy.washer.busy != null) return
+        if (!device.isOnline || state.qzxy.washer.activity != DeviceActivity.IDLE) {
+            host.emitMessage("洗衣机当前不可用，请刷新状态")
+            return
+        }
         val gen = authGeneration
         host.updateQzxy { it.copy(washer = it.washer.copy(busy = "start")) }
         host.scope.launch {
             try {
                 val session = sessionForProject(deviceProjectId(device), gen)
+                // A machine can become occupied while the mode picker is open. Recheck before
+                // sending the single chargeable request, and never retry that request here.
+                val availability = QzxyController.readWasherOnce(qzxyRemote, session, device)
+                if (!isCurrentSession(session, gen) ||
+                    host.state.qzxy.selectedDevice(LifeCategory.WASHER)?.statusKey != device.statusKey
+                ) return@launch
+                if (availability.ownRunning || availability.othersRunning) {
+                    host.updateQzxy { old ->
+                        old.copy(washer = old.washer.copy(
+                            ownStatus = availability.ownStatus,
+                            lastOrder = availability.lastOrder,
+                            refreshedAtMs = System.currentTimeMillis(),
+                        ))
+                    }
+                    host.emitMessage("洗衣机已在使用中，未重复下单")
+                    return@launch
+                }
                 when (val outcome = QzxyController.startWasherAndConfirm(qzxyRemote, session, device, mode)) {
                     is WasherStartOutcome.OccupiedByOthers -> {
                         if (!isCurrentSession(session, gen)) return@launch
@@ -2308,7 +2373,8 @@ internal class QzxyFeatureController(
                     expireSession()
                     host.emitMessage("趣智校园登录已失效，请重新登录")
                 } else {
-                    host.emitMessage(e.userMessage("启动洗衣机失败"))
+                    markStatusUnavailable(device)
+                    host.emitMessage(e.userMessage("启动洗衣机失败，请先刷新状态"))
                 }
             } finally {
                 finishWasherBusy("start", gen)
@@ -2354,20 +2420,29 @@ internal class QzxyFeatureController(
                     device = device,
                     existing = existing,
                     nowMs = now,
+                    stillCurrent = {
+                        isCurrentSession(session, gen) &&
+                            host.state.qzxy.selectedDevice(LifeCategory.HAIR_DRYER)?.statusKey == device.statusKey
+                    },
                 )
                 if (!isCurrentSession(session, gen) ||
-                    host.state.qzxy.selectedDevice(LifeCategory.HAIR_DRYER)?.snCode != device.snCode
+                    host.state.qzxy.selectedDevice(LifeCategory.HAIR_DRYER)?.statusKey != device.statusKey
                 ) {
                     return@launch
                 }
-                val occupiedNotice = if (snapshot.occupiedByOthers || snapshot.ownershipUncertain) {
+                if (snapshot.ownershipUncertain) {
+                    markStatusUnavailable(device)
+                    if (announce) host.emitMessage("吹风机状态待确认，请稍后刷新")
+                    return@launch
+                }
+                val occupiedNotice = if (snapshot.occupiedByOthers) {
                     snapshot.message ?: "吹风机正在使用中"
                 } else {
                     null
                 }
                 val nextOrder = when {
                     snapshot.order != null -> snapshot.order
-                    snapshot.occupiedByOthers || snapshot.ownershipUncertain -> null
+                    snapshot.occupiedByOthers -> null
                     snapshot.completedConsume == null && hadLocalOrder -> existing.copy(refreshedAtMs = now)
                     else -> null
                 }
@@ -2376,6 +2451,7 @@ internal class QzxyFeatureController(
                         hairdryer = old.hairdryer.copy(
                             order = nextOrder,
                             occupiedMessage = occupiedNotice,
+                            occupiedUntilMs = snapshot.occupiedUntilMs,
                             ownershipUncertain = snapshot.ownershipUncertain,
                             refreshedAtMs = now,
                         ),
@@ -2432,7 +2508,7 @@ internal class QzxyFeatureController(
                 val session = sessionForProject(deviceProjectId(device), gen)
                 val modes = qzxyRemote.hairdryerModes(session, device)
                 if (!isCurrentSession(session, gen) ||
-                    host.state.qzxy.selectedDevice(LifeCategory.HAIR_DRYER)?.snCode != device.snCode
+                    host.state.qzxy.selectedDevice(LifeCategory.HAIR_DRYER)?.statusKey != device.statusKey
                 ) {
                     return@launch
                 }
@@ -2465,8 +2541,10 @@ internal class QzxyFeatureController(
         val accountSession = state.qzxy.session ?: return
         val device = state.qzxy.selectedDevice(LifeCategory.HAIR_DRYER) ?: return
         if (state.qzxy.hairdryer.busy != null) return
-        if (state.qzxy.hairdryer.order?.isActive == true) {
-            host.emitMessage("已有进行中的吹风订单，请先结束或刷新状态")
+        if (!device.isOnline || state.qzxy.hairdryer.refreshedAtMs == null || state.qzxy.hairdryer.ownershipUncertain ||
+            state.qzxy.hairdryer.occupiedMessage != null || state.qzxy.hairdryer.order?.isActive == true
+        ) {
+            host.emitMessage("请先刷新并确认吹风机空闲")
             return
         }
         if (device.isBle == true) {
@@ -2474,13 +2552,26 @@ internal class QzxyFeatureController(
             return
         }
         val gen = authGeneration
-        host.updateQzxy { it.copy(hairdryer = it.hairdryer.copy(busy = "start", occupiedMessage = null)) }
+        host.updateQzxy { it.copy(hairdryer = it.hairdryer.copy(busy = "start", occupiedMessage = null, occupiedUntilMs = null)) }
         host.scope.launch {
             try {
                 val session = sessionForProject(deviceProjectId(device), gen)
+                // Verify once at confirmation time. A failed read must never schedule a later start.
+                val check = QzxyController.readHairdryerOnce(qzxyRemote, session, device)
+                if (!isCurrentSession(session, gen) ||
+                    host.state.qzxy.selectedDevice(LifeCategory.HAIR_DRYER)?.statusKey != device.statusKey
+                ) return@launch
+                if (check.occupiedByOthers || check.order != null) {
+                    host.updateQzxy { old -> old.copy(hairdryer = old.hairdryer.copy(
+                        order = check.order, occupiedMessage = check.message,
+                        occupiedUntilMs = check.occupiedUntilMs, refreshedAtMs = System.currentTimeMillis(),
+                    )) }
+                    host.emitMessage("吹风机已在使用中，未重复下单")
+                    return@launch
+                }
                 val outcome = QzxyController.startHairdryerAndConfirm(qzxyRemote, session, device, mode)
                 if (!isCurrentSession(session, gen) ||
-                    host.state.qzxy.selectedDevice(LifeCategory.HAIR_DRYER)?.snCode != device.snCode
+                    host.state.qzxy.selectedDevice(LifeCategory.HAIR_DRYER)?.statusKey != device.statusKey
                 ) {
                     return@launch
                 }
@@ -2503,6 +2594,7 @@ internal class QzxyFeatureController(
                         hairdryer = old.hairdryer.copy(
                             order = order,
                             occupiedMessage = null,
+                            occupiedUntilMs = null,
                             refreshedAtMs = now,
                         ),
                     )
@@ -2521,6 +2613,7 @@ internal class QzxyFeatureController(
                     expireSession()
                     host.emitMessage("趣智校园登录已失效，请重新登录")
                 } else {
+                    markStatusUnavailable(device)
                     host.emitMessage(e.userMessage("启动吹风机失败"))
                 }
             } finally {
@@ -2561,7 +2654,7 @@ internal class QzxyFeatureController(
                     orderNo = order.orderNo,
                 )
                 if (!isCurrentSession(session, gen) ||
-                    host.state.qzxy.selectedDevice(LifeCategory.HAIR_DRYER)?.snCode != device.snCode
+                    host.state.qzxy.selectedDevice(LifeCategory.HAIR_DRYER)?.statusKey != device.statusKey
                 ) {
                     return@launch
                 }
@@ -2571,6 +2664,7 @@ internal class QzxyFeatureController(
                             hairdryer = old.hairdryer.copy(
                                 order = null,
                                 occupiedMessage = null,
+                                occupiedUntilMs = null,
                                 refreshedAtMs = System.currentTimeMillis(),
                             ),
                         )

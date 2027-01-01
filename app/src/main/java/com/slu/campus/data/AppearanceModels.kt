@@ -1,6 +1,7 @@
 package com.slu.campus.data
 
 import org.json.JSONObject
+import java.time.LocalDate
 
 enum class ThemePalette(val label: String, val seedColorHex: Long) {
     COBALT("校园钴蓝", 0xFF1F54D8),
@@ -15,8 +16,60 @@ enum class ThemePalette(val label: String, val seedColorHex: Long) {
 enum class GlassStyle(val label: String, val description: String) {
     SOLID("纯净实体", "经典不透明卡片与轻微阴影，最省电清晰"),
     FROSTED("柔雾磨砂", "柔和半透明表面，隐约透出底层背景色"),
-    LIQUID_GLASS("液态玻璃", "高透折射质感 + 顶部镜面高光描边 + 背景柔焦"),
+    LIQUID_GLASS("液态玻璃", "边缘折射背景，光泽随光源和触摸位置变化"),
 }
+
+enum class GlassMode(val label: String) {
+    AUTO("自动"),
+    DETAIL("精细"),
+    LITE("轻量"),
+}
+
+data class GlassOptics(
+    val mode: GlassMode = GlassMode.AUTO,
+    val refraction: Float = 0.58f,
+    val edgeWidthDp: Float = 14f,
+    val glare: Float = 0.42f,
+    val lightAngle: Float = 225f,
+    val dispersion: Float = 0.18f,
+    val touchLight: Boolean = true,
+) {
+    fun normalized(): GlassOptics = copy(
+        refraction = refraction.limited(0f, 1f, 0.58f),
+        edgeWidthDp = edgeWidthDp.limited(4f, 32f, 14f),
+        glare = glare.limited(0f, 1f, 0.42f),
+        lightAngle = lightAngle.limited(0f, 360f, 225f),
+        dispersion = dispersion.limited(0f, 1f, 0.18f),
+    )
+
+    fun toJson(): JSONObject = JSONObject()
+        .put("mode", mode.name)
+        .put("refraction", refraction.toDouble())
+        .put("edgeWidthDp", edgeWidthDp.toDouble())
+        .put("glare", glare.toDouble())
+        .put("lightAngle", lightAngle.toDouble())
+        .put("dispersion", dispersion.toDouble())
+        .put("touchLight", touchLight)
+
+    companion object {
+        fun fromJson(json: JSONObject?): GlassOptics {
+            val d = GlassOptics()
+            if (json == null) return d
+            fun number(key: String, fallback: Float) = json.optDouble(key, fallback.toDouble()).toFloat()
+            return GlassOptics(
+                mode = GlassMode.entries.firstOrNull { it.name == json.optString("mode") } ?: d.mode,
+                refraction = number("refraction", d.refraction),
+                edgeWidthDp = number("edgeWidthDp", d.edgeWidthDp),
+                glare = number("glare", d.glare),
+                lightAngle = number("lightAngle", d.lightAngle),
+                dispersion = number("dispersion", d.dispersion),
+                touchLight = json.optBoolean("touchLight", d.touchLight),
+            ).normalized()
+        }
+    }
+}
+
+private fun Float.limited(min: Float, max: Float, fallback: Float) = if (isFinite()) coerceIn(min, max) else fallback
 
 enum class TimetableViewMode(val label: String) {
     WEEK_GRID("周网格"),
@@ -47,9 +100,23 @@ data class TimetableAppearance(
     )
 }
 
+data class Vacation(val start: LocalDate, val end: LocalDate) {
+    init { require(!end.isBefore(start)) }
+
+    operator fun contains(date: LocalDate) = date in start..end
+    fun overlaps(other: Vacation) = start <= other.end && end >= other.start
+    fun toJson() = JSONObject().put("start", start.toString()).put("end", end.toString())
+
+    companion object {
+        fun fromJson(obj: JSONObject?): Vacation? = if (obj == null) null else runCatching {
+            Vacation(LocalDate.parse(obj.getString("start")), LocalDate.parse(obj.getString("end")))
+        }.getOrNull()
+    }
+}
+
 data class AppearanceConfig(
     val palette: ThemePalette = ThemePalette.COBALT,
-    val glassStyle: GlassStyle = GlassStyle.SOLID,
+    val glassStyle: GlassStyle = GlassStyle.LIQUID_GLASS,
 
     // Global background configuration
     val globalBgImagePath: String? = null,
@@ -61,16 +128,20 @@ data class AppearanceConfig(
     val glassSpecularStrength: Float = 0.7f,
     val cardCornerRadiusDp: Int = 22,
     val bottomBarGlassEnabled: Boolean = true,
+    val glass: GlassOptics = GlassOptics(),
 
     // Timetable-specific appearance
     val timetable: TimetableAppearance = TimetableAppearance(),
+    val winterBreak: Vacation? = null,
+    val summerBreak: Vacation? = null,
 ) {
     fun normalized(): AppearanceConfig = copy(
         globalBgImagePath = globalBgImagePath?.trim()?.takeIf { it.isNotEmpty() },
-        globalScrimAlpha = globalScrimAlpha.coerceIn(0f, 0.85f),
-        globalBgBlurDp = globalBgBlurDp.coerceIn(0f, 24f),
-        cardOpacity = cardOpacity.coerceIn(0.35f, 1f),
-        glassSpecularStrength = glassSpecularStrength.coerceIn(0f, 1f),
+        globalScrimAlpha = globalScrimAlpha.limited(0f, 0.85f, 0.28f),
+        globalBgBlurDp = globalBgBlurDp.limited(0f, 24f, 0f),
+        cardOpacity = cardOpacity.limited(0.35f, 1f, 1f),
+        glassSpecularStrength = glassSpecularStrength.limited(0f, 1f, 0.7f),
+        glass = glass.normalized(),
         cardCornerRadiusDp = cardCornerRadiusDp.coerceIn(14, 28),
         timetable = timetable.normalized(),
     )
@@ -85,6 +156,9 @@ data class AppearanceConfig(
         .put("glassSpecularStrength", glassSpecularStrength.toDouble())
         .put("cardCornerRadiusDp", cardCornerRadiusDp)
         .put("bottomBarGlassEnabled", bottomBarGlassEnabled)
+        .put("winterBreak", winterBreak?.toJson())
+        .put("summerBreak", summerBreak?.toJson())
+        .put("glass", glass.normalized().toJson())
         .put(
             "timetable",
             JSONObject()
@@ -117,7 +191,7 @@ data class AppearanceConfig(
         private fun JSONObject.enumOr(key: String, default: TimetableViewMode): TimetableViewMode =
             runCatching { TimetableViewMode.valueOf(optString(key, default.name)) }.getOrDefault(default)
 
-        /** Missing or malformed data always falls back to the historical default appearance. */
+        /** Use the current defaults only for absent or invalid settings. Keep explicit legacy choices. */
         fun fromJson(raw: String?): AppearanceConfig {
             if (raw.isNullOrBlank()) return AppearanceConfig()
             val root = runCatching { JSONObject(raw) }.getOrNull() ?: return AppearanceConfig()
@@ -150,6 +224,9 @@ data class AppearanceConfig(
                 glassSpecularStrength = root.optDouble("glassSpecularStrength", defaults.glassSpecularStrength.toDouble()).toFloat(),
                 cardCornerRadiusDp = root.optInt("cardCornerRadiusDp", defaults.cardCornerRadiusDp),
                 bottomBarGlassEnabled = root.optBoolean("bottomBarGlassEnabled", defaults.bottomBarGlassEnabled),
+                winterBreak = Vacation.fromJson(root.optJSONObject("winterBreak")),
+                summerBreak = Vacation.fromJson(root.optJSONObject("summerBreak")),
+                glass = GlassOptics.fromJson(root.optJSONObject("glass")),
                 timetable = timetable,
             ).normalized()
         }

@@ -315,6 +315,7 @@ class CampusViewModelTest {
         qzxy.deviceByMac[device.macAddress] = device
         viewModel.submitDeviceCode(device.macAddress)
 
+        viewModel.refreshLifeUsage(LifeCategory.DRINKING)
         qzxy.usingQueue.add(null)
         qzxy.downResultQueue.add(
             QzxyDownRateResult(
@@ -367,6 +368,7 @@ class CampusViewModelTest {
         assertEquals("AABBCCDDEE03", viewModel.uiState.value.qzxy.washer.modesDeviceKey)
 
         qzxy.startWasherResponse = WasherStartResponse(false, WasherStartData(orderKey = "W-9"), "成功")
+        qzxy.washerStatusQueue.add(WasherStatus()) // recheck at confirmation before submission
         qzxy.washerStatusQueue.add(
             WasherStatus(
                 isOwner = true,
@@ -386,6 +388,21 @@ class CampusViewModelTest {
         assertEquals(1, qzxy.startWasherCalls)
         assertEquals(29, qzxy.lastWasherModeId)
         assertNull(viewModel.uiState.value.qzxy.washer.busy)
+    }
+
+    @Test
+    fun calendarJumpUsesTheRequestedWeekWithoutLoadingAnIntermediateWeek() {
+        viewModel.selectXqeSchool(xqe.schoolsList.first())
+        viewModel.submitXqeLogin("student", "sample")
+        viewModel.selectXqeTerm(viewModel.uiState.value.xqe.terms.first { !it.isCurrent })
+        xqe.weekRequests.clear()
+        viewModel.openDetail(DetailRoute.SchoolCalendar)
+        viewModel.openTimetableDay(8, 3)
+        assertNull(viewModel.uiState.value.detail)
+        assertEquals(MainTab.TIMETABLE, viewModel.uiState.value.tab)
+        assertEquals(8, viewModel.uiState.value.xqe.week?.week)
+        assertEquals(3, viewModel.uiState.value.xqe.selectedDay)
+        assertFalse(xqe.weekRequests.contains("20260" to 5))
     }
 
     @Test
@@ -1059,6 +1076,8 @@ class CampusViewModelTest {
         assertEquals(0.10, modes[0].priceYuan, 0.001)
         assertEquals(60, modes[0].durationSeconds)
 
+        viewModel.refreshHairdryer()
+        qzxy.downResultQueue.add(null) // Recheck at confirmation.
         qzxy.downResultQueue.add(
             QzxyDownRateResult(
                 orderNo = "HAIR-ORDER-1",

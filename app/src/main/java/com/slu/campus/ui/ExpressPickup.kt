@@ -7,9 +7,9 @@ import android.content.Intent
 import android.net.Uri
 
 enum class ExpressPickupTarget(val title: String, val appName: String) {
-    TAOBAO("淘宝待取快递", "淘宝"),
-    PINDUODUO("拼多多待取快递", "拼多多"),
-    JD("京东身份码", "京东"),
+    TAOBAO("新食堂快递", "淘宝"),
+    PINDUODUO("老食堂快递", "拼多多"),
+    JD("京东身份码（新食堂）", "京东"),
 }
 
 data class ExpressJumpChain(
@@ -107,6 +107,15 @@ object ExpressPickupJump {
     )
 
     fun entryFor(target: ExpressPickupTarget): ExpressPickupEntry = entries.first { it.target == target }
+
+    fun open(context: Context, target: ExpressPickupTarget, notify: (String) -> Unit) {
+        when (val result = jump(context, target)) {
+            is ExpressJumpResult.OpenedApp -> notify(result.message)
+            is ExpressJumpResult.Failed ->
+                notify("无法打开「${result.title}」：请确认已安装${result.appName}，或稍后重试")
+            else -> Unit
+        }
+    }
 
     fun jump(
         context: Context,

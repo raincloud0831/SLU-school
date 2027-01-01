@@ -10,7 +10,6 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.ChevronRight
 import androidx.compose.material.icons.rounded.MenuBook
@@ -19,7 +18,6 @@ import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -51,7 +49,8 @@ fun LibraryHomeCard(
 ) {
     val colors = MaterialTheme.colorScheme
     val today = LocalDate.now()
-    val checking = library.loansLoading || (library.hasSavedSession && !library.sessionChecked)
+    val checking = (library.loansLoading && !(library.sessionValid && library.loansLoaded)) ||
+        (library.hasSavedSession && !library.sessionChecked)
     val expired = library.hasSavedSession && library.sessionChecked && !library.sessionValid
     val showingOfflineCache = !library.sessionValid && library.loansFromCache &&
         (library.loans.isNotEmpty() || library.history.isNotEmpty())
@@ -72,15 +71,21 @@ fun LibraryHomeCard(
         library.sessionValid -> "馆藏检索 · 续借 · 到期提醒"
         showingOfflineCache -> "离线缓存${if (cacheStamp.isNotBlank()) " · $cacheStamp" else ""} · 仅查看"
         !library.loansError.isNullOrBlank() -> "借阅同步失败，可重试或重新登录"
-        expired -> "登录已失效，点击重新登录"
-        else -> "连接 WebVPN 后查看借阅、续借与到期提醒"
+        expired -> "登录已失效"
+        else -> "使用学校 WebVPN 登录"
     }
+    val needsLogin = !checking && !library.sessionValid && !showingOfflineCache && library.loansError.isNullOrBlank()
 
     CampusCard(modifier = modifier) {
         Column(modifier = Modifier.fillMaxWidth()) {
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
+                    .then(when {
+                        needsLogin -> Modifier.clickable(onClick = onLogin)
+                        library.sessionValid || showingOfflineCache -> Modifier.clickable(onClick = onOpen)
+                        else -> Modifier
+                    })
                     .padding(start = 16.dp, end = 8.dp, top = 12.dp, bottom = 9.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
@@ -103,11 +108,15 @@ fun LibraryHomeCard(
                         text = subtitle,
                         style = MaterialTheme.typography.bodySmall,
                         color = colors.onSurfaceVariant,
-                        maxLines = 1,
+                        maxLines = 2,
                         overflow = TextOverflow.Ellipsis,
                     )
                 }
-                if (library.sessionValid) {
+                if (needsLogin) {
+                    TextButton(onClick = onLogin) {
+                        Text(if (expired) "重新登录" else "去登录", style = MaterialTheme.typography.labelMedium)
+                    }
+                } else if (library.sessionValid) {
                     TextButton(
                         onClick = onSearch,
                         contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
@@ -118,6 +127,7 @@ fun LibraryHomeCard(
                     }
                 }
             }
+            if (needsLogin) return@Column
             HorizontalDivider(
                 modifier = Modifier.padding(horizontal = 16.dp),
                 color = colors.outlineVariant.copy(alpha = 0.65f),
@@ -232,32 +242,6 @@ fun LibraryHomeCard(
                     )
                     TextButton(onClick = onRetry) { Text("重试") }
                     TextButton(onClick = onLogin) { Text("登录") }
-                }
-                else -> Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clickable(onClick = onLogin)
-                        .padding(horizontal = 16.dp, vertical = 11.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Text(
-                        text = if (expired) "需要重新验证图书馆登录" else "使用学校 WebVPN 登录图书馆",
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = colors.onSurfaceVariant,
-                        modifier = Modifier.weight(1f),
-                    )
-                    Spacer(modifier = Modifier.width(8.dp))
-                    Surface(
-                        shape = RoundedCornerShape(50),
-                        color = colors.primaryContainer,
-                    ) {
-                        Text(
-                            text = if (expired) "重新登录" else "去登录",
-                            style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
-                            color = colors.onPrimaryContainer,
-                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
-                        )
-                    }
                 }
             }
         }
